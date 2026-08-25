@@ -24,6 +24,12 @@ namespace IronBlightMP.Sync
         private static float _lastSend;
         private const float SendInterval = 0.05f; // ~20 Hz
 
+        // Debug: broadcast a synthetic orbiting position instead of the real one, so the
+        // remote capsule moves on its own and smoothness can be judged in a *focused* window
+        // (a single-machine test can only focus one window at a time). IBMP_DEMO_WALK=1.
+        private static readonly bool DemoWalk =
+            System.Environment.GetEnvironmentVariable("IBMP_DEMO_WALK") == "1";
+
         /// <summary>Broadcast the local player's transform (throttled). Call every frame.</summary>
         public static void Tick()
         {
@@ -36,6 +42,14 @@ namespace IronBlightMP.Sync
             var t = p.transform;
             Vector3 pos = t.position;
             float yaw = t.eulerAngles.y;
+
+            if (DemoWalk)
+            {
+                float ang = Time.time; // ~1 rad/s
+                pos = t.position + new Vector3(Mathf.Cos(ang) * 3f, 0f, Mathf.Sin(ang) * 3f);
+                yaw = ang * Mathf.Rad2Deg;
+            }
+
             CoopNet.SendLocalTransform(pos.x, pos.y, pos.z, yaw);
         }
 
