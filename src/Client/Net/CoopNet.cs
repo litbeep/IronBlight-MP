@@ -20,6 +20,17 @@ namespace IronBlightMP.Net
         private static NetNode _client;
         private static bool _running;
 
+        /// <summary>
+        /// Set true by the NPCProjectile hit patches (EnemySync) right before vanilla
+        /// OnTrigger/OnCollisionEnter runs, when a projectile hit a remote avatar and we've
+        /// ALREADY routed that damage to the client explicitly. The vanilla projectile also
+        /// calls Player.instance.TakeDamage (the avatar is tagged "Player"), which the
+        /// SanityHooks heuristic would otherwise re-route — a double hit. SanityHooks consumes
+        /// this flag to suppress that host damage without routing it again. Lives for one
+        /// synchronous OnTriggerEnter call stack; the patch clears it in its Postfix as a guard.
+        /// </summary>
+        public static bool SuppressPlayerDamageRoute;
+
         /// <summary>This process is the authoritative host (runs enemy AI, etc.).</summary>
         public static bool IsHost => _host != null && _client == null;
 

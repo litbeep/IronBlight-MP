@@ -348,6 +348,25 @@ namespace IronBlightMP.Sync
             return true;
         }
 
+        private static readonly Dictionary<int, float> _fireCooldowns = new Dictionary<int, float>();
+
+        // Default ranged args per soldier variant (used until we capture real values at runtime).
+        private static NPC_ZombieRanged_Patch.RangedArgs DefaultArgs(NPC.Variant v)
+        {
+            switch (v)
+            {
+                case NPC.Variant.soldierPistol:
+                    return new NPC_ZombieRanged_Patch.RangedArgs { Damage = 10f, ProjectileSpeed = 60f, Delay = 0.3f, ProjectilesPerShot = 1, TimeBetween = 0f };
+                case NPC.Variant.soldierShotgun:
+                    return new NPC_ZombieRanged_Patch.RangedArgs { Damage = 8f, ProjectileSpeed = 50f, Delay = 0.4f, ProjectilesPerShot = 5, TimeBetween = 0f };
+                case NPC.Variant.soldierSniper:
+                    return new NPC_ZombieRanged_Patch.RangedArgs { Damage = 30f, ProjectileSpeed = 100f, Delay = 0.8f, ProjectilesPerShot = 1, TimeBetween = 0f };
+                case NPC.Variant.soldierRifle:
+                default:
+                    return new NPC_ZombieRanged_Patch.RangedArgs { Damage = 12f, ProjectileSpeed = 70f, Delay = 0.3f, ProjectilesPerShot = 3, TimeBetween = 0.1f };
+            }
+        }
+
         private static void Postfix(NPC __instance)
         {
             if (!CoopNet.IsHost || __instance == null || __instance.GetIsDead()) return;
@@ -374,6 +393,44 @@ namespace IronBlightMP.Sync
                 {
                     __instance.npcTarget = best;
                     __instance.npcTargetHeadless = best;
+                }
+
+                // Force-fire: when a soldier targets a remote avatar and all vanilla gates are
+                // green but vanilla won't fire (because its fire path reads Player.instance),
+                // we trigger ZombieRanged ourselves. The projectile pool patch redirects aim
+                // and the NPCProjectile patches route damage to the client.
+                if (best != null && __instance.isSoldier && AvatarUtil.IsRemoteAvatar(best)
+                    && __instance.IsAlert && __instance.canAttack
+                    && __instance.isInAttackRange && !__instance.isAttackingPlayer
+                    && __instance.projectile != null && __instance.projectileSpawn != null)
+                {
+                    int id = __instance.GetInstanceID();
+                    float now = Time.time;
+                    float lastFire;
+                    _fireCooldowns.TryGetValue(id, out lastFire);
+                    float cooldown = 2.5f;
+
+                    if (now - lastFire >= cooldown)
+                    {
+                        try
+                        {
+                            if (__instance.CanSeeTarget(best.position, false, false))
+                            {
+                                NPC_ZombieRanged_Patch.RangedArgs args;
+                                if (!NPC_ZombieRanged_Patch.CapturedArgs.TryGetValue(__instance.npcVariant, out args))
+                                    args = DefaultArgs(__instance.npcVariant);
+
+                                _fireCooldowns[id] = now;
+                                __instance.ZombieRanged(args.Damage, args.ProjectileSpeed, args.Delay,
+                                                        args.ProjectilesPerShot, args.TimeBetween);
+                                MelonLogger.Msg($"[combat] force-fired {__instance.name} at remote avatar ({args.Damage} dmg, {args.ProjectilesPerShot} shots)");
+                            }
+                        }
+                        catch (System.Exception e)
+                        {
+                            MelonLogger.Warning($"[combat] force-fire failed: {e.Message}");
+                        }
+                    }
                 }
             }
         }
@@ -432,6 +489,181 @@ namespace IronBlightMP.Sync
                     }
                 }
             }
+        }
+    }
+
+    // ---- Enemy-vs-client combat: make host soldiers fire at remote player avatars ----
+
+    // Capture ZombieRanged args per variant so we know what values to use when force-firing.
+    [HarmonyPatch(typeof(NPC), nameof(NPC.ZombieRanged))]
+    internal static class NPC_ZombieRanged_Patch
+    {
+        internal struct RangedArgs
+        {
+            public float Damage;
+            public float ProjectileSpeed;
+            public float Delay;
+            public int ProjectilesPerShot;
+            public float TimeBetween;
+        }
+
+        internal static readonly Dictionary<NPC.Variant, RangedArgs> CapturedArgs =
+            new Dictionary<NPC.Variant, RangedArgs>();
+
+        // Track which NPC is currently firing at a remote avatar so the projectile pool
+        // patch can redirect the projectile aim.
+        internal static NPC FiringAtAvatar;
+
+        private static void Prefix(NPC __instance, float damage, float projectileSpeed, float delay,
+                                   int projectilesPerShot, float timeBetweenProjectiles)
+        {
+            if (__instance == null) return;
+            var args = new RangedArgs
+            {
+                Damage = damage,
+                ProjectileSpeed = projectileSpeed,
+                Delay = delay,
+                ProjectilesPerShot = projectilesPerShot,
+                TimeBetween = timeBetweenProjectiles
+            };
+            CapturedArgs[__instance.npcVariant] = args;
+
+            // If the NPC is targeting a remote avatar, flag it so the projectile pool patch
+            // can redirect aim. The coroutine will spawn the projectile later, so we store
+            // the NPC reference and clear it in EndRangedAttack.
+            if (CoopNet.IsHost && __instance.npcTarget != null && AvatarUtil.IsRemoteAvatar(__instance.npcTarget))
+            {
+                FiringAtAvatar = __instance;
+            }
+        }
+    }
+
+    [HarmonyPatch(typeof(NPC), nameof(NPC.EndRangedAttack))]
+    internal static class NPC_EndRangedAttack_Patch
+    {
+        private static void Postfix(NPC __instance)
+        {
+            if (NPC_ZombieRanged_Patch.FiringAtAvatar == __instance)
+                NPC_ZombieRanged_Patch.FiringAtAvatar = null;
+        }
+    }
+
+    // Redirect projectile aim toward the avatar when an NPC is firing at a remote player.
+    [HarmonyPatch(typeof(NPCProjectilePool), nameof(NPCProjectilePool.Get))]
+    internal static class NPCProjectilePool_Get_Patch
+    {
+        private static void Postfix(NPCProjectile __result)
+        {
+            var npc = NPC_ZombieRanged_Patch.FiringAtAvatar;
+            if (npc == null || __result == null) return;
+            if (npc.npcTarget == null || !AvatarUtil.IsRemoteAvatar(npc.npcTarget)) return;
+
+            // The vanilla coroutine aimed the projectile at Player.instance. Override the
+            // velocity to fly toward the actual target (the avatar doll).
+            var rb = __result.rb;
+            if (rb == null) return;
+
+            Vector3 origin = __result.transform.position;
+            Vector3 target = npc.npcTarget.position;
+            // Add the same dissipation the vanilla code applies
+            target.x += Random.Range(-npc.rangedDissipationHor, npc.rangedDissipationHor);
+            target.y += Random.Range(-npc.rangedDissipationVert, npc.rangedDissipationVert);
+            target.z += Random.Range(-npc.rangedDissipationHor, npc.rangedDissipationHor);
+
+            Vector3 dir = (target - origin).normalized;
+            float speed = rb.linearVelocity.magnitude;
+            if (speed < 1f) speed = 50f; // fallback
+            rb.linearVelocity = dir * speed;
+            __result.transform.forward = dir;
+        }
+    }
+
+    // Detect projectile hits on the remote avatar doll and route damage to the client.
+    // The avatar is tagged "Player" on the player layer, so vanilla OnTriggerEnter *also* calls
+    // Player.instance.TakeDamage (hitting the host) — which SanityHooks would re-route, doubling
+    // the damage. We route once here (precise: the projectile KNOWS it hit the avatar) and raise
+    // CoopNet.SuppressPlayerDamageRoute so SanityHooks suppresses the vanilla host hit without
+    // re-routing. The Postfix clears the flag as a guard (in case vanilla didn't damage Player).
+    [HarmonyPatch(typeof(NPCProjectile), nameof(NPCProjectile.OnTriggerEnter))]
+    internal static class NPCProjectile_OnTriggerEnter_Patch
+    {
+        private static void Prefix(NPCProjectile __instance, Collider other)
+        {
+            if (!CoopNet.IsHost || __instance == null || other == null) return;
+            if (!AvatarUtil.IsRemoteAvatarPart(other.transform)) return;
+            // A single projectile passes through the avatar's Body AND Head trigger colliders;
+            // only deal damage on the first contact for that projectile.
+            if (!ProjectileHitDedupe.TryConsume(__instance)) return;
+
+            CoopNet.SendPlayerDamage(__instance.damage);
+            CoopNet.SuppressPlayerDamageRoute = true;
+            MelonLogger.Msg($"[combat] projectile hit remote avatar — routed {__instance.damage} damage to client");
+        }
+
+        private static void Postfix()
+        {
+            CoopNet.SuppressPlayerDamageRoute = false;
+        }
+    }
+
+    [HarmonyPatch(typeof(NPCProjectile), nameof(NPCProjectile.OnCollisionEnter))]
+    internal static class NPCProjectile_OnCollisionEnter_Patch
+    {
+        private static void Prefix(NPCProjectile __instance, Collision other)
+        {
+            if (!CoopNet.IsHost || __instance == null || other == null) return;
+            var contact = other.collider;
+            if (contact == null || !AvatarUtil.IsRemoteAvatarPart(contact.transform)) return;
+            if (!ProjectileHitDedupe.TryConsume(__instance)) return;
+
+            CoopNet.SendPlayerDamage(__instance.damage);
+            CoopNet.SuppressPlayerDamageRoute = true;
+            MelonLogger.Msg($"[combat] projectile collision hit remote avatar — routed {__instance.damage} damage to client");
+        }
+
+        private static void Postfix()
+        {
+            CoopNet.SuppressPlayerDamageRoute = false;
+        }
+    }
+
+    // Projectiles are pooled + reused and pass through both the Body and Head avatar colliders,
+    // so a single shot would otherwise route damage twice. Consume once per projectile instance;
+    // the short time window lets a later reuse of the same pooled instance hit again.
+    internal static class ProjectileHitDedupe
+    {
+        private static readonly Dictionary<int, float> _lastHit = new Dictionary<int, float>();
+        private const float Window = 0.25f;
+
+        internal static bool TryConsume(NPCProjectile p)
+        {
+            int id = p.GetInstanceID();
+            float now = Time.time;
+            float last;
+            if (_lastHit.TryGetValue(id, out last) && now - last < Window)
+                return false;
+            _lastHit[id] = now;
+            return true;
+        }
+    }
+
+    internal static class AvatarUtil
+    {
+        internal static bool IsRemoteAvatar(Transform t)
+        {
+            if (t == null) return false;
+            var root = t;
+            if (root.parent != null && root.parent.name != null && root.parent.name.StartsWith("IBMP_RemotePlayer_"))
+                root = root.parent;
+            return root.name != null && root.name.StartsWith("IBMP_RemotePlayer_");
+        }
+
+        internal static bool IsRemoteAvatarPart(Transform t)
+        {
+            if (t == null) return false;
+            if (t.name != null && t.name.StartsWith("IBMP_RemotePlayer_")) return true;
+            if (t.parent != null && t.parent.name != null && t.parent.name.StartsWith("IBMP_RemotePlayer_")) return true;
+            return false;
         }
     }
 }
