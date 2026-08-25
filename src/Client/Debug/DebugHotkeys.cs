@@ -25,6 +25,7 @@ namespace IronBlightMP.Debugging
 
         private static float _playerSeenAt = -1f;
         private static bool _autoSpawnDone;
+        private static bool _autoDumpDone;
         private static bool _autoKillDone;
 
         private static bool _noclip;
@@ -39,6 +40,7 @@ namespace IronBlightMP.Debugging
                 if (kb[Key.F6].wasPressedThisFrame) OnF6Pressed();
                 if (kb[Key.F7].wasPressedThisFrame) OnF7Pressed();
                 if (kb[Key.F8].wasPressedThisFrame) GiveBlowtorch();
+                if (kb[Key.F9].wasPressedThisFrame) DumpNearestNpcAnimator();
                 if (kb[Key.V].wasPressedThisFrame) ToggleNoclip();
             }
 
@@ -59,7 +61,13 @@ namespace IronBlightMP.Debugging
                     MelonLogger.Msg("[dbg] auto-spawn timer reached — spawning enemy…");
                     SpawnEnemyNear(Player.instance.transform.position);
                 }
-                else if (_autoSpawnDone && !_autoKillDone && elapsed > 14f)
+                else if (_autoSpawnDone && !_autoDumpDone && elapsed > 10f)
+                {
+                    _autoDumpDone = true;
+                    MelonLogger.Msg("[dbg] auto-dump timer reached — dumping NPC animator…");
+                    DumpNearestNpcAnimator();
+                }
+                else if (_autoDumpDone && !_autoKillDone && elapsed > 16f)
                 {
                     _autoKillDone = true;
                     MelonLogger.Msg("[dbg] auto-kill timer reached — killing enemy…");
@@ -165,6 +173,62 @@ namespace IronBlightMP.Debugging
             {
                 MelonLogger.Msg("[dbg] client requesting enemy kill from host…");
                 Net.CoopNet.RequestKillEnemy(pos.x, pos.y, pos.z);
+            }
+        }
+
+        // F9: dump the nearest NPC's animator parameters (names, types, current values). Press while
+        // the enemy is WALKING to see which param the game drives for locomotion — that's what the
+        // client must set on mirrored NPCs (their NPC.Update is suppressed, so nothing sets it).
+        private static void DumpNearestNpcAnimator()
+        {
+            var player = Player.instance;
+            var mgr = NPCManager.instance;
+            if (player == null || mgr == null || mgr.npcs == null) { MelonLogger.Warning("[dbg] no player/NPCManager"); return; }
+
+            Vector3 pp = player.transform.position;
+            NPC best = null; float bestDist = float.MaxValue;
+            for (int i = 0; i < mgr.npcs.Count; i++)
+            {
+                var n = mgr.npcs[i];
+                if (n == null || n.GetIsDead()) continue;
+                float d = (n.transform.position - pp).sqrMagnitude;
+                if (d < bestDist) { bestDist = d; best = n; }
+            }
+            // Also search spawners in case the NPC isn't in the npcs roster.
+            var sp = mgr.npcSpawnersWithInactive ?? mgr.npcSpawners;
+            if (sp != null)
+                for (int i = 0; i < sp.Count; i++)
+                {
+                    var s = sp[i];
+                    if (s == null || s.npcInstance == null || s.npcInstance.GetIsDead()) continue;
+                    float d = (s.npcInstance.transform.position - pp).sqrMagnitude;
+                    if (d < bestDist) { bestDist = d; best = s.npcInstance; }
+                }
+            if (best == null) { MelonLogger.Warning("[dbg] no live NPC nearby"); return; }
+
+            var anim = best.animator != null ? best.animator : best.GetComponentInChildren<Animator>(true);
+            if (anim == null) { MelonLogger.Warning($"[dbg] NPC '{best.name}' has no animator (field or child)"); return; }
+            MelonLogger.Msg($"[animdump] NPC '{best.name}' animationMoveSpeed={best.animationMoveSpeed} " +
+                            $"speed={best.speed} walkSpeed={best.walkSpeed} sprintSpeed={best.sprintSpeed} " +
+                            $"IsAlert={best.IsAlert} applyRootMotion={anim.applyRootMotion}");
+            int count = anim.parameterCount;
+            MelonLogger.Msg($"[animdump] {count} animator parameters:");
+            for (int i = 0; i < count; i++)
+            {
+                try
+                {
+                    var p = anim.GetParameter(i);
+                    string def;
+                    switch (p.type)
+                    {
+                        case AnimatorControllerParameterType.Float: def = "default=" + p.defaultFloat.ToString("F3"); break;
+                        case AnimatorControllerParameterType.Int:   def = "default=" + p.defaultInt; break;
+                        case AnimatorControllerParameterType.Bool:  def = "default=" + p.defaultBool; break;
+                        default: def = "(trigger)"; break;
+                    }
+                    MelonLogger.Msg($"[animdump]   [{i}] {p.name} : {p.type} {def}");
+                }
+                catch (System.Exception e) { MelonLogger.Warning($"[animdump]   [{i}] read threw: {e.Message}"); }
             }
         }
 
