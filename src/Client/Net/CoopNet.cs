@@ -20,6 +20,26 @@ namespace IronBlightMP.Net
         private static NetNode _client;
         private static bool _running;
 
+        /// <summary>Real host mode: listen for a remote client on this machine's port.</summary>
+        public static void StartHost(int port = NetProtocol.DefaultPort)
+        {
+            if (_running) return;
+            MelonLogger.Msg($"[net] HOST mode — listening on udp/{port}");
+            _host = new NetNode("host", isHost: true);
+            _host.StartHost(port);
+            _running = true;
+        }
+
+        /// <summary>Real client mode: connect to a host at address:port.</summary>
+        public static void Connect(string address, int port = NetProtocol.DefaultPort)
+        {
+            if (_running) return;
+            MelonLogger.Msg($"[net] CLIENT mode — connecting to {address}:{port}");
+            _client = new NetNode("client", isHost: false);
+            _client.StartClient(address, port);
+            _running = true;
+        }
+
         public static void StartLoopbackSelfTest(int port = NetProtocol.DefaultPort)
         {
             if (_running) return;

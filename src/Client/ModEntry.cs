@@ -14,15 +14,22 @@ namespace IronBlightMP;
 /// </summary>
 public class ModEntry : MelonMod
 {
-    // Temporary: run the in-process networking self-test on startup (milestone 5).
-    // Flip off once we move to real Host/Connect entry points.
-    private const bool RunLoopbackSelfTest = true;
-
     public override void OnInitializeMelon()
     {
         LoggerInstance.Msg("========================================");
         LoggerInstance.Msg("  IronBlight-MP loaded — co-op groundwork online.");
         LoggerInstance.Msg("========================================");
+
+        // Keep updating (and pumping the network) when the window isn't focused. Unity
+        // otherwise throttles/pauses a background window to a crawl, which stalls LiteNetLib
+        // polling and breaks connections whenever the other instance has focus. Essential
+        // for local two-instance testing and for real co-op (you tab away, peers keep syncing).
+        KeepRunningInBackground();
+    }
+
+    private static void KeepRunningInBackground()
+    {
+        UnityEngine.Application.runInBackground = true;
     }
 
     // Runs after all melons init & Harmony patches are applied — report what we hooked.
@@ -36,8 +43,25 @@ public class ModEntry : MelonMod
         }
         LoggerInstance.Msg($"Harmony sanity: {n} game method(s) patched by IronBlight-MP.");
 
-        if (RunLoopbackSelfTest)
-            CoopNet.StartLoopbackSelfTest();
+        // Networking mode is chosen by environment variables so we can launch two
+        // instances in different roles without any in-game UI (temporary — a real
+        // join flow / Steam invite replaces this later):
+        //   IBMP_MODE = host | client | loopback | off   (default: loopback)
+        //   IBMP_HOST = <address to connect to>          (client mode; default 127.0.0.1)
+        //   IBMP_PORT = <port>                           (default 47600)
+        string mode = (System.Environment.GetEnvironmentVariable("IBMP_MODE") ?? "loopback").ToLowerInvariant();
+        string host = System.Environment.GetEnvironmentVariable("IBMP_HOST") ?? "127.0.0.1";
+        int port = int.TryParse(System.Environment.GetEnvironmentVariable("IBMP_PORT"), out int p) ? p : NetProtocol.DefaultPort;
+        LoggerInstance.Msg($"[net] startup mode='{mode}' host={host} port={port}");
+
+        switch (mode)
+        {
+            case "host": CoopNet.StartHost(port); break;
+            case "client": CoopNet.Connect(host, port); break;
+            case "loopback": CoopNet.StartLoopbackSelfTest(port); break;
+            case "off": LoggerInstance.Msg("[net] networking disabled (IBMP_MODE=off)"); break;
+            default: LoggerInstance.Warning($"[net] unknown IBMP_MODE '{mode}', doing nothing"); break;
+        }
     }
 
     // LiteNetLib must be pumped on the main thread every frame; its events (and thus our
@@ -54,6 +78,7 @@ public class ModEntry : MelonMod
 
     public override void OnSceneWasInitialized(int buildIndex, string sceneName)
     {
+        KeepRunningInBackground(); // re-assert; the game may reset it on scene loads
         LoggerInstance.Msg($"Scene initialized: '{sceneName}' (build {buildIndex})");
 
         // Interop probe: touch a real game singleton to confirm we can read game state.
