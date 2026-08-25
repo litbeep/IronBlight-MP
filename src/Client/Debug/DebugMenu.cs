@@ -11,13 +11,8 @@ namespace IronBlightMP.Debugging
 {
     /// <summary>
     /// In-game IMGUI Debug Menu toggled via F1 (or ~).
-    /// Provides categorized developer utilities:
-    ///   - Player & Cheats (God mode, heal, noclip, downed/revive, speed/stamina, backpack)
-    ///   - Weapons & Ammo (Grant weapons, refill ammo, equip)
-    ///   - Tools & Keys (Grant blowtorch, puzzle tools, all keys)
-    ///   - Enemies & AI (Spawn, kill nearest, kill all, calm down, animator dump)
-    ///   - Teleport & Scenes (Scene warp, 5-slot location bookmarks, teammate teleport)
-    ///   - Network & Co-op (Live network status, peer info, test packets)
+    /// Built using pure GUI.* primitives with absolute positioning to prevent
+    /// IL2CPP GUILayout ExitGUIException crashes.
     /// </summary>
     internal static class DebugMenu
     {
@@ -26,11 +21,12 @@ namespace IronBlightMP.Debugging
         public static bool InfiniteStamina { get; set; }
         public static bool SuperSpeed { get; set; }
 
-        private static Rect _windowRect = new Rect(60, 40, 800, 580);
+        private static Rect _windowRect = new Rect(50, 30, 830, 620);
         private static int _currentTab = 0;
-        private static Vector2 _scrollPos = Vector2.zero;
-        private static string _statusMessage = "Ready. Press F1 to toggle debug menu.";
-        private static float _statusTime;
+        private static string _statusMessage = "Ready. Press F1 or ~ to toggle debug menu.";
+
+        private static bool _isDragging;
+        private static Vector2 _dragOffset;
 
         // 5-slot location bookmarks
         private struct Bookmark
@@ -38,37 +34,41 @@ namespace IronBlightMP.Debugging
             public bool Set;
             public Vector3 Position;
             public string SceneName;
-            public string Label;
         }
         private static readonly Bookmark[] Bookmarks = new Bookmark[5];
 
         private static readonly string[] TabNames = new string[]
         {
-            "Player & Cheats",
-            "Weapons & Ammo",
-            "Tools & Keys",
-            "Enemies & AI",
-            "Teleport & Scenes",
-            "Network & Co-op"
+            "Player / Cheats",
+            "Weapons / Ammo",
+            "Tools / Keys",
+            "Enemies / AI",
+            "Teleport / Scenes",
+            "Network / Co-op"
         };
 
-        // GUIStyles cached to avoid allocation in OnGUI
+        // GUI textures & styles
         private static GUIStyle _windowStyle;
         private static GUIStyle _headerStyle;
         private static GUIStyle _sectionStyle;
-        private static GUIStyle _tabButtonStyle;
-        private static GUIStyle _activeTabButtonStyle;
-        private static GUIStyle _statusStyle;
+        private static GUIStyle _labelStyle;
         private static GUIStyle _buttonStyle;
-        private static Texture2D _darkTex;
+        private static GUIStyle _activeButtonStyle;
+        private static GUIStyle _toggleOnStyle;
+        private static GUIStyle _statusStyle;
+        private static GUIStyle _boxStyle;
+
+        private static Texture2D _bgTex;
         private static Texture2D _headerTex;
-        private static Texture2D _activeTabTex;
-        private static Texture2D _buttonTex;
+        private static Texture2D _contentBoxTex;
+        private static Texture2D _btnTex;
+        private static Texture2D _activeBtnTex;
+        private static Texture2D _toggleOnTex;
+        private static Texture2D _statusTex;
 
         public static void SetStatus(string msg)
         {
             _statusMessage = $"[{DateTime.Now:HH:mm:ss}] {msg}";
-            _statusTime = Time.time;
             MelonLogger.Msg($"[dbg-menu] {msg}");
         }
 
@@ -146,71 +146,78 @@ namespace IronBlightMP.Debugging
         {
             if (_windowStyle != null) return;
 
-            _darkTex = MakeTex(2, 2, new Color(0.10f, 0.12f, 0.15f, 0.95f));
-            _headerTex = MakeTex(2, 2, new Color(0.18f, 0.22f, 0.28f, 1f));
-            _activeTabTex = MakeTex(2, 2, new Color(0.25f, 0.45f, 0.75f, 1f));
-            _buttonTex = MakeTex(2, 2, new Color(0.16f, 0.20f, 0.26f, 0.9f));
+            _bgTex = MakeTex(2, 2, new Color(0.08f, 0.10f, 0.13f, 0.96f));
+            _headerTex = MakeTex(2, 2, new Color(0.14f, 0.18f, 0.24f, 1f));
+            _contentBoxTex = MakeTex(2, 2, new Color(0.11f, 0.14f, 0.18f, 0.90f));
+            _btnTex = MakeTex(2, 2, new Color(0.16f, 0.20f, 0.27f, 1f));
+            _activeBtnTex = MakeTex(2, 2, new Color(0.22f, 0.45f, 0.80f, 1f));
+            _toggleOnTex = MakeTex(2, 2, new Color(0.18f, 0.55f, 0.28f, 1f));
+            _statusTex = MakeTex(2, 2, new Color(0.06f, 0.08f, 0.10f, 1f));
 
             _windowStyle = new GUIStyle
             {
-                normal = { background = _darkTex, textColor = Color.white },
-                onNormal = { background = _darkTex, textColor = Color.white },
-                padding = new RectOffset(12, 12, 12, 12)
+                normal = { background = _bgTex }
             };
 
             _headerStyle = new GUIStyle
             {
-                fontSize = 15,
+                fontSize = 14,
                 fontStyle = FontStyle.Bold,
-                normal = { textColor = new Color(0.9f, 0.95f, 1f) },
-                margin = new RectOffset(0, 0, 4, 8)
+                alignment = TextAnchor.MiddleLeft,
+                normal = { background = _headerTex, textColor = new Color(0.9f, 0.95f, 1f) },
+                padding = new RectOffset(10, 10, 0, 0)
             };
 
             _sectionStyle = new GUIStyle
             {
                 fontSize = 13,
                 fontStyle = FontStyle.Bold,
-                normal = { textColor = new Color(0.6f, 0.85f, 1f) },
-                margin = new RectOffset(0, 0, 6, 4)
+                alignment = TextAnchor.MiddleLeft,
+                normal = { textColor = new Color(0.55f, 0.82f, 1f) }
             };
 
-            _tabButtonStyle = new GUIStyle
+            _labelStyle = new GUIStyle
             {
                 fontSize = 12,
-                fontStyle = FontStyle.Normal,
-                alignment = TextAnchor.MiddleCenter,
-                normal = { background = _buttonTex, textColor = new Color(0.8f, 0.8f, 0.8f) },
-                hover = { background = _headerTex, textColor = Color.white },
-                margin = new RectOffset(2, 2, 2, 2),
-                fixedHeight = 32
-            };
-
-            _activeTabButtonStyle = new GUIStyle
-            {
-                fontSize = 12,
-                fontStyle = FontStyle.Bold,
-                alignment = TextAnchor.MiddleCenter,
-                normal = { background = _activeTabTex, textColor = Color.white },
-                hover = { background = _activeTabTex, textColor = Color.white },
-                margin = new RectOffset(2, 2, 2, 2),
-                fixedHeight = 32
+                alignment = TextAnchor.MiddleLeft,
+                normal = { textColor = new Color(0.9f, 0.9f, 0.9f) }
             };
 
             _buttonStyle = new GUIStyle
             {
                 fontSize = 12,
                 alignment = TextAnchor.MiddleCenter,
-                normal = { background = _buttonTex, textColor = new Color(0.9f, 0.9f, 0.9f) },
-                hover = { background = _headerTex, textColor = Color.white },
-                margin = new RectOffset(2, 2, 2, 2),
-                padding = new RectOffset(6, 6, 6, 6)
+                normal = { background = _btnTex, textColor = new Color(0.9f, 0.9f, 0.9f) },
+                hover = { background = _activeBtnTex, textColor = Color.white }
+            };
+
+            _activeButtonStyle = new GUIStyle
+            {
+                fontSize = 12,
+                fontStyle = FontStyle.Bold,
+                alignment = TextAnchor.MiddleCenter,
+                normal = { background = _activeBtnTex, textColor = Color.white }
+            };
+
+            _toggleOnStyle = new GUIStyle
+            {
+                fontSize = 12,
+                fontStyle = FontStyle.Bold,
+                alignment = TextAnchor.MiddleCenter,
+                normal = { background = _toggleOnTex, textColor = Color.white }
             };
 
             _statusStyle = new GUIStyle
             {
                 fontSize = 11,
-                normal = { textColor = new Color(0.7f, 0.9f, 0.7f) },
-                padding = new RectOffset(4, 4, 2, 2)
+                alignment = TextAnchor.MiddleLeft,
+                normal = { background = _statusTex, textColor = new Color(0.6f, 0.9f, 0.6f) },
+                padding = new RectOffset(8, 8, 0, 0)
+            };
+
+            _boxStyle = new GUIStyle
+            {
+                normal = { background = _contentBoxTex }
             };
         }
 
@@ -224,137 +231,144 @@ namespace IronBlightMP.Debugging
             return result;
         }
 
-
         public static void OnGUI()
         {
             if (!IsOpen) return;
 
             InitStyles();
 
+            // Handle window dragging via mouse events
+            Event e = Event.current;
+            Rect titleBarRect = new Rect(_windowRect.x, _windowRect.y, _windowRect.width - 100, 34);
+
+            if (e.type == EventType.MouseDown && titleBarRect.Contains(e.mousePosition))
+            {
+                _isDragging = true;
+                _dragOffset = e.mousePosition - new Vector2(_windowRect.x, _windowRect.y);
+                e.Use();
+            }
+            else if (e.type == EventType.MouseUp)
+            {
+                _isDragging = false;
+            }
+            else if (e.type == EventType.MouseDrag && _isDragging)
+            {
+                _windowRect.x = e.mousePosition.x - _dragOffset.x;
+                _windowRect.y = e.mousePosition.y - _dragOffset.y;
+                e.Use();
+            }
+
             // Clamp window to screen bounds
             _windowRect.x = Mathf.Clamp(_windowRect.x, 0, Screen.width - _windowRect.width);
             _windowRect.y = Mathf.Clamp(_windowRect.y, 0, Screen.height - _windowRect.height);
 
-            _windowRect = GUI.Window(9998, _windowRect, (GUI.WindowFunction)DrawWindowContent, "IronBlight-MP — Developer Debug Menu", _windowStyle);
-        }
+            // 1. Draw Main Window Background
+            GUI.Box(_windowRect, GUIContent.none, _windowStyle);
 
-        private static void DrawWindowContent(int windowID)
-        {
-            // Header Bar with scene & position info + close button
-            GUILayout.BeginHorizontal();
+            // 2. Draw Title / Header Bar
             string sceneName = UnityEngine.SceneManagement.SceneManager.GetActiveScene().name;
             var p = Player.instance;
-            string posStr = p != null ? $"Pos: ({p.transform.position.x:F1}, {p.transform.position.y:F1}, {p.transform.position.z:F1})" : "No Player";
-            GUILayout.Label($"Scene: <b>{sceneName}</b> | {posStr} | Net: <b>{(CoopNet.IsHost ? "HOST" : CoopNet.IsClient ? "CLIENT" : "OFF/LOOP")}</b>", _headerStyle);
-            GUILayout.FlexibleSpace();
-            if (GUILayout.Button("<b>✕ Close (F1)</b>", _buttonStyle, GUILayout.Width(100), GUILayout.Height(26)))
+            string posStr = p != null ? $"({p.transform.position.x:F1}, {p.transform.position.y:F1}, {p.transform.position.z:F1})" : "None";
+            string netRole = CoopNet.IsHost ? "HOST" : CoopNet.IsClient ? "CLIENT" : "OFF/LOOP";
+            GUI.Label(new Rect(_windowRect.x, _windowRect.y, _windowRect.width, 34),
+                $" IronBlight-MP Debug Menu | Scene: <b>{sceneName}</b> | Pos: <b>{posStr}</b> | Net: <b>{netRole}</b>", _headerStyle);
+
+            // Close button in top-right
+            if (GUI.Button(new Rect(_windowRect.x + _windowRect.width - 92, _windowRect.y + 4, 88, 26), "✕ Close (F1)", _buttonStyle))
             {
                 SetOpen(false);
             }
-            GUILayout.EndHorizontal();
 
-            GUILayout.Space(6);
-
-            // Tab navigation bar
-            GUILayout.BeginHorizontal();
+            // 3. Draw Tab Navigation Buttons
+            float tabWidth = (_windowRect.width - 16) / TabNames.Length;
             for (int i = 0; i < TabNames.Length; i++)
             {
-                var style = (i == _currentTab) ? _activeTabButtonStyle : _tabButtonStyle;
-                if (GUILayout.Button(TabNames[i], style))
+                Rect tabRect = new Rect(_windowRect.x + 8 + i * tabWidth, _windowRect.y + 40, tabWidth - 3, 30);
+                var style = (i == _currentTab) ? _activeButtonStyle : _buttonStyle;
+                if (GUI.Button(tabRect, TabNames[i], style))
                 {
                     _currentTab = i;
                 }
             }
-            GUILayout.EndHorizontal();
 
-            GUILayout.Space(8);
+            // 4. Content Area Box
+            Rect contentBox = new Rect(_windowRect.x + 8, _windowRect.y + 76, _windowRect.width - 16, _windowRect.height - 116);
+            GUI.Box(contentBox, GUIContent.none, _boxStyle);
 
-            // Tab Content Area with ScrollView
-            _scrollPos = GUILayout.BeginScrollView(_scrollPos, GUILayout.ExpandHeight(true));
+            // 5. Draw Active Tab Content
+            float cx = contentBox.x + 12;
+            float cy = contentBox.y + 10;
+            float cw = contentBox.width - 24;
 
             switch (_currentTab)
             {
-                case 0: DrawPlayerTab(); break;
-                case 1: DrawWeaponsTab(); break;
-                case 2: DrawToolsTab(); break;
-                case 3: DrawEnemiesTab(); break;
-                case 4: DrawTeleportTab(); break;
-                case 5: DrawNetworkTab(); break;
+                case 0: DrawPlayerTab(cx, cy, cw); break;
+                case 1: DrawWeaponsTab(cx, cy, cw); break;
+                case 2: DrawToolsTab(cx, cy, cw); break;
+                case 3: DrawEnemiesTab(cx, cy, cw); break;
+                case 4: DrawTeleportTab(cx, cy, cw); break;
+                case 5: DrawNetworkTab(cx, cy, cw); break;
             }
 
-            GUILayout.EndScrollView();
-
-            GUILayout.Space(6);
-
-            // Status Bar at the bottom
-            GUILayout.BeginHorizontal(_headerStyle);
-            GUILayout.Label(_statusMessage, _statusStyle);
-            GUILayout.EndHorizontal();
-
-            GUI.DragWindow(new Rect(0, 0, 10000, 28));
+            // 6. Draw Bottom Status Bar
+            Rect statusRect = new Rect(_windowRect.x + 8, _windowRect.y + _windowRect.height - 32, _windowRect.width - 16, 24);
+            GUI.Label(statusRect, $" {_statusMessage}", _statusStyle);
         }
 
         #region Tab 0: Player & Cheats
-        private static void DrawPlayerTab()
+        private static void DrawPlayerTab(float x, float y, float w)
         {
             var p = Player.instance;
             var pm = PlayerMovement.instance;
             var inv = PlayerInventory.instance;
 
-            GUILayout.Label("Player Status & Vitality", _sectionStyle);
+            // Vitality Section
+            GUI.Label(new Rect(x, y, w, 22), "Player Status & Vitality", _sectionStyle);
+            y += 24;
+
             if (p != null)
             {
-                GUILayout.BeginHorizontal();
-                GUILayout.Label($"Health: <b>{p.health:F1} / {p.baseHealth:F1}</b> | Dead: <b>{p.IsDead}</b> | Downed: <b>{DownedState.IsDowned}</b> | Sickness: <b>{p.currentSicknessPercent:F0}%</b>");
-                GUILayout.EndHorizontal();
+                GUI.Label(new Rect(x, y, w, 22),
+                    $"Health: <b>{p.health:F1} / {p.baseHealth:F1}</b> | Dead: <b>{p.IsDead}</b> | Downed: <b>{DownedState.IsDowned}</b> | Sickness: <b>{p.currentSicknessPercent:F0}%</b>", _labelStyle);
             }
             else
             {
-                GUILayout.Label("<i>Player.instance is null (not in gameplay scene).</i>");
+                GUI.Label(new Rect(x, y, w, 22), "<i>Player.instance is null (not in gameplay scene).</i>", _labelStyle);
             }
+            y += 30;
 
-            GUILayout.Space(6);
-            GUILayout.Label("Cheats & Movement Toggles", _sectionStyle);
+            // Movement & Cheat Toggles
+            GUI.Label(new Rect(x, y, w, 22), "Cheats & Movement Toggles", _sectionStyle);
+            y += 26;
 
-            GUILayout.BeginHorizontal();
-            // God Mode
-            bool newGod = GUILayout.Toggle(GodMode, " <b>God Mode (Invincible)</b>", _buttonStyle, GUILayout.Width(220), GUILayout.Height(32));
-            if (newGod != GodMode)
+            float bw = (w - 12) / 3f;
+
+            // Row 1: God Mode, Noclip, Infinite Stamina
+            if (GUI.Button(new Rect(x, y, bw, 34), GodMode ? "✓ God Mode (Invincible)" : "God Mode (Invincible)", GodMode ? _toggleOnStyle : _buttonStyle))
             {
-                GodMode = newGod;
+                GodMode = !GodMode;
                 SetStatus($"God Mode {(GodMode ? "ENABLED" : "DISABLED")}.");
             }
-
-            // Noclip
-            bool noclip = DebugHotkeys.IsNoclip;
-            bool newNoclip = GUILayout.Toggle(noclip, " <b>Noclip / Free Flight (V)</b>", _buttonStyle, GUILayout.Width(220), GUILayout.Height(32));
-            if (newNoclip != noclip)
+            if (GUI.Button(new Rect(x + bw + 6, y, bw, 34), DebugHotkeys.IsNoclip ? "✓ Noclip Flight (V)" : "Noclip Flight (V)", DebugHotkeys.IsNoclip ? _toggleOnStyle : _buttonStyle))
             {
                 DebugHotkeys.ToggleNoclip();
                 SetStatus($"Noclip {(DebugHotkeys.IsNoclip ? "ENABLED" : "DISABLED")}.");
             }
-
-            // Infinite Stamina
-            bool newStam = GUILayout.Toggle(InfiniteStamina, " <b>Infinite Stamina</b>", _buttonStyle, GUILayout.Width(220), GUILayout.Height(32));
-            if (newStam != InfiniteStamina)
+            if (GUI.Button(new Rect(x + (bw + 6) * 2, y, bw, 34), InfiniteStamina ? "✓ Infinite Stamina" : "Infinite Stamina", InfiniteStamina ? _toggleOnStyle : _buttonStyle))
             {
-                InfiniteStamina = newStam;
+                InfiniteStamina = !InfiniteStamina;
                 SetStatus($"Infinite Stamina {(InfiniteStamina ? "ENABLED" : "DISABLED")}.");
             }
-            GUILayout.EndHorizontal();
+            y += 40;
 
-            GUILayout.BeginHorizontal();
-            // Super Speed
-            bool newSpeed = GUILayout.Toggle(SuperSpeed, " <b>Super Speed (Sprint x2)</b>", _buttonStyle, GUILayout.Width(220), GUILayout.Height(32));
-            if (newSpeed != SuperSpeed)
+            // Row 2: Super Speed, Full Heal, Cleanse Status
+            if (GUI.Button(new Rect(x, y, bw, 34), SuperSpeed ? "✓ Super Speed (2x)" : "Super Speed (2x)", SuperSpeed ? _toggleOnStyle : _buttonStyle))
             {
-                SuperSpeed = newSpeed;
+                SuperSpeed = !SuperSpeed;
                 if (!SuperSpeed && pm != null) pm.forwardCurrSpeed = pm.forwardDefaultSpeed;
                 SetStatus($"Super Speed {(SuperSpeed ? "ENABLED" : "DISABLED")}.");
             }
-
-            // Full Heal
-            if (GUILayout.Button("<b>Full Heal (Restore Max HP)</b>", _buttonStyle, GUILayout.Width(220), GUILayout.Height(32)))
+            if (GUI.Button(new Rect(x + bw + 6, y, bw, 34), "Full Heal (Max HP)", _buttonStyle))
             {
                 if (p != null)
                 {
@@ -365,9 +379,7 @@ namespace IronBlightMP.Debugging
                     SetStatus("Health restored to maximum. Sickness/Intoxication cleansed.");
                 }
             }
-
-            // Cleanse Status Effects
-            if (GUILayout.Button("<b>Cleanse Sickness / Drunk</b>", _buttonStyle, GUILayout.Width(220), GUILayout.Height(32)))
+            if (GUI.Button(new Rect(x + (bw + 6) * 2, y, bw, 34), "Cleanse Sickness / Drunk", _buttonStyle))
             {
                 if (p != null)
                 {
@@ -377,157 +389,144 @@ namespace IronBlightMP.Debugging
                     SetStatus("All negative status effects cleansed.");
                 }
             }
-            GUILayout.EndHorizontal();
+            y += 48;
 
-            GUILayout.Space(6);
-            GUILayout.Label("Co-op State Actions (Downed / Revive Testing)", _sectionStyle);
-            GUILayout.BeginHorizontal();
-            if (GUILayout.Button("<b>Force Down Self (F11)</b>", _buttonStyle, GUILayout.Width(220), GUILayout.Height(30)))
+            // Co-op State Actions
+            GUI.Label(new Rect(x, y, w, 22), "Co-op State Actions (Downed / Revive Testing)", _sectionStyle);
+            y += 26;
+
+            if (GUI.Button(new Rect(x, y, bw, 32), "Force Down Self (F11)", _buttonStyle))
             {
                 DownedState.EnterDowned();
                 SetStatus("Forced self into downed state.");
             }
-            if (GUILayout.Button("<b>Self Revive (F10)</b>", _buttonStyle, GUILayout.Width(220), GUILayout.Height(30)))
+            if (GUI.Button(new Rect(x + bw + 6, y, bw, 32), "Self Revive (F10)", _buttonStyle))
             {
                 DownedState.Revive();
                 SetStatus("Self revived from downed state.");
             }
-            if (GUILayout.Button("<b>Trigger Party Wipe (Game Over)</b>", _buttonStyle, GUILayout.Width(220), GUILayout.Height(30)))
+            if (GUI.Button(new Rect(x + (bw + 6) * 2, y, bw, 32), "Trigger Party Wipe (Game Over)", _buttonStyle))
             {
                 DownedState.TriggerGameOver();
                 SetStatus("Party wipe / game over triggered.");
             }
-            GUILayout.EndHorizontal();
+            y += 46;
 
-            GUILayout.Space(6);
-            GUILayout.Label("Backpack Upgrade", _sectionStyle);
-            GUILayout.BeginHorizontal();
-            if (GUILayout.Button("Small Backpack", _buttonStyle, GUILayout.Width(150), GUILayout.Height(28)))
+            // Backpack Upgrade
+            GUI.Label(new Rect(x, y, w, 22), "Backpack Upgrade", _sectionStyle);
+            y += 26;
+
+            float bpW = (w - 12) / 3f;
+            if (GUI.Button(new Rect(x, y, bpW, 30), "Small Backpack", _buttonStyle))
             {
                 if (inv != null) { inv.SetBackpack(PlayerInventory.Backpack.small); SetStatus("Backpack set to Small."); }
             }
-            if (GUILayout.Button("Medium Backpack", _buttonStyle, GUILayout.Width(150), GUILayout.Height(28)))
+            if (GUI.Button(new Rect(x + bpW + 6, y, bpW, 30), "Medium Backpack", _buttonStyle))
             {
                 if (inv != null) { inv.SetBackpack(PlayerInventory.Backpack.medium); SetStatus("Backpack set to Medium."); }
             }
-            if (GUILayout.Button("Large Backpack", _buttonStyle, GUILayout.Width(150), GUILayout.Height(28)))
+            if (GUI.Button(new Rect(x + (bpW + 6) * 2, y, bpW, 30), "Large Backpack", _buttonStyle))
             {
                 if (inv != null) { inv.SetBackpack(PlayerInventory.Backpack.large); SetStatus("Backpack set to Large."); }
             }
-            GUILayout.EndHorizontal();
         }
         #endregion
 
         #region Tab 1: Weapons & Ammo
-        private static void DrawWeaponsTab()
+        private static void DrawWeaponsTab(float x, float y, float w)
         {
-            var p = Player.instance;
             var inv = PlayerInventory.instance;
-            var gh = GunHandler.instance;
-
-            GUILayout.Label("Grant & Equip Weapons", _sectionStyle);
-
             if (inv == null)
             {
-                GUILayout.Label("<i>PlayerInventory.instance is null (not in gameplay scene).</i>");
+                GUI.Label(new Rect(x, y, w, 22), "<i>PlayerInventory is null (not in gameplay scene).</i>", _labelStyle);
                 return;
             }
 
+            GUI.Label(new Rect(x, y, w, 22), "Grant & Equip Weapons", _sectionStyle);
+            y += 24;
+
+            float cw = (w - 18) / 4f;
+
             // Row 1: Handguns & Shotguns
-            GUILayout.BeginHorizontal();
-            DrawWeaponCard("Pistol", inv.pistol, "pistol");
-            DrawWeaponCard("Revolver", inv.revolver, "revolver");
-            DrawWeaponCard("Double Barrel", inv.doubleBarrel, "doubleBarrel");
-            DrawWeaponCard("Pump Action", inv.pumpAction, "pumpAction");
-            GUILayout.EndHorizontal();
+            DrawWeaponCard(x, y, cw, 60, "Pistol", inv.pistol, "pistol");
+            DrawWeaponCard(x + cw + 6, y, cw, 60, "Revolver", inv.revolver, "revolver");
+            DrawWeaponCard(x + (cw + 6) * 2, y, cw, 60, "Double Barrel", inv.doubleBarrel, "doubleBarrel");
+            DrawWeaponCard(x + (cw + 6) * 3, y, cw, 60, "Pump Action", inv.pumpAction, "pumpAction");
+            y += 66;
 
             // Row 2: SMGs & Rifles
-            GUILayout.BeginHorizontal();
-            DrawWeaponCard("SMG", inv.smg, "smg");
-            DrawWeaponCard("PP-91 Kedr", inv.pp91, "pp91");
-            DrawWeaponCard("SR-3M Vikhr", inv.sr3m, "sr3m");
-            DrawWeaponCard("Bolt Action", inv.boltAction, "boltAction");
-            GUILayout.EndHorizontal();
+            DrawWeaponCard(x, y, cw, 60, "SMG", inv.smg, "smg");
+            DrawWeaponCard(x + cw + 6, y, cw, 60, "PP-91 Kedr", inv.pp91, "pp91");
+            DrawWeaponCard(x + (cw + 6) * 2, y, cw, 60, "SR-3M Vikhr", inv.sr3m, "sr3m");
+            DrawWeaponCard(x + (cw + 6) * 3, y, cw, 60, "Bolt Action", inv.boltAction, "boltAction");
+            y += 66;
 
             // Row 3: Melee
-            GUILayout.BeginHorizontal();
-            DrawWeaponCard("Lead Pipe", inv.pipe, "pipe");
-            DrawWeaponCard("Spade", inv.spade, "spade");
-            DrawWeaponCard("Club", inv.club, "club");
-            GUILayout.FlexibleSpace();
-            GUILayout.EndHorizontal();
+            DrawWeaponCard(x, y, cw, 60, "Lead Pipe", inv.pipe, "pipe");
+            DrawWeaponCard(x + cw + 6, y, cw, 60, "Spade", inv.spade, "spade");
+            DrawWeaponCard(x + (cw + 6) * 2, y, cw, 60, "Club", inv.club, "club");
 
-            GUILayout.Space(6);
-            if (GUILayout.Button("<b>★ Grant All Weapons to Inventory ★</b>", _buttonStyle, GUILayout.Height(32)))
+            if (GUI.Button(new Rect(x + (cw + 6) * 3, y, cw, 60), "<b>★ Grant All\nWeapons ★</b>", _activeButtonStyle))
             {
                 GrantAllWeapons();
             }
+            y += 72;
 
-            GUILayout.Space(8);
-            GUILayout.Label("Ammunition Spawner & Refill", _sectionStyle);
+            // Ammunition Section
+            GUI.Label(new Rect(x, y, w, 22), "Ammunition Spawner & Refill", _sectionStyle);
+            y += 24;
 
-            GUILayout.BeginHorizontal();
-            DrawAmmoCard("Pistol Ammo", () => inv.pistolAmmoCount, v => inv.pistolAmmoCount = v, inv.pistolAmmoMax, 20);
-            DrawAmmoCard("Shotgun Shells", () => inv.shotgunAmmoCount, v => inv.shotgunAmmoCount = v, inv.shotgunAmmoMax, 10);
-            DrawAmmoCard("SMG Ammo", () => inv.smgAmmoCount, v => inv.smgAmmoCount = v, inv.smgAmmoMax, 30);
-            GUILayout.EndHorizontal();
+            float aw = (w - 12) / 3f;
+            DrawAmmoCard(x, y, aw, 54, "Pistol Ammo", () => inv.pistolAmmoCount, v => inv.pistolAmmoCount = v, inv.pistolAmmoMax, 20);
+            DrawAmmoCard(x + aw + 6, y, aw, 54, "Shotgun Shells", () => inv.shotgunAmmoCount, v => inv.shotgunAmmoCount = v, inv.shotgunAmmoMax, 10);
+            DrawAmmoCard(x + (aw + 6) * 2, y, aw, 54, "SMG Ammo", () => inv.smgAmmoCount, v => inv.smgAmmoCount = v, inv.smgAmmoMax, 30);
+            y += 60;
 
-            GUILayout.BeginHorizontal();
-            DrawAmmoCard("Rifle Ammo", () => inv.rifleAmmoCount, v => inv.rifleAmmoCount = v, inv.rifleAmmoMax, 10);
-            DrawAmmoCard("Revolver Ammo", () => inv.revolverAmmoCount, v => inv.revolverAmmoCount = v, inv.revolverAmmoMax, 10);
-            DrawAmmoCard("Assault Rifle", () => inv.assaultRifleAmmoCount, v => inv.assaultRifleAmmoCount = v, inv.assaultRifleAmmoMax, 30);
-            GUILayout.EndHorizontal();
+            DrawAmmoCard(x, y, aw, 54, "Rifle Ammo", () => inv.rifleAmmoCount, v => inv.rifleAmmoCount = v, inv.rifleAmmoMax, 10);
+            DrawAmmoCard(x + aw + 6, y, aw, 54, "Revolver Ammo", () => inv.revolverAmmoCount, v => inv.revolverAmmoCount = v, inv.revolverAmmoMax, 10);
+            DrawAmmoCard(x + (aw + 6) * 2, y, aw, 54, "Assault Rifle", () => inv.assaultRifleAmmoCount, v => inv.assaultRifleAmmoCount = v, inv.assaultRifleAmmoMax, 30);
+            y += 60;
 
-            GUILayout.Space(6);
-            if (GUILayout.Button("<b>★ Refill All Ammo to Maximum Capacity ★</b>", _buttonStyle, GUILayout.Height(32)))
+            if (GUI.Button(new Rect(x, y, w, 32), "<b>★ Refill All Ammo to Maximum Capacity ★</b>", _activeButtonStyle))
             {
                 RefillAllAmmo();
             }
         }
 
-        private static void DrawWeaponCard(string displayName, Gun gun, string weaponId)
+        private static void DrawWeaponCard(float cx, float cy, float cw, float ch, string displayName, Gun gun, string weaponId)
         {
-            GUILayout.BeginVertical("box", GUILayout.Width(185));
-            GUILayout.Label($"<b>{displayName}</b>");
-            if (gun != null)
+            GUI.Box(new Rect(cx, cy, cw, ch), GUIContent.none, _boxStyle);
+            string info = gun != null ? $"{displayName} ({gun.ammoCount}/{gun.baseAmmoCount})" : displayName;
+            GUI.Label(new Rect(cx + 6, cy + 4, cw - 12, 18), $"<b>{info}</b>", _labelStyle);
+
+            float half = (cw - 16) / 2f;
+            if (GUI.Button(new Rect(cx + 6, cy + 28, half, 26), "Grant", _buttonStyle))
             {
-                GUILayout.Label($"Mag: {gun.ammoCount}/{gun.baseAmmoCount} | Dmg: {gun.damage}");
-                GUILayout.BeginHorizontal();
-                if (GUILayout.Button("Grant", _buttonStyle))
-                {
-                    GrantWeapon(gun);
-                }
-                if (GUILayout.Button("Equip", _buttonStyle))
-                {
-                    EquipWeapon(gun, weaponId);
-                }
-                GUILayout.EndHorizontal();
+                GrantWeapon(gun);
             }
-            else
+            if (GUI.Button(new Rect(cx + 10 + half, cy + 28, half, 26), "Equip", _buttonStyle))
             {
-                GUILayout.Label("<i>Weapon not found</i>");
+                EquipWeapon(gun, weaponId);
             }
-            GUILayout.EndVertical();
         }
 
-        private static void DrawAmmoCard(string title, Func<int> getVal, Action<int> setVal, int maxVal, int increment)
+        private static void DrawAmmoCard(float cx, float cy, float cw, float ch, string title, Func<int> getVal, Action<int> setVal, int maxVal, int increment)
         {
-            GUILayout.BeginVertical("box", GUILayout.Width(250));
+            GUI.Box(new Rect(cx, cy, cw, ch), GUIContent.none, _boxStyle);
             int curr = getVal();
-            GUILayout.Label($"<b>{title}</b>: {curr} / {maxVal}");
-            GUILayout.BeginHorizontal();
-            if (GUILayout.Button($"+{increment}", _buttonStyle))
+            GUI.Label(new Rect(cx + 6, cy + 3, cw - 12, 18), $"<b>{title}</b>: {curr} / {maxVal}", _labelStyle);
+
+            float half = (cw - 16) / 2f;
+            if (GUI.Button(new Rect(cx + 6, cy + 24, half, 24), $"+{increment}", _buttonStyle))
             {
                 setVal(Mathf.Min(curr + increment, maxVal));
                 SetStatus($"Added +{increment} {title} (now {getVal()}).");
             }
-            if (GUILayout.Button("Fill Max", _buttonStyle))
+            if (GUI.Button(new Rect(cx + 10 + half, cy + 24, half, 24), "Fill Max", _buttonStyle))
             {
                 setVal(maxVal);
                 SetStatus($"Filled {title} to max ({maxVal}).");
             }
-            GUILayout.EndHorizontal();
-            GUILayout.EndVertical();
         }
 
         private static void GrantWeapon(Gun gun)
@@ -547,7 +546,7 @@ namespace IronBlightMP.Debugging
         {
             GrantWeapon(gun);
             var p = Player.instance;
-            if (p != null)
+            if (p != null && gun != null)
             {
                 try
                 {
@@ -596,86 +595,86 @@ namespace IronBlightMP.Debugging
         #endregion
 
         #region Tab 2: Tools & Keys
-        private static void DrawToolsTab()
+        private static void DrawToolsTab(float x, float y, float w)
         {
             var pkh = PuzzleKeyHandler.instance;
-            GUILayout.Label("Puzzle Tools & Story Keys", _sectionStyle);
-
             if (pkh == null)
             {
-                GUILayout.Label("<i>PuzzleKeyHandler.instance is null (not in gameplay scene).</i>");
+                GUI.Label(new Rect(x, y, w, 22), "<i>PuzzleKeyHandler is null (not in gameplay scene).</i>", _labelStyle);
                 return;
             }
 
-            GUILayout.BeginHorizontal();
-            if (GUILayout.Button("<b>★ Give Blowtorch (F8) ★</b>", _buttonStyle, GUILayout.Width(240), GUILayout.Height(32)))
+            GUI.Label(new Rect(x, y, w, 22), "Puzzle Tools & Story Keys", _sectionStyle);
+            y += 24;
+
+            float qw = (w - 12) / 3f;
+            if (GUI.Button(new Rect(x, y, qw, 32), "<b>★ Give Blowtorch (F8) ★</b>", _activeButtonStyle))
             {
                 GivePuzzleKey(PuzzleKey.KeyType.Blowtorch, select: true);
             }
-            if (GUILayout.Button("<b>★ Give ALL Tools & Story Keys ★</b>", _buttonStyle, GUILayout.Width(250), GUILayout.Height(32)))
+            if (GUI.Button(new Rect(x + qw + 6, y, qw, 32), "<b>★ Give ALL Keys & Tools ★</b>", _activeButtonStyle))
             {
                 GiveAllPuzzleKeys();
             }
-            if (GUILayout.Button("Clear All Keys", _buttonStyle, GUILayout.Width(160), GUILayout.Height(32)))
+            if (GUI.Button(new Rect(x + (qw + 6) * 2, y, qw, 32), "Clear All Keys", _buttonStyle))
             {
                 if (pkh.ownedKeyTypes != null) pkh.ownedKeyTypes.Clear();
                 pkh.SetKeyStates();
                 SetStatus("Cleared all owned puzzle keys.");
             }
-            GUILayout.EndHorizontal();
+            y += 42;
 
-            GUILayout.Space(8);
-            GUILayout.Label("Essential Tools", _sectionStyle);
-            GUILayout.BeginHorizontal();
-            DrawToolButton("Blowtorch", PuzzleKey.KeyType.Blowtorch);
-            DrawToolButton("Bolt Cutter", PuzzleKey.KeyType.BoltCutter);
-            DrawToolButton("Crowbar", PuzzleKey.KeyType.Crowbar);
-            DrawToolButton("Screwdriver", PuzzleKey.KeyType.Screwdriver);
-            DrawToolButton("Monkey Wrench", PuzzleKey.KeyType.MonkeyWrench);
-            GUILayout.EndHorizontal();
+            // Essential Tools
+            GUI.Label(new Rect(x, y, w, 22), "Essential Tools", _sectionStyle);
+            y += 24;
 
-            GUILayout.BeginHorizontal();
-            DrawToolButton("Saw", PuzzleKey.KeyType.Saw);
-            DrawToolButton("Hammer", PuzzleKey.KeyType.Hammer);
-            DrawToolButton("Lockpick", PuzzleKey.KeyType.lockpick);
-            DrawToolButton("Car Battery", PuzzleKey.KeyType.CarBattery);
-            DrawToolButton("Jerry Can", PuzzleKey.KeyType.JerryCan);
-            GUILayout.EndHorizontal();
+            float tw = (w - 24) / 5f;
+            DrawToolBtn(x, y, tw, 28, "Blowtorch", PuzzleKey.KeyType.Blowtorch);
+            DrawToolBtn(x + tw + 6, y, tw, 28, "Bolt Cutter", PuzzleKey.KeyType.BoltCutter);
+            DrawToolBtn(x + (tw + 6) * 2, y, tw, 28, "Crowbar", PuzzleKey.KeyType.Crowbar);
+            DrawToolBtn(x + (tw + 6) * 3, y, tw, 28, "Screwdriver", PuzzleKey.KeyType.Screwdriver);
+            DrawToolBtn(x + (tw + 6) * 4, y, tw, 28, "Monkey Wrench", PuzzleKey.KeyType.MonkeyWrench);
+            y += 34;
 
-            GUILayout.Space(6);
-            GUILayout.Label("Story & Area Keys", _sectionStyle);
-            GUILayout.BeginHorizontal();
-            DrawToolButton("Midtown Key", PuzzleKey.KeyType.MidtownKey);
-            DrawToolButton("Depot Key", PuzzleKey.KeyType.DepotKey);
-            DrawToolButton("Workshop Key", PuzzleKey.KeyType.WorkshopAlleyKey);
-            DrawToolButton("Connector Key", PuzzleKey.KeyType.ConnectorKey);
-            DrawToolButton("Punch Card", PuzzleKey.KeyType.PunchCard);
-            GUILayout.EndHorizontal();
+            DrawToolBtn(x, y, tw, 28, "Saw", PuzzleKey.KeyType.Saw);
+            DrawToolBtn(x + tw + 6, y, tw, 28, "Hammer", PuzzleKey.KeyType.Hammer);
+            DrawToolBtn(x + (tw + 6) * 2, y, tw, 28, "Lockpick", PuzzleKey.KeyType.lockpick);
+            DrawToolBtn(x + (tw + 6) * 3, y, tw, 28, "Car Battery", PuzzleKey.KeyType.CarBattery);
+            DrawToolBtn(x + (tw + 6) * 4, y, tw, 28, "Jerry Can", PuzzleKey.KeyType.JerryCan);
+            y += 40;
 
-            GUILayout.BeginHorizontal();
-            DrawToolButton("Key 5", PuzzleKey.KeyType.key5);
-            DrawToolButton("Key 6", PuzzleKey.KeyType.key6);
-            DrawToolButton("Key 7", PuzzleKey.KeyType.key7);
-            DrawToolButton("Key 8", PuzzleKey.KeyType.key8);
-            DrawToolButton("Crank Handle", PuzzleKey.KeyType.CrankHandle);
-            GUILayout.EndHorizontal();
+            // Story & Area Keys
+            GUI.Label(new Rect(x, y, w, 22), "Story & Area Keys", _sectionStyle);
+            y += 24;
 
-            GUILayout.BeginHorizontal();
-            DrawToolButton("Valve Wheel", PuzzleKey.KeyType.ValveWheel);
-            DrawToolButton("Fuel Canister", PuzzleKey.KeyType.FuelCanister);
-            DrawToolButton("Elect. Wire", PuzzleKey.KeyType.ElectricalWire);
-            DrawToolButton("Fuse", PuzzleKey.KeyType.Fuse);
-            DrawToolButton("Gear", PuzzleKey.KeyType.Gear);
-            GUILayout.EndHorizontal();
+            DrawToolBtn(x, y, tw, 28, "Midtown Key", PuzzleKey.KeyType.MidtownKey);
+            DrawToolBtn(x + tw + 6, y, tw, 28, "Depot Key", PuzzleKey.KeyType.DepotKey);
+            DrawToolBtn(x + (tw + 6) * 2, y, tw, 28, "Workshop Key", PuzzleKey.KeyType.WorkshopAlleyKey);
+            DrawToolBtn(x + (tw + 6) * 3, y, tw, 28, "Connector Key", PuzzleKey.KeyType.ConnectorKey);
+            DrawToolBtn(x + (tw + 6) * 4, y, tw, 28, "Punch Card", PuzzleKey.KeyType.PunchCard);
+            y += 34;
+
+            DrawToolBtn(x, y, tw, 28, "Key 5", PuzzleKey.KeyType.key5);
+            DrawToolBtn(x + tw + 6, y, tw, 28, "Key 6", PuzzleKey.KeyType.key6);
+            DrawToolBtn(x + (tw + 6) * 2, y, tw, 28, "Key 7", PuzzleKey.KeyType.key7);
+            DrawToolBtn(x + (tw + 6) * 3, y, tw, 28, "Key 8", PuzzleKey.KeyType.key8);
+            DrawToolBtn(x + (tw + 6) * 4, y, tw, 28, "Crank Handle", PuzzleKey.KeyType.CrankHandle);
+            y += 34;
+
+            DrawToolBtn(x, y, tw, 28, "Valve Wheel", PuzzleKey.KeyType.ValveWheel);
+            DrawToolBtn(x + tw + 6, y, tw, 28, "Fuel Canister", PuzzleKey.KeyType.FuelCanister);
+            DrawToolBtn(x + (tw + 6) * 2, y, tw, 28, "Elect. Wire", PuzzleKey.KeyType.ElectricalWire);
+            DrawToolBtn(x + (tw + 6) * 3, y, tw, 28, "Fuse", PuzzleKey.KeyType.Fuse);
+            DrawToolBtn(x + (tw + 6) * 4, y, tw, 28, "Gear", PuzzleKey.KeyType.Gear);
         }
 
-        private static void DrawToolButton(string label, PuzzleKey.KeyType keyType)
+        private static void DrawToolBtn(float bx, float by, float bw, float bh, string label, PuzzleKey.KeyType keyType)
         {
             var pkh = PuzzleKeyHandler.instance;
             bool has = pkh != null && pkh.ownedKeyTypes != null && pkh.ownedKeyTypes.Contains(keyType);
             string btnText = has ? $"✓ {label}" : label;
 
-            if (GUILayout.Button(btnText, _buttonStyle, GUILayout.Width(148), GUILayout.Height(28)))
+            if (GUI.Button(new Rect(bx, by, bw, bh), btnText, has ? _toggleOnStyle : _buttonStyle))
             {
                 GivePuzzleKey(keyType, select: true);
             }
@@ -743,16 +742,14 @@ namespace IronBlightMP.Debugging
         #endregion
 
         #region Tab 3: Enemies & AI
-        private static void DrawEnemiesTab()
+        private static void DrawEnemiesTab(float x, float y, float w)
         {
             var mgr = NPCManager.instance;
             var p = Player.instance;
 
-            GUILayout.Label("Enemy & AI Management", _sectionStyle);
-
             if (mgr == null || p == null)
             {
-                GUILayout.Label("<i>NPCManager or Player is null (not in gameplay scene).</i>");
+                GUI.Label(new Rect(x, y, w, 22), "<i>NPCManager or Player is null (not in gameplay scene).</i>", _labelStyle);
                 return;
             }
 
@@ -766,13 +763,18 @@ namespace IronBlightMP.Debugging
             }
             int spawnerCount = (mgr.npcSpawnersWithInactive ?? mgr.npcSpawners)?.Count ?? 0;
 
-            GUILayout.Label($"Live Enemies in Scene: <b>{aliveCount}</b> | Total Spawners: <b>{spawnerCount}</b>");
+            GUI.Label(new Rect(x, y, w, 22), "Enemy & AI Management", _sectionStyle);
+            y += 24;
 
-            GUILayout.Space(6);
-            GUILayout.Label("Spawn Commands", _sectionStyle);
+            GUI.Label(new Rect(x, y, w, 22), $"Live Enemies in Scene: <b>{aliveCount}</b> | Total Spawners: <b>{spawnerCount}</b>", _labelStyle);
+            y += 30;
 
-            GUILayout.BeginHorizontal();
-            if (GUILayout.Button("<b>Spawn Enemy at Nearest Spawner (F6)</b>", _buttonStyle, GUILayout.Width(300), GUILayout.Height(34)))
+            // Spawn Commands
+            GUI.Label(new Rect(x, y, w, 22), "Spawn & Inspect Commands", _sectionStyle);
+            y += 24;
+
+            float half = (w - 6) / 2f;
+            if (GUI.Button(new Rect(x, y, half, 34), "<b>Spawn Enemy at Nearest Spawner (F6)</b>", _buttonStyle))
             {
                 if (CoopNet.IsHost)
                 {
@@ -790,19 +792,19 @@ namespace IronBlightMP.Debugging
                     SetStatus("Spawned enemy locally.");
                 }
             }
-
-            if (GUILayout.Button("<b>Dump Nearest NPC Animator (F9)</b>", _buttonStyle, GUILayout.Width(280), GUILayout.Height(34)))
+            if (GUI.Button(new Rect(x + half + 6, y, half, 34), "<b>Dump Nearest NPC Animator (F9)</b>", _buttonStyle))
             {
                 DebugHotkeys.DumpNearestNpcAnimator();
                 SetStatus("Dumped nearest NPC animator parameters to MelonLoader log.");
             }
-            GUILayout.EndHorizontal();
+            y += 44;
 
-            GUILayout.Space(6);
-            GUILayout.Label("Clear & Pacify Commands", _sectionStyle);
+            // Clear & Pacify Commands
+            GUI.Label(new Rect(x, y, w, 22), "Clear & Pacify Commands", _sectionStyle);
+            y += 24;
 
-            GUILayout.BeginHorizontal();
-            if (GUILayout.Button("<b>Kill Nearest Enemy (F7)</b>", _buttonStyle, GUILayout.Width(220), GUILayout.Height(32)))
+            float third = (w - 12) / 3f;
+            if (GUI.Button(new Rect(x, y, third, 32), "<b>Kill Nearest (F7)</b>", _buttonStyle))
             {
                 if (CoopNet.IsHost)
                 {
@@ -815,8 +817,7 @@ namespace IronBlightMP.Debugging
                     SetStatus("Client requested enemy kill from host.");
                 }
             }
-
-            if (GUILayout.Button("<b>Kill ALL Enemies in Scene</b>", _buttonStyle, GUILayout.Width(220), GUILayout.Height(32)))
+            if (GUI.Button(new Rect(x + third + 6, y, third, 32), "<b>Kill ALL Enemies</b>", _buttonStyle))
             {
                 try
                 {
@@ -828,8 +829,7 @@ namespace IronBlightMP.Debugging
                     SetStatus($"KillAllZombies threw: {e.Message}");
                 }
             }
-
-            if (GUILayout.Button("<b>Calm All Enemies (Reset Alert)</b>", _buttonStyle, GUILayout.Width(220), GUILayout.Height(32)))
+            if (GUI.Button(new Rect(x + (third + 6) * 2, y, third, 32), "<b>Calm All Enemies</b>", _buttonStyle))
             {
                 try
                 {
@@ -841,29 +841,32 @@ namespace IronBlightMP.Debugging
                     SetStatus($"CalmDown threw: {e.Message}");
                 }
             }
-            GUILayout.EndHorizontal();
         }
         #endregion
 
         #region Tab 4: Teleport & Scenes
-        private static void DrawTeleportTab()
+        private static void DrawTeleportTab(float x, float y, float w)
         {
             var p = Player.instance;
             string currentScene = UnityEngine.SceneManagement.SceneManager.GetActiveScene().name;
 
-            GUILayout.Label("Scene & Level Warping", _sectionStyle);
-            GUILayout.BeginHorizontal();
-            DrawSceneWarpButton("Prasnova (Main City)", "Prasnova");
-            DrawSceneWarpButton("Dormitory", "Dormitory");
-            DrawSceneWarpButton("Tutorial", "Tutorial");
-            DrawSceneWarpButton("Epilogue", "Epilogue");
-            DrawSceneWarpButton("MainMenu", "MainMenu");
-            GUILayout.EndHorizontal();
+            GUI.Label(new Rect(x, y, w, 22), "Scene & Level Warping", _sectionStyle);
+            y += 24;
 
-            GUILayout.Space(8);
-            GUILayout.Label("Co-op Teammate Teleport", _sectionStyle);
-            GUILayout.BeginHorizontal();
-            if (GUILayout.Button("<b>Teleport to Teammate Avatar</b>", _buttonStyle, GUILayout.Width(260), GUILayout.Height(30)))
+            float sw = (w - 24) / 5f;
+            DrawSceneWarpBtn(x, y, sw, 30, "Prasnova (City)", "Prasnova");
+            DrawSceneWarpBtn(x + sw + 6, y, sw, 30, "Dormitory", "Dormitory");
+            DrawSceneWarpBtn(x + (sw + 6) * 2, y, sw, 30, "Tutorial", "Tutorial");
+            DrawSceneWarpBtn(x + (sw + 6) * 3, y, sw, 30, "Epilogue", "Epilogue");
+            DrawSceneWarpBtn(x + (sw + 6) * 4, y, sw, 30, "MainMenu", "MainMenu");
+            y += 40;
+
+            // Co-op & Spawner Warping
+            GUI.Label(new Rect(x, y, w, 22), "Quick Teleports", _sectionStyle);
+            y += 24;
+
+            float hw = (w - 6) / 2f;
+            if (GUI.Button(new Rect(x, y, hw, 32), "<b>Teleport to Teammate Avatar</b>", _buttonStyle))
             {
                 if (p != null)
                 {
@@ -878,25 +881,26 @@ namespace IronBlightMP.Debugging
                     }
                 }
             }
-            if (GUILayout.Button("<b>Teleport to Nearest Spawner</b>", _buttonStyle, GUILayout.Width(240), GUILayout.Height(30)))
+            if (GUI.Button(new Rect(x + hw + 6, y, hw, 32), "<b>Teleport to Nearest Spawner</b>", _buttonStyle))
             {
                 WarpToNearestSpawner();
             }
-            GUILayout.EndHorizontal();
+            y += 44;
 
-            GUILayout.Space(8);
-            GUILayout.Label("Location Bookmarks (5 Slots)", _sectionStyle);
+            // Location Bookmarks
+            GUI.Label(new Rect(x, y, w, 22), "Location Bookmarks (5 Slots)", _sectionStyle);
+            y += 24;
 
             for (int i = 0; i < Bookmarks.Length; i++)
             {
                 int slot = i;
                 ref var bm = ref Bookmarks[slot];
 
-                GUILayout.BeginHorizontal("box");
+                GUI.Box(new Rect(x, y, w, 32), GUIContent.none, _boxStyle);
                 string desc = bm.Set ? $"Slot {slot + 1}: [{bm.SceneName}] ({bm.Position.x:F1}, {bm.Position.y:F1}, {bm.Position.z:F1})" : $"Slot {slot + 1}: <i>(Empty)</i>";
-                GUILayout.Label(desc, GUILayout.Width(360));
+                GUI.Label(new Rect(x + 8, y + 5, w - 270, 22), desc, _labelStyle);
 
-                if (GUILayout.Button($"Save Current Pos", _buttonStyle, GUILayout.Width(130)))
+                if (GUI.Button(new Rect(x + w - 250, y + 4, 90, 24), "Save Pos", _buttonStyle))
                 {
                     if (p != null)
                     {
@@ -907,36 +911,37 @@ namespace IronBlightMP.Debugging
                     }
                 }
 
-                GUI.enabled = bm.Set;
-                if (GUILayout.Button($"Warp To Slot {slot + 1}", _buttonStyle, GUILayout.Width(130)))
+                if (bm.Set)
                 {
-                    if (bm.Set && p != null)
+                    if (GUI.Button(new Rect(x + w - 155, y + 4, 90, 24), "Warp", _buttonStyle))
                     {
-                        if (bm.SceneName == currentScene)
+                        if (p != null)
                         {
-                            p.transform.position = bm.Position + Vector3.up * 0.1f;
-                            SetStatus($"Teleported to bookmark slot {slot + 1}.");
-                        }
-                        else
-                        {
-                            SetStatus($"Bookmark slot {slot + 1} is in scene '{bm.SceneName}' (current is '{currentScene}').");
+                            if (bm.SceneName == currentScene)
+                            {
+                                p.transform.position = bm.Position + Vector3.up * 0.1f;
+                                SetStatus($"Teleported to bookmark slot {slot + 1}.");
+                            }
+                            else
+                            {
+                                SetStatus($"Bookmark slot {slot + 1} is in scene '{bm.SceneName}' (current is '{currentScene}').");
+                            }
                         }
                     }
+                    if (GUI.Button(new Rect(x + w - 60, y + 4, 55, 24), "Clear", _buttonStyle))
+                    {
+                        bm.Set = false;
+                        SetStatus($"Cleared bookmark slot {slot + 1}.");
+                    }
                 }
-                if (GUILayout.Button("Clear", _buttonStyle, GUILayout.Width(60)))
-                {
-                    bm.Set = false;
-                    SetStatus($"Cleared bookmark slot {slot + 1}.");
-                }
-                GUI.enabled = true;
 
-                GUILayout.EndHorizontal();
+                y += 36;
             }
         }
 
-        private static void DrawSceneWarpButton(string label, string sceneName)
+        private static void DrawSceneWarpBtn(float bx, float by, float bw, float bh, string label, string sceneName)
         {
-            if (GUILayout.Button(label, _buttonStyle, GUILayout.Width(148), GUILayout.Height(30)))
+            if (GUI.Button(new Rect(bx, by, bw, bh), label, _buttonStyle))
             {
                 SetStatus($"Loading level '{sceneName}'...");
                 try
@@ -975,7 +980,7 @@ namespace IronBlightMP.Debugging
                 var s = spawners[i];
                 if (s == null) continue;
                 float d = (s.transform.position - pp).sqrMagnitude;
-                if (d < bestDist && d > 4f) // spawner at least 2m away
+                if (d < bestDist && d > 4f)
                 {
                     bestDist = d;
                     best = s;
@@ -995,57 +1000,60 @@ namespace IronBlightMP.Debugging
         #endregion
 
         #region Tab 5: Network & Co-op
-        private static void DrawNetworkTab()
+        private static void DrawNetworkTab(float x, float y, float w)
         {
-            GUILayout.Label("Live Connection Diagnostics", _sectionStyle);
+            GUI.Label(new Rect(x, y, w, 22), "Live Connection Diagnostics", _sectionStyle);
+            y += 24;
 
             string role = CoopNet.IsHost ? "<color=#55ff55>HOST</color>" : CoopNet.IsClient ? "<color=#55ffff>CLIENT</color>" : "<color=#ffaa55>OFF / LOOPBACK</color>";
-            GUILayout.Label($"Running: <b>{CoopNet.IsRunning}</b> | Network Role: <b>{role}</b>");
-            GUILayout.Label($"Local Downed: <b>{DownedState.IsDowned}</b> | Remote Downed: <b>{ReviveSystem.RemoteDowned}</b>");
+            GUI.Label(new Rect(x, y, w, 22), $"Running: <b>{CoopNet.IsRunning}</b> | Network Role: <b>{role}</b>", _labelStyle);
+            y += 24;
+            GUI.Label(new Rect(x, y, w, 22), $"Local Downed: <b>{DownedState.IsDowned}</b> | Remote Downed: <b>{ReviveSystem.RemoteDowned}</b>", _labelStyle);
+            y += 34;
 
-            GUILayout.Space(8);
-            GUILayout.Label("Network Actions & Test Packets", _sectionStyle);
+            // Network Actions
+            GUI.Label(new Rect(x, y, w, 22), "Network Actions & Test Packets", _sectionStyle);
+            y += 24;
 
-
-            GUILayout.BeginHorizontal();
-            if (GUILayout.Button("<b>Send Revive Packet</b>", _buttonStyle, GUILayout.Width(220), GUILayout.Height(32)))
+            float third = (w - 12) / 3f;
+            if (GUI.Button(new Rect(x, y, third, 32), "<b>Send Revive Packet</b>", _buttonStyle))
             {
                 CoopNet.SendRevive();
                 SetStatus("Sent PlayerRevive packet.");
             }
-
-            if (GUILayout.Button("<b>Send Downed State (True)</b>", _buttonStyle, GUILayout.Width(220), GUILayout.Height(32)))
+            if (GUI.Button(new Rect(x + third + 6, y, third, 32), "<b>Send Downed State (True)</b>", _buttonStyle))
             {
                 CoopNet.SendDowned(true);
                 SetStatus("Sent PlayerDowned(true) packet.");
             }
-
-            if (GUILayout.Button("<b>Send Test Damage (10 HP)</b>", _buttonStyle, GUILayout.Width(220), GUILayout.Height(32)))
+            if (GUI.Button(new Rect(x + (third + 6) * 2, y, third, 32), "<b>Send Test Damage (10 HP)</b>", _buttonStyle))
             {
                 CoopNet.SendPlayerDamage(10f);
                 SetStatus("Sent PlayerDamage(10) packet to remote peer.");
             }
-            GUILayout.EndHorizontal();
+            y += 44;
 
-            GUILayout.Space(6);
-            GUILayout.BeginHorizontal();
-            if (GUILayout.Button("<b>Re-assert Background Running</b>", _buttonStyle, GUILayout.Width(240), GUILayout.Height(30)))
+            // Maintenance
+            GUI.Label(new Rect(x, y, w, 22), "Mod Maintenance & State Reset", _sectionStyle);
+            y += 24;
+
+            if (GUI.Button(new Rect(x, y, third, 30), "<b>Assert Background Run</b>", _buttonStyle))
             {
                 Application.runInBackground = true;
                 SetStatus("Application.runInBackground set to true.");
             }
-            if (GUILayout.Button("<b>Clear Remote Avatars</b>", _buttonStyle, GUILayout.Width(200), GUILayout.Height(30)))
+            if (GUI.Button(new Rect(x + third + 6, y, third, 30), "<b>Clear Remote Avatars</b>", _buttonStyle))
             {
                 PlayerSync.ClearAvatars();
                 SetStatus("Cleared remote player avatars.");
             }
-            if (GUILayout.Button("<b>Clear Enemy Mirrors</b>", _buttonStyle, GUILayout.Width(200), GUILayout.Height(30)))
+            if (GUI.Button(new Rect(x + (third + 6) * 2, y, third, 30), "<b>Clear Mirrored Enemies</b>", _buttonStyle))
             {
                 EnemySync.Clear();
                 SetStatus("Cleared mirrored enemy puppets.");
             }
-            GUILayout.EndHorizontal();
         }
         #endregion
     }
 }
+
