@@ -35,6 +35,9 @@ namespace IronBlightMP.Sync
 
             MelonLogger.Msg("[downed] local player DOWNED (incapacitated — awaiting revive)");
             ReviveSystem.NotifyLocalDowned(true); // let the teammate see + revive us
+
+            // If the teammate is already down, the whole party is down → game over.
+            if (ReviveSystem.RemoteDowned) TriggerGameOver();
         }
 
         public static void Revive()
@@ -50,6 +53,58 @@ namespace IronBlightMP.Sync
 
             MelonLogger.Msg($"[downed] local player REVIVED (health {p.health})");
             ReviveSystem.NotifyLocalDowned(false); // clear our downed state on the teammate's side
+        }
+
+        // ---- Both-down game over: fade to black, then revert to the last autosave ----
+
+        private static bool _gameOver;
+        private static float _fadeAlpha;
+        private static bool _reloadTriggered;
+        private const float FadeSeconds = 1.5f;
+
+        public static void TriggerGameOver()
+        {
+            if (_gameOver) return;
+            _gameOver = true;
+            MelonLogger.Msg("[downed] BOTH players down — game over, reverting to last autosave…");
+        }
+
+        /// <summary>Drive the fade + trigger the reload once black. Call every frame.</summary>
+        public static void Tick()
+        {
+            if (!_gameOver) return;
+            _fadeAlpha = Mathf.Min(1f, _fadeAlpha + Time.unscaledDeltaTime / FadeSeconds);
+            if (_fadeAlpha >= 1f && !_reloadTriggered)
+            {
+                _reloadTriggered = true;
+                try
+                {
+                    var menu = MainMenu.instance;
+                    if (menu != null) menu.OnContinue(false); // reload the latest save
+                    else MelonLogger.Warning("[downed] no MainMenu.instance — can't reload save");
+                }
+                catch (System.Exception e) { MelonLogger.Warning("[downed] reload threw: " + e.Message); }
+            }
+        }
+
+        /// <summary>Draw the black fade overlay. Call from OnGUI.</summary>
+        public static void OnGUI()
+        {
+            if (_fadeAlpha <= 0f) return;
+            var prev = GUI.color;
+            GUI.color = new Color(0f, 0f, 0f, _fadeAlpha);
+            GUI.DrawTexture(new UnityEngine.Rect(0f, 0f, Screen.width, Screen.height), Texture2D.whiteTexture);
+            GUI.color = prev;
+        }
+
+        /// <summary>Reset all death state on a scene (re)load — the reloaded save is a clean slate.</summary>
+        public static void ResetOnSceneLoad()
+        {
+            IsDowned = false;
+            _gameOver = false;
+            _fadeAlpha = 0f;
+            _reloadTriggered = false;
+            ReviveSystem.Reset();
         }
     }
 

@@ -18,6 +18,12 @@ namespace IronBlightMP.Sync
         // Is the REMOTE teammate currently downed (so we can revive them)?
         private static bool _remoteDowned;
 
+        /// <summary>Whether the remote teammate is currently downed.</summary>
+        public static bool RemoteDowned => _remoteDowned;
+
+        /// <summary>Clear all revive state (call on scene (re)load).</summary>
+        public static void Reset() { _remoteDowned = false; _progress = 0f; }
+
         private static float _progress;         // 0..1 revive hold progress
         private const float ReviveSeconds = 3f; // hold time to revive
         private const float ReviveRange = 3f;   // metres from the downed teammate
@@ -35,6 +41,9 @@ namespace IronBlightMP.Sync
             if (!downed) _progress = 0f;
             PlayerSync.SetAvatarsDowned(downed); // grey out / restore the teammate avatar
             MelonLogger.Msg($"[revive] remote teammate {(downed ? "is DOWN — hold " + InteractKey + " near them to revive" : "revived")}");
+
+            // If we're already down too, the whole party is down → game over.
+            if (downed && DownedState.IsDowned) DownedState.TriggerGameOver();
         }
 
         /// <summary>Reviver logic — call every frame. Returns nothing; drives _progress.</summary>

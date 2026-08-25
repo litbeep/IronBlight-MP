@@ -81,6 +81,7 @@ public class ModEntry : MelonMod
         EnemySync.HostTick();       // host: broadcast enemy transforms
         EnemySync.UpdateMirrors();  // client: interpolate mirrored enemies
         Sync.ReviveSystem.Tick();   // hold-to-revive a downed teammate
+        Sync.DownedState.Tick();    // both-down: fade + reload last autosave
         Debugging.DebugHotkeys.Tick(); // dev hotkeys (IBMP_DEBUG=1)
         TryAutoLoad();
     }
@@ -107,7 +108,8 @@ public class ModEntry : MelonMod
 
     public override void OnGUI()
     {
-        Sync.ReviveSystem.OnGUI(); // filling-circle revive indicator
+        Sync.ReviveSystem.OnGUI();  // filling-circle revive indicator
+        Sync.DownedState.OnGUI();   // both-down fade-to-black (drawn on top)
     }
 
     public override void OnApplicationQuit()
@@ -120,6 +122,7 @@ public class ModEntry : MelonMod
         KeepRunningInBackground(); // re-assert; the game may reset it on scene loads
         PlayerSync.ClearAvatars(); // drop stale dolls; they respawn from incoming transforms
         Sync.EnemySync.Clear();    // drop stale enemy mirrors; they re-resolve from incoming state
+        Sync.DownedState.ResetOnSceneLoad(); // clear downed/game-over state (reloaded save is fresh)
         Sync.WorldSync.NotifySceneLoaded(); // start the "ignore load-restore" grace window
         LoggerInstance.Msg($"Scene initialized: '{sceneName}' (build {buildIndex})");
 

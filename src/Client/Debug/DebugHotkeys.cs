@@ -42,6 +42,7 @@ namespace IronBlightMP.Debugging
                 if (kb[Key.F8].wasPressedThisFrame) GiveBlowtorch();
                 if (kb[Key.F9].wasPressedThisFrame) DumpNearestNpcAnimator();
                 if (kb[Key.F10].wasPressedThisFrame) Sync.DownedState.Revive();
+                if (kb[Key.F11].wasPressedThisFrame) Sync.DownedState.EnterDowned(); // force self downed (test)
                 if (kb[Key.V].wasPressedThisFrame) ToggleNoclip();
             }
 
