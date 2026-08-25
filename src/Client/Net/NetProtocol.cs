@@ -31,5 +31,7 @@ namespace IronBlightMP.Net
         DebugKillRequest = 10,  // client → host: request killing nearest enemy to position
         PlayerDamage = 11,      // host → client: apply damage to remote player
         NpcDamage = 12,         // client → host: "I hit this enemy" (spawner GUID, amount)
+        PlayerDowned = 13,      // either → other: local player entered/left the downed state (bool)
+        PlayerRevive = 14,      // reviver → downed: "you are revived"
     }
 }

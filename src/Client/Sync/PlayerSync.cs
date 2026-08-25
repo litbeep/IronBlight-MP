@@ -103,6 +103,38 @@ namespace IronBlightMP.Sync
         }
 
         /// <summary>Collects all potential player targets (local player + remote avatar dolls).</summary>
+        /// <summary>Nearest remote-avatar position to <paramref name="from"/>. False if no avatars.</summary>
+        public static bool TryGetNearestAvatarPos(Vector3 from, out Vector3 pos)
+        {
+            pos = Vector3.zero;
+            float best = float.MaxValue;
+            foreach (var a in _avatars.Values)
+            {
+                if (a.Go == null) continue;
+                float d = (a.Go.transform.position - from).sqrMagnitude;
+                if (d < best) { best = d; pos = a.Go.transform.position; }
+            }
+            return best < float.MaxValue;
+        }
+
+        /// <summary>Tint all remote avatars to signal a downed teammate (or restore their color).</summary>
+        public static void SetAvatarsDowned(bool downed)
+        {
+            Color c = downed ? new Color(0.5f, 0.5f, 0.5f) : Color.clear; // clear = restore per-peer hue
+            foreach (var kv in _avatars)
+            {
+                var go = kv.Value.Go;
+                if (go == null) continue;
+                Color tint = downed ? c : ColorForPeer(kv.Key);
+                foreach (var r in go.GetComponentsInChildren<Renderer>(true))
+                {
+                    if (r.material == null) continue;
+                    r.material.SetColor("_BaseColor", tint);
+                    r.material.color = tint;
+                }
+            }
+        }
+
         public static void PopulatePlayerTargets(List<Transform> targets)
         {
             targets.Clear();

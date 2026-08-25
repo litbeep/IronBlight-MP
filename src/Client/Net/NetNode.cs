@@ -222,6 +222,18 @@ namespace IronBlightMP.Net
                         IronBlightMP.Sync.EnemySync.ApplyRemoteDamage(guid, amount);
                     break;
                 }
+                case PacketType.PlayerDowned:
+                {
+                    bool downed = reader.GetBool();
+                    IronBlightMP.Sync.ReviveSystem.ApplyRemoteDowned(downed);
+                    break;
+                }
+                case PacketType.PlayerRevive:
+                {
+                    // The teammate finished reviving us.
+                    IronBlightMP.Sync.DownedState.Revive();
+                    break;
+                }
                 default:
                     Log($"unknown packet type {(byte)type}");
                     break;

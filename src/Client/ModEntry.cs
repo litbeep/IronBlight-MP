@@ -80,6 +80,7 @@ public class ModEntry : MelonMod
         PlayerSync.UpdateAvatars(); // interpolate remote avatars
         EnemySync.HostTick();       // host: broadcast enemy transforms
         EnemySync.UpdateMirrors();  // client: interpolate mirrored enemies
+        Sync.ReviveSystem.Tick();   // hold-to-revive a downed teammate
         Debugging.DebugHotkeys.Tick(); // dev hotkeys (IBMP_DEBUG=1)
         TryAutoLoad();
     }
@@ -102,6 +103,11 @@ public class ModEntry : MelonMod
             LoggerInstance.Warning("[autoload] failed: " + e);
             _autoLoadDone = true; // don't spam
         }
+    }
+
+    public override void OnGUI()
+    {
+        Sync.ReviveSystem.OnGUI(); // filling-circle revive indicator
     }
 
     public override void OnApplicationQuit()

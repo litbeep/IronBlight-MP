@@ -192,5 +192,26 @@ namespace IronBlightMP.Net
             w.Put(amount);
             _client.SendToServer(w, DeliveryMethod.ReliableOrdered);
         }
+
+        /// <summary>Either → other: the local player's downed state changed. ReliableOrdered.</summary>
+        public static void SendDowned(bool downed)
+        {
+            if (!_running) return;
+            var w = new NetDataWriter();
+            w.Put((byte)PacketType.PlayerDowned);
+            w.Put(downed);
+            if (_client != null && _client.IsConnectedToServer) _client.SendToServer(w, DeliveryMethod.ReliableOrdered);
+            else if (_host != null) _host.SendToAll(w, DeliveryMethod.ReliableOrdered);
+        }
+
+        /// <summary>Reviver → downed peer: revive complete. ReliableOrdered.</summary>
+        public static void SendRevive()
+        {
+            if (!_running) return;
+            var w = new NetDataWriter();
+            w.Put((byte)PacketType.PlayerRevive);
+            if (_client != null && _client.IsConnectedToServer) _client.SendToServer(w, DeliveryMethod.ReliableOrdered);
+            else if (_host != null) _host.SendToAll(w, DeliveryMethod.ReliableOrdered);
+        }
     }
 }
