@@ -33,5 +33,6 @@ namespace IronBlightMP.Net
         NpcDamage = 12,         // client → host: "I hit this enemy" (spawner GUID, amount)
         PlayerDowned = 13,      // either → other: local player entered/left the downed state (bool)
         PlayerRevive = 14,      // reviver → downed: "you are revived"
+        ItemPickup = 15,        // either → other: a world loot item was taken (ObjectStateSave GUID)
     }
 }

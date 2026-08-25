@@ -234,6 +234,12 @@ namespace IronBlightMP.Net
                     IronBlightMP.Sync.DownedState.Revive();
                     break;
                 }
+                case PacketType.ItemPickup:
+                {
+                    string guid = reader.GetString();
+                    IronBlightMP.Sync.LootSync.ApplyRemotePickup(guid);
+                    break;
+                }
                 default:
                     Log($"unknown packet type {(byte)type}");
                     break;

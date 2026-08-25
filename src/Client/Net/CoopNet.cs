@@ -219,6 +219,18 @@ namespace IronBlightMP.Net
             else if (_host != null) _host.SendToAll(w, DeliveryMethod.ReliableOrdered);
         }
 
+        /// <summary>Either → other: a world loot item was taken (keyed by its GUID) — the peer
+        /// removes it so it can't be picked up twice. ReliableOrdered.</summary>
+        public static void SendItemPickup(string guid)
+        {
+            if (!_running || string.IsNullOrEmpty(guid)) return;
+            var w = new NetDataWriter();
+            w.Put((byte)PacketType.ItemPickup);
+            w.Put(guid);
+            if (_client != null && _client.IsConnectedToServer) _client.SendToServer(w, DeliveryMethod.ReliableOrdered);
+            else if (_host != null) _host.SendToAll(w, DeliveryMethod.ReliableOrdered);
+        }
+
         /// <summary>Reviver → downed peer: revive complete. ReliableOrdered.</summary>
         public static void SendRevive()
         {
