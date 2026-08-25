@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using HarmonyLib;
 using UnityEngine;
 using Il2Cpp;
@@ -31,6 +32,7 @@ namespace IronBlightMP.Sync
             Seal = 5,       // state unused — the sealed "bar" moved away (SetTargetAsTransform)
             Misc = 6,       // state unused — MiscInteraction
             PuzzleSwitch = 7, // state unused — NextPuzzleSwitchState
+            PuzzleUnlock = 8, // state unused — a PuzzleLock was unlocked with a key (e.g. blowtorch bar)
         }
 
         // True while applying a received change, so our own Postfixes don't rebroadcast it.
@@ -41,7 +43,11 @@ namespace IronBlightMP.Sync
         private static float _graceUntil = -1f;
         private const float GraceSeconds = 4f;
 
-        public static void NotifySceneLoaded() => _graceUntil = Time.time + GraceSeconds;
+        public static void NotifySceneLoaded()
+        {
+            _graceUntil = Time.time + GraceSeconds;
+            _lastState.Clear(); // states reset on (re)load; drop stale dedupe entries
+        }
 
         private static bool InGrace => Time.time < _graceUntil;
 
@@ -56,20 +62,41 @@ namespace IronBlightMP.Sync
             return oss != null ? oss.GetGuid() : null;
         }
 
+        // Last state we broadcast (or applied) per object+kind. The game re-calls state methods
+        // like ToggleDoor periodically (auto-close/obstacle re-checks) with an UNCHANGED state; without
+        // this dedupe each redundant call would rebroadcast and the two sides would echo forever.
+        private static readonly Dictionary<string, int> _lastState = new Dictionary<string, int>();
+
+        private static bool StateChanged(string guid, Kind kind, int state)
+        {
+            string key = guid + ":" + (int)kind;
+            if (_lastState.TryGetValue(key, out int prev) && prev == state) return false;
+            _lastState[key] = state;
+            return true;
+        }
+
         private static void Broadcast(InteractionObject io, Kind kind, int state)
         {
             if (Suppress || InGrace) return; // network echo, or save-restore noise
             string guid = GuidOf(io);
             if (string.IsNullOrEmpty(guid)) return;
+            if (!StateChanged(guid, kind, state)) return; // unchanged — don't echo the same state
             CoopNet.SendObjectState(guid, (byte)kind, state);
             MelonLogger.Msg($"[world] local {kind} on {guid} (state={state}) → broadcast");
         }
 
+        // Use a PREFIX and compute the TARGET state. ToggleDoor animates and only flips
+        // `isDoorOpen` at the end, so reading it in a Postfix gives the stale pre-toggle value —
+        // which broadcast the door's state one interaction behind and inverted it on the peer.
+        // Before the call: forceClose ⇒ target closed; otherwise it toggles ⇒ target = !current.
         [HarmonyPatch(typeof(InteractionObject), nameof(InteractionObject.ToggleDoor))]
         private static class ToggleDoorPatch
         {
-            private static void Postfix(InteractionObject __instance) =>
-                Broadcast(__instance, Kind.Door, __instance.isDoorOpen ? 1 : 0);
+            private static void Prefix(InteractionObject __instance, bool forceClose)
+            {
+                int target = forceClose ? 0 : (__instance.isDoorOpen ? 0 : 1);
+                Broadcast(__instance, Kind.Door, target);
+            }
         }
 
         [HarmonyPatch(typeof(InteractionObject), nameof(InteractionObject.UnlockDoor))]
@@ -129,10 +156,53 @@ namespace IronBlightMP.Sync
                 Broadcast(__instance, Kind.PuzzleSwitch, 0);
         }
 
+        // A tool-gated puzzle lock (e.g. the blowtorch-cut sealed bar) succeeded. Its onUnlock
+        // UnityEvent drives the bar-removal animation; UnlockByLoadGame() replays that on the peer
+        // WITHOUT needing the tool. TryUnlock only runs on genuine key use, never at save-restore.
+        [HarmonyPatch(typeof(PuzzleLock), nameof(PuzzleLock.TryUnlock))]
+        private static class PuzzleUnlockPatch
+        {
+            private static void Postfix(PuzzleLock __instance, bool __result)
+            {
+                if (!__result || Suppress || InGrace) return;
+                string guid = GuidOfPuzzle(__instance);
+                if (string.IsNullOrEmpty(guid)) return;
+                CoopNet.SendObjectState(guid, (byte)Kind.PuzzleUnlock, 0);
+                MelonLogger.Msg($"[world] local PuzzleUnlock on {guid} → broadcast");
+            }
+        }
+
+        private static string GuidOfPuzzle(PuzzleLock pl)
+        {
+            if (pl == null) return null;
+            var oss = pl.GetComponent<ObjectStateSave>()
+                   ?? pl.GetComponentInParent<ObjectStateSave>()
+                   ?? pl.GetComponentInChildren<ObjectStateSave>(true);
+            return oss != null ? oss.GetGuid() : null;
+        }
+
         // ---- Receive side ----
 
         public static void ApplyRemote(string guid, byte kindByte, int state)
         {
+            var kind = (Kind)kindByte;
+            // Remember what we just applied, so if the local game re-affirms this same state
+            // (e.g. an auto-close re-fires ToggleDoor) we don't echo it straight back.
+            _lastState[guid + ":" + (int)kind] = state;
+
+            // PuzzleUnlock resolves a PuzzleLock, not an InteractionObject.
+            if (kind == Kind.PuzzleUnlock)
+            {
+                var pl = FindPuzzleByGuid(guid);
+                if (pl == null) { MelonLogger.Warning($"[world] remote PuzzleUnlock for unknown lock {guid}"); return; }
+                if (pl.isUnlocked) return; // already unlocked here
+                Suppress = true;
+                try { pl.UnlockByLoadGame(); MelonLogger.Msg($"[world] applied remote PuzzleUnlock on {guid}"); }
+                catch (System.Exception e) { MelonLogger.Warning($"[world] apply PuzzleUnlock on {guid} threw: {e.Message}"); }
+                finally { Suppress = false; }
+                return;
+            }
+
             var io = FindByGuid(guid);
             if (io == null)
             {
@@ -140,7 +210,6 @@ namespace IronBlightMP.Sync
                 return;
             }
 
-            var kind = (Kind)kindByte;
             Suppress = true;
             try
             {
@@ -178,6 +247,18 @@ namespace IronBlightMP.Sync
                 if (oss == null) continue;
                 if (oss.GetGuid() == guid)
                     return oss.interactionObject ?? oss.GetComponent<InteractionObject>();
+            }
+            return null;
+        }
+
+        private static PuzzleLock FindPuzzleByGuid(string guid)
+        {
+            var all = UnityEngine.Object.FindObjectsOfType<ObjectStateSave>();
+            foreach (var oss in all)
+            {
+                if (oss == null) continue;
+                if (oss.GetGuid() == guid && oss.puzzleLock != null)
+                    return oss.puzzleLock;
             }
             return null;
         }
