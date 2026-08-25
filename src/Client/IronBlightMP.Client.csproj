@@ -1,0 +1,45 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net6.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <!-- Off: raw IL2CPP interop assemblies (Il2Cppmscorlib) collide with the nullable
+         attribute types the compiler emits, and with implicit global usings. -->
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AssemblyName>IronBlightMP</AssemblyName>
+    <RootNamespace>IronBlightMP</RootNamespace>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <DebugType>embedded</DebugType>
+
+    <!-- Machine-specific: the game folder containing MelonLoader/ (with Il2CppAssemblies
+         generated on first launch). Override with -p:IronBlightDir=... or a local props.
+         Points at the loader test copy for now; game DLLs are never committed. -->
+    <IronBlightDir Condition="'$(IronBlightDir)' == ''">C:\dev\IronBlight-loadertest</IronBlightDir>
+    <MLDir>$(IronBlightDir)\MelonLoader</MLDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Loader + tooling (from MelonLoader/net6) -->
+    <Reference Include="MelonLoader"><HintPath>$(MLDir)\net6\MelonLoader.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="0Harmony"><HintPath>$(MLDir)\net6\0Harmony.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Il2CppInterop.Runtime"><HintPath>$(MLDir)\net6\Il2CppInterop.Runtime.dll</HintPath><Private>false</Private></Reference>
+
+    <!-- IL2CPP interop assemblies (generated on first MelonLoader launch) -->
+    <Reference Include="Il2Cppmscorlib"><HintPath>$(MLDir)\Il2CppAssemblies\Il2Cppmscorlib.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Il2CppSystem"><HintPath>$(MLDir)\Il2CppAssemblies\Il2CppSystem.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Assembly-CSharp"><HintPath>$(MLDir)\Il2CppAssemblies\Assembly-CSharp.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.CoreModule"><HintPath>$(MLDir)\Il2CppAssemblies\UnityEngine.CoreModule.dll</HintPath><Private>false</Private></Reference>
+    <!-- Steam (the game's own Facepunch.Steamworks, via interop) — for later networking work -->
+    <Reference Include="Il2CppFacepunch.Steamworks.Win64"><HintPath>$(MLDir)\Il2CppAssemblies\Il2CppFacepunch.Steamworks.Win64.dll</HintPath><Private>false</Private></Reference>
+  </ItemGroup>
+
+  <!-- Fast iteration: after building, drop the mod into the game's Mods/ folder.
+       Relaunch the game to load it (MelonLoader loads mods at startup). -->
+  <Target Name="DeployToGame" AfterTargets="Build">
+    <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(IronBlightDir)\Mods" SkipUnchangedFiles="false" />
+    <Message Importance="high" Text="Deployed $(TargetFileName) -> $(IronBlightDir)\Mods" />
+  </Target>
+
+</Project>

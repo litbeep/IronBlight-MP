@@ -1,0 +1,31 @@
+# Build output
+[Bb]in/
+[Oo]bj/
+*.dll
+*.pdb
+*.user
+*.suo
+*.cache
+
+# Game-owned assemblies & assets — NEVER commit (copyright + size).
+# These are referenced from the local Steam install via .csproj HintPath.
+Assembly-CSharp.dll
+Il2Cpp*.dll
+Unhollower*.dll
+UnityEngine*.dll
+0Harmony.dll
+MelonLoader.dll
+GameAssembly.dll
+lib/
+Managed/
+
+# IDE / OS
+.vs/
+.idea/
+*.DotSettings.user
+Thumbs.db
+.DS_Store
+
+# Local machine config (parameterized Steam paths, etc.)
+*.local.props
+local.settings.json
