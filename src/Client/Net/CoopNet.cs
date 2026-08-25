@@ -102,5 +102,25 @@ namespace IronBlightMP.Net
             else if (_host != null)
                 _host.SendToAll(w, DeliveryMethod.Sequenced);
         }
+
+        /// <summary>
+        /// Broadcast a change to an interactive world object (door/switch/generator…), keyed by
+        /// its persistence GUID. Client sends to host; host sends to all clients. ReliableOrdered
+        /// — these are discrete, must-not-drop state changes. See <see cref="Sync.WorldSync"/>.
+        /// </summary>
+        public static void SendObjectState(string guid, byte kind, int state)
+        {
+            if (!_running || string.IsNullOrEmpty(guid)) return;
+            var w = new NetDataWriter();
+            w.Put((byte)PacketType.ObjectState);
+            w.Put(guid);
+            w.Put(kind);
+            w.Put(state);
+
+            if (_client != null && _client.IsConnectedToServer)
+                _client.SendToServer(w, DeliveryMethod.ReliableOrdered);
+            else if (_host != null)
+                _host.SendToAll(w, DeliveryMethod.ReliableOrdered);
+        }
     }
 }

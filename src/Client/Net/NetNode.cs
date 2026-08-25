@@ -164,6 +164,15 @@ namespace IronBlightMP.Net
                     IronBlightMP.Sync.PlayerSync.ApplyRemoteTransform(peer.Id, x, y, z, yaw);
                     break;
                 }
+                case PacketType.ObjectState:
+                {
+                    string guid = reader.GetString();
+                    byte kind = reader.GetByte();
+                    int state = reader.GetInt();
+                    // Apply the remote world-object change to our copy of the object.
+                    IronBlightMP.Sync.WorldSync.ApplyRemote(guid, kind, state);
+                    break;
+                }
                 default:
                     Log($"unknown packet type {(byte)type}");
                     break;

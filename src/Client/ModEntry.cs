@@ -110,6 +110,7 @@ public class ModEntry : MelonMod
     {
         KeepRunningInBackground(); // re-assert; the game may reset it on scene loads
         PlayerSync.ClearAvatars(); // drop stale dolls; they respawn from incoming transforms
+        Sync.WorldSync.NotifySceneLoaded(); // start the "ignore load-restore" grace window
         LoggerInstance.Msg($"Scene initialized: '{sceneName}' (build {buildIndex})");
 
         // Interop probe: touch a real game singleton to confirm we can read game state.
