@@ -1,3 +1,4 @@
+using Il2Cpp;
 using MelonLoader;
 
 // Scene / co-location awareness (docs/coop-sync-design.md §3). Each instance broadcasts which scene
@@ -27,10 +28,14 @@ namespace IronBlightMP.Sync
         public static bool SameScene =>
             !string.IsNullOrEmpty(LocalScene) && LocalScene == RemoteScene;
 
+        // True while a follow-load is in flight (prevents re-triggering until we arrive).
+        private static bool _following;
+
         /// <summary>Local player entered a scene — record it and tell the peer.</summary>
         public static void NotifyLocalScene(string sceneName)
         {
             LocalScene = sceneName;
+            _following = false; // we've arrived somewhere; clear any in-flight follow
             Net.CoopNet.SendScene(sceneName);
         }
 
@@ -40,6 +45,31 @@ namespace IronBlightMP.Sync
             RemoteScene = sceneName;
             MelonLogger.Msg($"[scene] teammate is in '{sceneName}' (we're in '{LocalScene}') — " +
                             (SameScene ? "TOGETHER" : "apart"));
+            MaybeFollow();
         }
+
+        // Stay together: if the teammate moved to a DIFFERENT gameplay level (a cutscene advanced
+        // them), follow them into it via the game's own load path so neither gets left behind.
+        // The follower converges to the leader's scene, so this doesn't ping-pong in linear play.
+        private static void MaybeFollow()
+        {
+            if (_following) return;
+            if (string.IsNullOrEmpty(RemoteScene) || RemoteScene == LocalScene) return;
+            if (!IsGameplayScene(RemoteScene)) return;   // never follow into the menu
+            if (!IsGameplayScene(LocalScene)) return;    // we're at menu/loading — don't yank us
+
+            _following = true;
+            MelonLogger.Msg($"[scene] following teammate into '{RemoteScene}' (from '{LocalScene}')");
+            try
+            {
+                var mm = MainMenu.instance;
+                if (mm != null) mm.OnLoadLevel(RemoteScene);
+                else { _following = false; MelonLogger.Warning("[scene] no MainMenu.instance — can't follow"); }
+            }
+            catch (System.Exception e) { _following = false; MelonLogger.Warning("[scene] follow-load threw: " + e.Message); }
+        }
+
+        private static bool IsGameplayScene(string s) =>
+            !string.IsNullOrEmpty(s) && s != "MainMenu";
     }
 }
