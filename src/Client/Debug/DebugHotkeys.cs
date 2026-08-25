@@ -27,6 +27,8 @@ namespace IronBlightMP.Debugging
         private static bool _autoSpawnDone;
         private static bool _autoKillDone;
 
+        private static bool _noclip;
+
         public static void Tick()
         {
             if (!Enabled) return;
@@ -34,8 +36,15 @@ namespace IronBlightMP.Debugging
             var kb = Keyboard.current;
             if (kb != null)
             {
-                if (kb[Key.F6].wasPressedThisFrame) SpawnEnemyNearPlayer();
-                if (kb[Key.F7].wasPressedThisFrame) KillEnemyNearPlayer();
+                if (kb[Key.F6].wasPressedThisFrame) OnF6Pressed();
+                if (kb[Key.F7].wasPressedThisFrame) OnF7Pressed();
+                if (kb[Key.F8].wasPressedThisFrame) GiveBlowtorch();
+                if (kb[Key.V].wasPressedThisFrame) ToggleNoclip();
+            }
+
+            if (_noclip)
+            {
+                UpdateNoclip(kb);
             }
 
             // Auto-spawn test for automated verification
@@ -48,27 +57,125 @@ namespace IronBlightMP.Debugging
                 {
                     _autoSpawnDone = true;
                     MelonLogger.Msg("[dbg] auto-spawn timer reached — spawning enemy…");
-                    SpawnEnemyNearPlayer();
+                    SpawnEnemyNear(Player.instance.transform.position);
                 }
                 else if (_autoSpawnDone && !_autoKillDone && elapsed > 14f)
                 {
                     _autoKillDone = true;
                     MelonLogger.Msg("[dbg] auto-kill timer reached — killing enemy…");
-                    KillEnemyNearPlayer();
+                    KillEnemyNear(Player.instance.transform.position);
                 }
             }
         }
 
-        private static void SpawnEnemyNearPlayer()
+        private static void ToggleNoclip()
+        {
+            var p = Player.instance;
+            var pm = PlayerMovement.instance;
+            if (p == null || pm == null) return;
+
+            _noclip = !_noclip;
+            var cc = pm.playerController;
+            if (cc != null) cc.enabled = !_noclip;
+            pm.canMove = !_noclip;
+
+            MelonLogger.Msg($"[dbg] Noclip {(_noclip ? "ENABLED (WASD to fly, Space=Up, Ctrl/C=Down, Shift=Fast)" : "DISABLED")}");
+        }
+
+        private static void UpdateNoclip(Keyboard kb)
+        {
+            var p = Player.instance;
+            var pm = PlayerMovement.instance;
+            if (p == null || pm == null || kb == null) return;
+
+            var cam = pm.playerCamera != null ? pm.playerCamera.transform : Camera.main != null ? Camera.main.transform : null;
+            if (cam == null) return;
+
+            Vector3 dir = Vector3.zero;
+            if (kb[Key.W].isPressed) dir += cam.forward;
+            if (kb[Key.S].isPressed) dir -= cam.forward;
+            if (kb[Key.D].isPressed) dir += cam.right;
+            if (kb[Key.A].isPressed) dir -= cam.right;
+            if (kb[Key.Space].isPressed) dir += Vector3.up;
+            if (kb[Key.LeftCtrl].isPressed || kb[Key.C].isPressed) dir -= Vector3.up;
+
+            float speed = kb[Key.LeftShift].isPressed ? 25f : 10f;
+            if (dir.sqrMagnitude > 0.001f)
+            {
+                p.transform.position += dir.normalized * (speed * Time.deltaTime);
+            }
+        }
+
+        private static void GiveBlowtorch()
+        {
+            var pkh = PuzzleKeyHandler.instance;
+            if (pkh == null)
+            {
+                MelonLogger.Warning("[dbg] no PuzzleKeyHandler found");
+                return;
+            }
+
+            var key = PuzzleKey.KeyType.Blowtorch;
+            if (pkh.ownedKeyTypes == null) pkh.ownedKeyTypes = new Il2CppSystem.Collections.Generic.List<PuzzleKey.KeyType>();
+            if (!pkh.ownedKeyTypes.Contains(key))
+            {
+                pkh.ownedKeyTypes.Add(key);
+            }
+            try
+            {
+                pkh.SetKeyStates();
+                pkh.SelectPuzzleKey(key);
+                pkh.TogglePuzzleItemSelectorOn();
+            }
+            catch (System.Exception e)
+            {
+                MelonLogger.Warning("[dbg] GiveBlowtorch UI threw: " + e.Message);
+            }
+            MelonLogger.Msg("[dbg] Blowtorch granted in PuzzleKeyHandler (F8)!");
+        }
+
+        private static void OnF6Pressed()
+        {
+            var player = Player.instance;
+            if (player == null) return;
+            Vector3 pos = player.transform.position;
+
+            if (Net.CoopNet.IsHost)
+            {
+                SpawnEnemyNear(pos);
+            }
+            else if (Net.CoopNet.IsClient)
+            {
+                MelonLogger.Msg("[dbg] client requesting enemy spawn from host…");
+                Net.CoopNet.RequestSpawnEnemy(pos.x, pos.y, pos.z);
+            }
+        }
+
+        private static void OnF7Pressed()
+        {
+            var player = Player.instance;
+            if (player == null) return;
+            Vector3 pos = player.transform.position;
+
+            if (Net.CoopNet.IsHost)
+            {
+                KillEnemyNear(pos);
+            }
+            else if (Net.CoopNet.IsClient)
+            {
+                MelonLogger.Msg("[dbg] client requesting enemy kill from host…");
+                Net.CoopNet.RequestKillEnemy(pos.x, pos.y, pos.z);
+            }
+        }
+
+        public static void SpawnEnemyNear(Vector3 pp)
         {
             var mgr = NPCManager.instance;
-            var player = Player.instance;
-            if (mgr == null || player == null) { MelonLogger.Warning("[dbg] no NPCManager/Player"); return; }
+            if (mgr == null) { MelonLogger.Warning("[dbg] no NPCManager"); return; }
 
             var spawners = mgr.npcSpawnersWithInactive ?? mgr.npcSpawners;
             if (spawners == null || spawners.Count == 0) { MelonLogger.Warning("[dbg] no spawners in scene"); return; }
 
-            Vector3 pp = player.transform.position;
             NPCSpawner best = null;
             float bestDist = float.MaxValue;
             for (int i = 0; i < spawners.Count; i++)
@@ -96,22 +203,41 @@ namespace IronBlightMP.Debugging
             }
         }
 
-        private static void KillEnemyNearPlayer()
+        public static void KillEnemyNear(Vector3 pp)
         {
             var mgr = NPCManager.instance;
-            var player = Player.instance;
-            if (mgr == null || player == null || mgr.npcs == null) { MelonLogger.Warning("[dbg] no NPCManager/Player/npcs"); return; }
+            if (mgr == null) { MelonLogger.Warning("[dbg] no NPCManager"); return; }
 
-            Vector3 pp = player.transform.position;
             NPC best = null;
             float bestDist = float.MaxValue;
-            for (int i = 0; i < mgr.npcs.Count; i++)
+
+            // 1. Check spawners
+            var spawners = mgr.npcSpawnersWithInactive ?? mgr.npcSpawners;
+            if (spawners != null)
             {
-                var n = mgr.npcs[i];
-                if (n == null || n.GetIsDead()) continue;
-                float d = (n.transform.position - pp).sqrMagnitude;
-                if (d < bestDist) { bestDist = d; best = n; }
+                for (int i = 0; i < spawners.Count; i++)
+                {
+                    var s = spawners[i];
+                    if (s == null || s.npcInstance == null) continue;
+                    var n = s.npcInstance;
+                    if (n.GetIsDead()) continue;
+                    float d = (n.transform.position - pp).sqrMagnitude;
+                    if (d < bestDist) { bestDist = d; best = n; }
+                }
             }
+
+            // 2. Check npcs list
+            if (mgr.npcs != null)
+            {
+                for (int i = 0; i < mgr.npcs.Count; i++)
+                {
+                    var n = mgr.npcs[i];
+                    if (n == null || n.GetIsDead()) continue;
+                    float d = (n.transform.position - pp).sqrMagnitude;
+                    if (d < bestDist) { bestDist = d; best = n; }
+                }
+            }
+
             if (best == null) { MelonLogger.Warning("[dbg] no live NPC nearby to kill"); return; }
 
             try

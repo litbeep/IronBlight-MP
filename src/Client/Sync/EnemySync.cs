@@ -24,6 +24,7 @@ namespace IronBlightMP.Sync
             public NPC Npc;
             public Vector3 TargetPos;
             public float TargetYaw;
+            public float AnimSpeed;
             public bool Dead;
         }
 
@@ -63,6 +64,8 @@ namespace IronBlightMP.Sync
 
         // ---- Host: broadcast every live NPC's transform ----
 
+        private static readonly HashSet<int> _sentThisTick = new HashSet<int>();
+
         public static void HostTick()
         {
             if (!CoopNet.IsHost) return;
@@ -70,33 +73,63 @@ namespace IronBlightMP.Sync
             _lastSend = Time.time;
 
             var mgr = NPCManager.instance;
-            if (mgr == null || mgr.npcs == null) return;
+            if (mgr == null) return;
 
-            var list = mgr.npcs;
-            for (int i = 0; i < list.Count; i++)
+            _sentThisTick.Clear();
+
+            // 1. Spawners list (catches both initial and dynamically spawned enemies)
+            var spawners = mgr.npcSpawnersWithInactive ?? mgr.npcSpawners;
+            if (spawners != null)
             {
-                var npc = list[i];
-                if (npc == null) continue;
-                string guid = null;
-                if (npc.spawner != null)
+                for (int i = 0; i < spawners.Count; i++)
                 {
-                    guid = GetSpawnerGuid(npc.spawner);
+                    var s = spawners[i];
+                    if (s == null || s.npcInstance == null) continue;
+                    var npc = s.npcInstance;
+                    _sentThisTick.Add(npc.GetInstanceID());
+
+                    string guid = GetSpawnerGuid(s);
+                    if (string.IsNullOrEmpty(guid)) continue;
+
+                    var t = npc.transform;
+                    float animSpeed = npc.animationMoveSpeed;
+                    CoopNet.SendNpcTransform(guid, t.position.x, t.position.y, t.position.z,
+                                             t.eulerAngles.y, npc.GetIsDead(), animSpeed);
                 }
-                else
+            }
+
+            // 2. npcs list (catches any non-spawner or standalone NPCs)
+            var list = mgr.npcs;
+            if (list != null)
+            {
+                for (int i = 0; i < list.Count; i++)
                 {
-                    var oss = npc.GetComponent<ObjectStateSave>() ?? npc.GetComponentInParent<ObjectStateSave>();
-                    if (oss != null) guid = oss.GetGuid();
+                    var npc = list[i];
+                    if (npc == null || _sentThisTick.Contains(npc.GetInstanceID())) continue;
+
+                    string guid = null;
+                    if (npc.spawner != null)
+                    {
+                        guid = GetSpawnerGuid(npc.spawner);
+                    }
+                    else
+                    {
+                        var oss = npc.GetComponent<ObjectStateSave>() ?? npc.GetComponentInParent<ObjectStateSave>();
+                        if (oss != null) guid = oss.GetGuid();
+                    }
+                    if (string.IsNullOrEmpty(guid)) continue;
+
+                    var t = npc.transform;
+                    float animSpeed = npc.animationMoveSpeed;
+                    CoopNet.SendNpcTransform(guid, t.position.x, t.position.y, t.position.z,
+                                             t.eulerAngles.y, npc.GetIsDead(), animSpeed);
                 }
-                if (string.IsNullOrEmpty(guid)) continue;
-                var t = npc.transform;
-                CoopNet.SendNpcTransform(guid, t.position.x, t.position.y, t.position.z,
-                                         t.eulerAngles.y, npc.GetIsDead());
             }
         }
 
         // ---- Client: apply host state (spawn on first sight, drive transform, mirror death) ----
 
-        public static void ApplyRemote(string guid, float x, float y, float z, float yaw, bool dead)
+        public static void ApplyRemote(string guid, float x, float y, float z, float yaw, bool dead, float animSpeed = 0f)
         {
             if (!CoopNet.IsClient) return;
 
@@ -108,6 +141,7 @@ namespace IronBlightMP.Sync
             }
             m.TargetPos = new Vector3(x, y, z);
             m.TargetYaw = yaw;
+            m.AnimSpeed = animSpeed;
 
             // Resolve (or lazily spawn) the local NPC for this spawner.
             if (m.Npc == null && !dead)
@@ -135,6 +169,11 @@ namespace IronBlightMP.Sync
                 var tr = m.Npc.transform;
                 tr.position = Vector3.Lerp(tr.position, m.TargetPos, dt * 12f);
                 tr.rotation = Quaternion.Slerp(tr.rotation, Quaternion.Euler(0f, m.TargetYaw, 0f), dt * 12f);
+                m.Npc.animationMoveSpeed = m.AnimSpeed;
+                if (m.Npc.animator != null)
+                {
+                    m.Npc.animator.applyRootMotion = false;
+                }
             }
         }
 
@@ -186,15 +225,160 @@ namespace IronBlightMP.Sync
                 if (agent.isOnNavMesh) agent.isStopped = true;
                 agent.enabled = false; // stop it steering the transform out from under us
             }
+            if (npc.rb != null) npc.rb.isKinematic = true;
+            if (npc.animator != null) npc.animator.applyRootMotion = false;
             npc.transform.position = pos;
         }
     }
 
-    // Client-only: NPCs are host-authoritative, so a client must NOT run their AI (it would fight
-    // the networked transforms and desync). Skip NPC.Update entirely on the client.
+    // Host: retarget to the nearest player (local host player or remote client dolls).
+    // Client: suppress local AI completely (the host is authoritative and moves the puppet).
     [HarmonyPatch(typeof(NPC), nameof(NPC.Update))]
-    internal static class NPC_Update_ClientSuppress
+    internal static class NPC_Update_Patch
     {
-        private static bool Prefix() => !CoopNet.IsClient;
+        private static readonly List<Transform> _playerTargets = new List<Transform>();
+
+        private static bool Prefix(NPC __instance)
+        {
+            if (CoopNet.IsClient) return false;
+
+            // Host AI: evaluate nearest player target each frame
+            if (CoopNet.IsHost && __instance != null && !__instance.GetIsDead())
+            {
+                PlayerSync.PopulatePlayerTargets(_playerTargets);
+                if (_playerTargets.Count > 0)
+                {
+                    Vector3 npcPos = __instance.transform.position;
+                    Transform best = null;
+                    float bestDistSq = float.MaxValue;
+                    for (int i = 0; i < _playerTargets.Count; i++)
+                    {
+                        var t = _playerTargets[i];
+                        if (t == null) continue;
+                        float d = (t.position - npcPos).sqrMagnitude;
+                        if (d < bestDistSq)
+                        {
+                            bestDistSq = d;
+                            best = t;
+                        }
+                    }
+                    if (best != null)
+                    {
+                        if (__instance.npcTarget != best)
+                        {
+                            __instance.npcTarget = best;
+                            __instance.npcTargetHeadless = best;
+                        }
+
+                        float dist = Mathf.Sqrt(bestDistSq);
+                        if (dist <= __instance.sightRange * 1.5f)
+                        {
+                            __instance.isPlayerInRange = true;
+                        }
+
+                        if (!__instance.IsAlert && dist <= __instance.sightRange)
+                        {
+                            try
+                            {
+                                if (__instance.CanSeeTarget(best.position, false, false))
+                                {
+                                    __instance.GetAlert(true, false, false);
+                                    MelonLogger.Msg($"[enemy-ai] NPC {__instance.name} alerted by target {best.name} at {dist:F1}m");
+                                }
+                            }
+                            catch { }
+                        }
+                    }
+                }
+            }
+
+            return true;
+        }
+
+        private static void Postfix(NPC __instance)
+        {
+            if (!CoopNet.IsHost || __instance == null || __instance.GetIsDead()) return;
+
+            // Re-assert target in Postfix so vanilla NPC.Update doesn't revert to local player
+            PlayerSync.PopulatePlayerTargets(_playerTargets);
+            if (_playerTargets.Count > 0)
+            {
+                Vector3 npcPos = __instance.transform.position;
+                Transform best = null;
+                float bestDistSq = float.MaxValue;
+                for (int i = 0; i < _playerTargets.Count; i++)
+                {
+                    var t = _playerTargets[i];
+                    if (t == null) continue;
+                    float d = (t.position - npcPos).sqrMagnitude;
+                    if (d < bestDistSq)
+                    {
+                        bestDistSq = d;
+                        best = t;
+                    }
+                }
+                if (best != null && __instance.npcTarget != best)
+                {
+                    __instance.npcTarget = best;
+                    __instance.npcTargetHeadless = best;
+                }
+            }
+        }
+    }
+
+    [HarmonyPatch(typeof(NPC), nameof(NPC.UpdateHeadlessTarget))]
+    internal static class NPC_UpdateHeadlessTarget_Patch
+    {
+        private static bool Prefix(NPC __instance)
+        {
+            // Suppress vanilla from resetting npcTargetHeadless to local player
+            return !CoopNet.IsHost && !CoopNet.IsClient;
+        }
+    }
+
+    [HarmonyPatch(typeof(NPC), nameof(NPC.ClampDistanceWithPlayer))]
+    internal static class NPC_ClampDistanceWithPlayer_Patch
+    {
+        private static bool Prefix(NPC __instance)
+        {
+            if (CoopNet.IsClient) return false;
+
+            // On host, clamp using the active multi-player target
+            if (CoopNet.IsHost && __instance != null && __instance.npcTarget != null)
+            {
+                __instance.clampPlayerDistance = Vector3.Distance(__instance.transform.position, __instance.npcTarget.position);
+                return false;
+            }
+            return true;
+        }
+    }
+
+    [HarmonyPatch(typeof(NPC), nameof(NPC.CanSeeTarget), new System.Type[] { typeof(Vector3), typeof(bool), typeof(bool) })]
+    internal static class NPC_CanSeeTarget_Patch
+    {
+        private static void Postfix(NPC __instance, Vector3 targetPosition, bool isInfiniteFOV, bool onlyCheckBack, ref bool __result)
+        {
+            if (!CoopNet.IsHost || __instance == null || __instance.eye == null) return;
+
+            // If vanilla didn't see the target, check if line of sight is clear
+            if (!__result && __instance.npcTarget != null)
+            {
+                Vector3 eyePos = __instance.eye.position;
+                Vector3 dir = targetPosition - eyePos;
+                float dist = dir.magnitude;
+                if (dist <= __instance.sightRange)
+                {
+                    float angle = Vector3.Angle(__instance.eye.forward, dir);
+                    if (isInfiniteFOV || angle < __instance.sightAngle * 0.5f)
+                    {
+                        RaycastHit hit;
+                        if (!Physics.Raycast(eyePos, dir.normalized, out hit, dist - 0.2f, __instance.obstacleMask))
+                        {
+                            __result = true;
+                        }
+                    }
+                }
+            }
+        }
     }
 }

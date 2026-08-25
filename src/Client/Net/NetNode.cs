@@ -179,7 +179,37 @@ namespace IronBlightMP.Net
                     float x = reader.GetFloat(), y = reader.GetFloat(), z = reader.GetFloat();
                     float yaw = reader.GetFloat();
                     bool dead = reader.GetBool();
-                    IronBlightMP.Sync.EnemySync.ApplyRemote(guid, x, y, z, yaw, dead);
+                    float animSpeed = reader.AvailableBytes >= 4 ? reader.GetFloat() : 0f;
+                    IronBlightMP.Sync.EnemySync.ApplyRemote(guid, x, y, z, yaw, dead, animSpeed);
+                    break;
+                }
+                case PacketType.DebugSpawnRequest:
+                {
+                    float x = reader.GetFloat(), y = reader.GetFloat(), z = reader.GetFloat();
+                    if (_isHost)
+                    {
+                        Log($"got DebugSpawnRequest from client near ({x:F1}, {y:F1}, {z:F1})");
+                        IronBlightMP.Debugging.DebugHotkeys.SpawnEnemyNear(new UnityEngine.Vector3(x, y, z));
+                    }
+                    break;
+                }
+                case PacketType.DebugKillRequest:
+                {
+                    float x = reader.GetFloat(), y = reader.GetFloat(), z = reader.GetFloat();
+                    if (_isHost)
+                    {
+                        Log($"got DebugKillRequest from client near ({x:F1}, {y:F1}, {z:F1})");
+                        IronBlightMP.Debugging.DebugHotkeys.KillEnemyNear(new UnityEngine.Vector3(x, y, z));
+                    }
+                    break;
+                }
+                case PacketType.PlayerDamage:
+                {
+                    float amount = reader.GetFloat();
+                    if (!_isHost && Il2Cpp.Player.instance != null)
+                    {
+                        Il2Cpp.Player.instance.TakeDamage(amount);
+                    }
                     break;
                 }
                 default:

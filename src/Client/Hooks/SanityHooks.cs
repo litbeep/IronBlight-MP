@@ -20,10 +20,43 @@ namespace IronBlightMP.Hooks
         }
     }
 
-    /// <summary>Fires when the local player takes damage. Reads the method argument + resulting state.</summary>
-    [HarmonyPatch(typeof(Player), "TakeDamage")]
+    /// <summary>Fires when the player takes damage. On host, routes damage to the targeted player.</summary>
+    [HarmonyPatch(typeof(Player), nameof(Player.TakeDamage))]
     internal static class Player_TakeDamage_Patch
     {
+        private static bool Prefix(Player __instance, float amount)
+        {
+            if (Net.CoopNet.IsHost && __instance != null)
+            {
+                var mgr = NPCManager.instance;
+                if (mgr != null)
+                {
+                    var spawners = mgr.npcSpawnersWithInactive ?? mgr.npcSpawners;
+                    if (spawners != null)
+                    {
+                        for (int i = 0; i < spawners.Count; i++)
+                        {
+                            var s = spawners[i];
+                            if (s == null || s.npcInstance == null) continue;
+                            var npc = s.npcInstance;
+                            if (!npc.GetIsDead() && npc.IsAlert && npc.npcTarget != null)
+                            {
+                                if (npc.npcTarget != __instance.transform)
+                                {
+                                    // Attacker is targeting the remote client player!
+                                    Net.CoopNet.SendPlayerDamage(amount);
+                                    MelonLogger.Msg($"[combat] routed {amount} damage from {npc.name} to remote client");
+                                    return false; // suppress damage on host player
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            return true;
+        }
+
         private static void Postfix(Player __instance, float amount)
         {
             MelonLogger.Msg($"[hook] Player.TakeDamage({amount}) — health now {__instance.health}");

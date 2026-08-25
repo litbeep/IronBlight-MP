@@ -130,11 +130,11 @@ namespace IronBlightMP.Net
         }
 
         /// <summary>
-        /// Host → clients: an enemy's transform + alive/dead, keyed by its spawner GUID. Enemies
+        /// Host → clients: an enemy's transform + alive/dead + animSpeed, keyed by its spawner GUID. Enemies
         /// are host-authoritative (only the host runs their AI), so only the host sends these.
         /// Sequenced — frequent, drop-stale position updates.
         /// </summary>
-        public static void SendNpcTransform(string spawnerGuid, float x, float y, float z, float yaw, bool dead)
+        public static void SendNpcTransform(string spawnerGuid, float x, float y, float z, float yaw, bool dead, float animSpeed)
         {
             if (_host == null || string.IsNullOrEmpty(spawnerGuid)) return;
             var w = new NetDataWriter();
@@ -142,7 +142,38 @@ namespace IronBlightMP.Net
             w.Put(spawnerGuid);
             w.Put(x); w.Put(y); w.Put(z); w.Put(yaw);
             w.Put(dead);
+            w.Put(animSpeed);
             _host.SendToAll(w, DeliveryMethod.Sequenced);
+        }
+
+        /// <summary>Client → host: request an enemy spawn near the specified position.</summary>
+        public static void RequestSpawnEnemy(float x, float y, float z)
+        {
+            if (_client == null || !_client.IsConnectedToServer) return;
+            var w = new NetDataWriter();
+            w.Put((byte)PacketType.DebugSpawnRequest);
+            w.Put(x); w.Put(y); w.Put(z);
+            _client.SendToServer(w, DeliveryMethod.ReliableOrdered);
+        }
+
+        /// <summary>Client → host: request killing the nearest enemy to the specified position.</summary>
+        public static void RequestKillEnemy(float x, float y, float z)
+        {
+            if (_client == null || !_client.IsConnectedToServer) return;
+            var w = new NetDataWriter();
+            w.Put((byte)PacketType.DebugKillRequest);
+            w.Put(x); w.Put(y); w.Put(z);
+            _client.SendToServer(w, DeliveryMethod.ReliableOrdered);
+        }
+
+        /// <summary>Host → client: send damage to the remote player.</summary>
+        public static void SendPlayerDamage(float amount)
+        {
+            if (_host == null) return;
+            var w = new NetDataWriter();
+            w.Put((byte)PacketType.PlayerDamage);
+            w.Put(amount);
+            _host.SendToAll(w, DeliveryMethod.ReliableOrdered);
         }
     }
 }

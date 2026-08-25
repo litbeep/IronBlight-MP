@@ -102,6 +102,24 @@ namespace IronBlightMP.Sync
             _avatars.Clear();
         }
 
+        /// <summary>Collects all potential player targets (local player + remote avatar dolls).</summary>
+        public static void PopulatePlayerTargets(List<Transform> targets)
+        {
+            targets.Clear();
+            if (Player.instance != null)
+            {
+                targets.Add(Player.instance.transform);
+            }
+            foreach (var a in _avatars.Values)
+            {
+                if (a.Go != null)
+                {
+                    var body = a.Go.transform.Find("Body");
+                    targets.Add(body != null ? body : a.Go.transform);
+                }
+            }
+        }
+
         // The remote avatar is a primitive humanoid (body capsule + head sphere), not a clone of
         // the game's own body. Iron Blight is first-person and has NO usable third-person body to
         // borrow: "oldBody" is a gutted stub (null mesh & material) and "Death Anim" is the real
@@ -114,19 +132,26 @@ namespace IronBlightMP.Sync
         {
             // Root we drive over the network; the visible parts hang beneath it.
             var root = new GameObject("IBMP_RemotePlayer_" + key);
+            root.tag = "Player";
+            if (Player.instance != null) root.layer = Player.instance.gameObject.layer;
 
             var color = ColorForPeer(key);
             // Body: a capsule ~1.8 m tall, centered ~0.9 m up so its feet sit at the root origin
             // (the received transform is the remote player's feet position).
             var body = MakePart(PrimitiveType.Capsule, root.transform,
                                  localPos: new Vector3(0f, 0.9f, 0f),
-                                 localScale: new Vector3(0.5f, 0.9f, 0.5f), color: color);
+                                 localScale: new Vector3(0.5f, 0.9f, 0.5f), color: color, isTrigger: true);
             body.name = "Body";
+            body.tag = "Player";
+            if (Player.instance != null) body.layer = Player.instance.gameObject.layer;
+
             // Head: a sphere on top.
             var head = MakePart(PrimitiveType.Sphere, root.transform,
                                  localPos: new Vector3(0f, 1.9f, 0f),
-                                 localScale: new Vector3(0.45f, 0.45f, 0.45f), color: color);
+                                 localScale: new Vector3(0.45f, 0.45f, 0.45f), color: color, isTrigger: true);
             head.name = "Head";
+            head.tag = "Player";
+            if (Player.instance != null) head.layer = Player.instance.gameObject.layer;
 
             return root;
         }
@@ -139,16 +164,20 @@ namespace IronBlightMP.Sync
         }
 
         private static GameObject MakePart(PrimitiveType type, Transform parent,
-                                           Vector3 localPos, Vector3 localScale, Color color)
+                                           Vector3 localPos, Vector3 localScale, Color color, bool isTrigger = false)
         {
             var go = GameObject.CreatePrimitive(type);
             go.transform.SetParent(parent, false);
             go.transform.localPosition = localPos;
             go.transform.localScale = localScale;
 
-            // Don't let the avatar's collider shove the local player around.
+            // Trigger collider: doesn't block local player or shove anything, but triggers NPC perception.
             var col = go.GetComponent<Collider>();
-            if (col != null) UnityEngine.Object.Destroy(col);
+            if (col != null)
+            {
+                if (isTrigger) col.isTrigger = true;
+                else UnityEngine.Object.Destroy(col);
+            }
 
             // Primitives ship with the built-in Standard shader, which this game's URP pipeline
             // can't render (mesh casts a shadow but the surface is invisible). Use URP Unlit so the
