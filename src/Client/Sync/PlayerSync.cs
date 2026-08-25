@@ -138,16 +138,22 @@ namespace IronBlightMP.Sync
         public static void PopulatePlayerTargets(List<Transform> targets)
         {
             targets.Clear();
-            if (Player.instance != null)
+            // A DOWNED player is incapacitated and shouldn't draw aggro — enemies should retarget
+            // to the standing teammate. Skip the local player if we're down, and skip the remote
+            // avatar(s) if that teammate is down.
+            if (Player.instance != null && !DownedState.IsDowned)
             {
                 targets.Add(Player.instance.transform);
             }
-            foreach (var a in _avatars.Values)
+            if (!ReviveSystem.RemoteDowned)
             {
-                if (a.Go != null)
+                foreach (var a in _avatars.Values)
                 {
-                    var body = a.Go.transform.Find("Body");
-                    targets.Add(body != null ? body : a.Go.transform);
+                    if (a.Go != null)
+                    {
+                        var body = a.Go.transform.Find("Body");
+                        targets.Add(body != null ? body : a.Go.transform);
+                    }
                 }
             }
         }
