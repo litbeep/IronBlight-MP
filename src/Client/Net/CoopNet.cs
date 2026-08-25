@@ -130,11 +130,11 @@ namespace IronBlightMP.Net
         }
 
         /// <summary>
-        /// Host → clients: an enemy's transform + alive/dead + animSpeed, keyed by its spawner GUID. Enemies
+        /// Host → clients: an enemy's transform + alive/dead + animSpeed + attack states, keyed by its spawner GUID. Enemies
         /// are host-authoritative (only the host runs their AI), so only the host sends these.
         /// Sequenced — frequent, drop-stale position updates.
         /// </summary>
-        public static void SendNpcTransform(string spawnerGuid, float x, float y, float z, float yaw, bool dead, float animSpeed)
+        public static void SendNpcTransform(string spawnerGuid, float x, float y, float z, float yaw, bool dead, float animSpeed, bool isAttacking, bool isAttackingDoor)
         {
             if (_host == null || string.IsNullOrEmpty(spawnerGuid)) return;
             var w = new NetDataWriter();
@@ -143,6 +143,8 @@ namespace IronBlightMP.Net
             w.Put(x); w.Put(y); w.Put(z); w.Put(yaw);
             w.Put(dead);
             w.Put(animSpeed);
+            w.Put(isAttacking);
+            w.Put(isAttackingDoor);
             _host.SendToAll(w, DeliveryMethod.Sequenced);
         }
 

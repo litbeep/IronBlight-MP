@@ -19,12 +19,18 @@ namespace IronBlightMP.Sync
 {
     internal static class EnemySync
     {
+        private static readonly int HashMoveSpeed = Animator.StringToHash("MoveSpeed");
+        private static readonly int HashIsAttacking = Animator.StringToHash("IsAttacking");
+        private static readonly int HashIsAttackingDoor = Animator.StringToHash("IsAttackingDoor");
+
         private sealed class Mirror
         {
             public NPC Npc;
             public Vector3 TargetPos;
             public float TargetYaw;
             public float AnimSpeed;
+            public bool IsAttacking;
+            public bool IsAttackingDoor;
             public bool Dead;
         }
 
@@ -93,8 +99,11 @@ namespace IronBlightMP.Sync
 
                     var t = npc.transform;
                     float animSpeed = npc.animationMoveSpeed;
+                    bool isAttacking = npc.isAttackingPlayer;
+                    bool isAttackingDoor = npc.isAttackingDoor;
                     CoopNet.SendNpcTransform(guid, t.position.x, t.position.y, t.position.z,
-                                             t.eulerAngles.y, npc.GetIsDead(), animSpeed);
+                                             t.eulerAngles.y, npc.GetIsDead(), animSpeed,
+                                             isAttacking, isAttackingDoor);
                 }
             }
 
@@ -121,15 +130,18 @@ namespace IronBlightMP.Sync
 
                     var t = npc.transform;
                     float animSpeed = npc.animationMoveSpeed;
+                    bool isAttacking = npc.isAttackingPlayer;
+                    bool isAttackingDoor = npc.isAttackingDoor;
                     CoopNet.SendNpcTransform(guid, t.position.x, t.position.y, t.position.z,
-                                             t.eulerAngles.y, npc.GetIsDead(), animSpeed);
+                                             t.eulerAngles.y, npc.GetIsDead(), animSpeed,
+                                             isAttacking, isAttackingDoor);
                 }
             }
         }
 
         // ---- Client: apply host state (spawn on first sight, drive transform, mirror death) ----
 
-        public static void ApplyRemote(string guid, float x, float y, float z, float yaw, bool dead, float animSpeed = 0f)
+        public static void ApplyRemote(string guid, float x, float y, float z, float yaw, bool dead, float animSpeed = 0f, bool isAttacking = false, bool isAttackingDoor = false)
         {
             if (!CoopNet.IsClient) return;
 
@@ -142,6 +154,8 @@ namespace IronBlightMP.Sync
             m.TargetPos = new Vector3(x, y, z);
             m.TargetYaw = yaw;
             m.AnimSpeed = animSpeed;
+            m.IsAttacking = isAttacking;
+            m.IsAttackingDoor = isAttackingDoor;
 
             // Resolve (or lazily spawn) the local NPC for this spawner.
             if (m.Npc == null && !dead)
@@ -170,9 +184,14 @@ namespace IronBlightMP.Sync
                 tr.position = Vector3.Lerp(tr.position, m.TargetPos, dt * 12f);
                 tr.rotation = Quaternion.Slerp(tr.rotation, Quaternion.Euler(0f, m.TargetYaw, 0f), dt * 12f);
                 m.Npc.animationMoveSpeed = m.AnimSpeed;
-                if (m.Npc.animator != null)
+
+                var anim = m.Npc.animator != null ? m.Npc.animator : m.Npc.GetComponentInChildren<Animator>(true);
+                if (anim != null)
                 {
-                    m.Npc.animator.applyRootMotion = false;
+                    anim.applyRootMotion = false;
+                    anim.SetFloat(HashMoveSpeed, m.AnimSpeed);
+                    anim.SetBool(HashIsAttacking, m.IsAttacking);
+                    anim.SetBool(HashIsAttackingDoor, m.IsAttackingDoor);
                 }
             }
         }
@@ -193,7 +212,7 @@ namespace IronBlightMP.Sync
             if (npc == null)
             {
                 try { npc = spawner.SpawnNPC(); }
-                catch (System.Exception e) { MelonLogger.Warning("[enemy] client SpawnNPC threw: " + e.Message); return null; }
+                catch (System.Exception e) { MelonLogger.Warning("[enemy] client mirrored spawn threw: " + e.Message); return null; }
                 if (npc == null) return null;
                 MelonLogger.Msg($"[enemy] client mirrored spawn for spawner {guid}");
             }
@@ -226,7 +245,8 @@ namespace IronBlightMP.Sync
                 agent.enabled = false; // stop it steering the transform out from under us
             }
             if (npc.rb != null) npc.rb.isKinematic = true;
-            if (npc.animator != null) npc.animator.applyRootMotion = false;
+            var anim = npc.animator != null ? npc.animator : npc.GetComponentInChildren<Animator>(true);
+            if (anim != null) anim.applyRootMotion = false;
             npc.transform.position = pos;
         }
     }

@@ -180,7 +180,9 @@ namespace IronBlightMP.Net
                     float yaw = reader.GetFloat();
                     bool dead = reader.GetBool();
                     float animSpeed = reader.AvailableBytes >= 4 ? reader.GetFloat() : 0f;
-                    IronBlightMP.Sync.EnemySync.ApplyRemote(guid, x, y, z, yaw, dead, animSpeed);
+                    bool isAttacking = reader.AvailableBytes >= 1 ? reader.GetBool() : false;
+                    bool isAttackingDoor = reader.AvailableBytes >= 1 ? reader.GetBool() : false;
+                    IronBlightMP.Sync.EnemySync.ApplyRemote(guid, x, y, z, yaw, dead, animSpeed, isAttacking, isAttackingDoor);
                     break;
                 }
                 case PacketType.DebugSpawnRequest:
