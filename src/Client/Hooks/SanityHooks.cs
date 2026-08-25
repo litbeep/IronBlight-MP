@@ -30,13 +30,5 @@ namespace IronBlightMP.Hooks
         }
     }
 
-    /// <summary>Fires when the player fires a weapon. The combat seam we'll replicate for co-op.</summary>
-    [HarmonyPatch(typeof(GunHandler), "TryShoot")]
-    internal static class GunHandler_TryShoot_Patch
-    {
-        private static void Postfix(GunHandler __instance)
-        {
-            MelonLogger.Msg($"[hook] GunHandler.TryShoot — shotCount={__instance.shotCount}, aiming={__instance.isAiming}");
-        }
-    }
+    // GunHandler.TryShoot is now hooked for real networking in Sync/CombatSync.cs.
 }

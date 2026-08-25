@@ -23,5 +23,6 @@ namespace IronBlightMP.Net
         HandshakeAck = 2,  // client → host: acknowledges Welcome
         Ping = 3,          // either → other: liveness probe carrying a timestamp
         Pong = 4,          // reply to Ping, echoing the timestamp
+        PlayerShot = 5,    // client → host: "I fired" (shotCount, aiming) — first real sync
     }
 }

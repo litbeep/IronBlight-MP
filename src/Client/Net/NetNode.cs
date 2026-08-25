@@ -19,8 +19,12 @@ namespace IronBlightMP.Net
         private readonly EventBasedNetListener _listener = new EventBasedNetListener();
         private readonly NetManager _mgr;
         private int _nextClientId = 1;
+        private NetPeer _serverPeer;   // client side: the host we're connected to
 
         public bool IsRunning { get; private set; }
+
+        /// <summary>Client side: true once connected to a host we can send to.</summary>
+        public bool IsConnectedToServer => _serverPeer != null;
 
         public NetNode(string tag, bool isHost)
         {
@@ -48,10 +52,17 @@ namespace IronBlightMP.Net
                     peer.Send(w, DeliveryMethod.ReliableOrdered);
                     Log($"sent Welcome (assigned playerId={assignedId})");
                 }
+                else
+                {
+                    _serverPeer = peer; // we're the client; remember the host
+                }
             };
 
             _listener.PeerDisconnectedEvent += (peer, info) =>
+            {
+                if (!_isHost) _serverPeer = null;
                 Log($"peer disconnected: {info.Reason}");
+            };
 
             _listener.NetworkErrorEvent += (endPoint, error) =>
                 Log($"network error from {endPoint}: {error}");
@@ -75,6 +86,12 @@ namespace IronBlightMP.Net
         public void Poll()
         {
             if (IsRunning) _mgr.PollEvents();
+        }
+
+        /// <summary>Client side: send a packet to the connected host.</summary>
+        public void SendToServer(NetDataWriter writer, DeliveryMethod dm = DeliveryMethod.ReliableOrdered)
+        {
+            _serverPeer?.Send(writer, dm);
         }
 
         public void Stop()
@@ -121,6 +138,16 @@ namespace IronBlightMP.Net
                     long stamp = reader.GetLong();
                     long rttMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - stamp;
                     Log($"got Pong — round-trip {rttMs} ms");
+                    break;
+                }
+                case PacketType.PlayerShot:
+                {
+                    int shotCount = reader.GetInt();
+                    bool aiming = reader.GetBool();
+                    // "Apply" step — for now, log. Later: play muzzle flash / recoil on the
+                    // remote player's avatar (docs/coop-sync-design.md §3).
+                    Log($"REMOTE peer fired — shot #{shotCount} (aiming={aiming}) " +
+                        "[apply: would trigger muzzle flash on remote avatar]");
                     break;
                 }
                 default:

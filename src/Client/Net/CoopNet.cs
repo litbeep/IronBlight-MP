@@ -1,3 +1,5 @@
+using LiteNetLib;
+using LiteNetLib.Utils;
 using MelonLoader;
 
 namespace IronBlightMP.Net
@@ -45,6 +47,22 @@ namespace IronBlightMP.Net
             _client?.Stop();
             _host?.Stop();
             _running = false;
+        }
+
+        /// <summary>
+        /// First real sync: the local player fired, so report it to the host (client→host,
+        /// host-authoritative). Called from the GunHandler.TryShoot Harmony hook. Over the
+        /// loopback the host node receives it and "applies" it (logs) — proving the full
+        /// hook → serialize → send → receive → apply path with a real game event.
+        /// </summary>
+        public static void ReportLocalShot(int shotCount, bool aiming)
+        {
+            if (!_running || _client == null || !_client.IsConnectedToServer) return;
+            var w = new NetDataWriter();
+            w.Put((byte)PacketType.PlayerShot);
+            w.Put(shotCount);
+            w.Put(aiming);
+            _client.SendToServer(w, DeliveryMethod.ReliableOrdered);
         }
     }
 }
