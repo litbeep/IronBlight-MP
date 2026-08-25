@@ -26,6 +26,12 @@ namespace IronBlightMP.Hooks
     {
         private static bool Prefix(Player __instance, float amount)
         {
+            // God Mode check: suppress incoming damage to local player
+            if (Debugging.DebugMenu.GodMode)
+            {
+                return false;
+            }
+
             // A projectile that hit a remote avatar already routed its damage explicitly
             // (EnemySync NPCProjectile patch). The avatar is tagged "Player", so vanilla also
             // calls Player.instance.TakeDamage here — suppress that host hit without re-routing.
@@ -34,6 +40,7 @@ namespace IronBlightMP.Hooks
                 Net.CoopNet.SuppressPlayerDamageRoute = false;
                 return false;
             }
+
 
             if (Net.CoopNet.IsHost && __instance != null)
             {

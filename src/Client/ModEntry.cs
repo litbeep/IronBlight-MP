@@ -83,6 +83,7 @@ public class ModEntry : MelonMod
         Sync.ReviveSystem.Tick();   // hold-to-revive a downed teammate
         Sync.DownedState.Tick();    // both-down: fade + reload last autosave
         Debugging.DebugHotkeys.Tick(); // dev hotkeys (IBMP_DEBUG=1)
+        Debugging.DebugMenu.Tick();    // F1 in-game debug menu
         TryAutoLoad();
     }
 
@@ -110,7 +111,9 @@ public class ModEntry : MelonMod
     {
         Sync.ReviveSystem.OnGUI();  // filling-circle revive indicator
         Sync.DownedState.OnGUI();   // both-down fade-to-black (drawn on top)
+        Debugging.DebugMenu.OnGUI(); // F1 in-game debug menu (drawn on top)
     }
+
 
     public override void OnApplicationQuit()
     {

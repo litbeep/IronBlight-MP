@@ -29,6 +29,7 @@ namespace IronBlightMP.Debugging
         private static bool _autoKillDone;
 
         private static bool _noclip;
+        public static bool IsNoclip => _noclip;
 
         public static void Tick()
         {
@@ -50,6 +51,7 @@ namespace IronBlightMP.Debugging
             {
                 UpdateNoclip(kb);
             }
+
 
             // Auto-spawn test for automated verification
             if (AutoSpawn && Net.CoopNet.IsHost && Player.instance != null)
@@ -78,7 +80,7 @@ namespace IronBlightMP.Debugging
             }
         }
 
-        private static void ToggleNoclip()
+        public static void ToggleNoclip()
         {
             var p = Player.instance;
             var pm = PlayerMovement.instance;
@@ -116,7 +118,7 @@ namespace IronBlightMP.Debugging
             }
         }
 
-        private static void GiveBlowtorch()
+        public static void GiveBlowtorch()
         {
             var pkh = PuzzleKeyHandler.instance;
             if (pkh == null)
@@ -181,7 +183,8 @@ namespace IronBlightMP.Debugging
         // F9: dump the nearest NPC's animator parameters (names, types, current values). Press while
         // the enemy is WALKING to see which param the game drives for locomotion — that's what the
         // client must set on mirrored NPCs (their NPC.Update is suppressed, so nothing sets it).
-        private static void DumpNearestNpcAnimator()
+        public static void DumpNearestNpcAnimator()
+
         {
             var player = Player.instance;
             var mgr = NPCManager.instance;

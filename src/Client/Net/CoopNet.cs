@@ -31,11 +31,15 @@ namespace IronBlightMP.Net
         /// </summary>
         public static bool SuppressPlayerDamageRoute;
 
+        /// <summary>Whether networking is running (host, client, or loopback).</summary>
+        public static bool IsRunning => _running;
+
         /// <summary>This process is the authoritative host (runs enemy AI, etc.).</summary>
         public static bool IsHost => _host != null && _client == null;
 
         /// <summary>This process is a client (mirrors host-authoritative state).</summary>
         public static bool IsClient => _client != null;
+
 
         /// <summary>Real host mode: listen for a remote client on this machine's port.</summary>
         public static void StartHost(int port = NetProtocol.DefaultPort)
