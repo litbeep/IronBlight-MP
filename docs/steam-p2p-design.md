@@ -86,6 +86,35 @@ Steamworks is initialized (AppID 4001350) and **reachable from our managed inter
 - Keep it **behind a mode flag** (`IBMP_MODE=steam` alongside host/client/loopback) so dev testing
   stays on LiteNetLib.
 
+## UPDATE 2026-08-25 — ClassInjector wall, use the RAW API
+
+Built the transport on the Facepunch **wrapper** (`SocketManager`/`ConnectionManager` subclasses via
+`ClassInjector.RegisterTypeInIl2Cpp`, `CreateRelaySocket<T>`/`ConnectRelay<T>`). It **compiles and the
+LiteNet path is unaffected**, but at runtime `RegisterTypeInIl2Cpp<CoopSocketManager>()` throws:
+`Couldn't find System.Type for Il2Cpp type: Steamworks.Data.Connection`. Il2CppInterop can't resolve
+the **struct** types (`Connection`/`NetIdentity`/`ConnectionInfo`) used in the overridden virtual
+method signatures, so subclassing these Facepunch wrappers with overrides is unsupported.
+`SteamTransport.EnsureRegistered()` now catches this and degrades gracefully (no crash; logs the
+reason) so `IBMP_MODE=steamhost/steamclient` are inert rather than fatal.
+
+**The fix — rewrite `SteamTransport` on the RAW `ISteamNetworkingSockets` API** (confirmed exposed):
+- host: `CreateListenSocketP2P(virtualPort, 0, emptyOpts)` → `Socket`.
+- client: build a `NetIdentity` from the host `SteamId`, `ConnectP2P(ref id, virtualPort, 0, emptyOpts)` → `Connection`.
+- accept incoming (host): subscribe `SteamNetworkingSockets.OnConnectionStatusChanged` (Il2Cpp static
+  event — convert the delegate via `DelegateSupport.ConvertDelegate`), and on state `Connecting` call
+  `AcceptConnection(conn)`; or poll `GetConnectionInfo(conn, ref info)`.
+- send: `SendMessageToConnection(conn, IntPtr pData, uint size, sendFlags, ref long)` — marshal our
+  `byte[]` to unmanaged (pinned/`Marshal.AllocHGlobal`+`Copy`).
+- receive: `ReceiveMessagesOnConnection(conn, IntPtr ppOutMessages, maxMessages)` — allocate an array
+  of message pointers, read each `NetMsg` (data ptr + size), `Marshal.Copy` to `byte[]` → `PacketRouter.Route`,
+  then release each message. This manual message-pump is the trickiest part; SkyCoop BeforeTFTFT
+  `SteamConnect.cs` is the cross-reference for the pattern.
+- get the interface instance via `SteamNetworkingSockets.Internal` (Facepunch exposes the raw
+  `ISteamNetworkingSockets` there). No `ClassInjector` needed — everything is by handle + polling.
+
+This is a focused rewrite of `SteamTransport.cs` only (the transport-agnostic CoopNet/PacketRouter/
+modes are done and correct). Best done against the two-account setup to iterate on the message pump.
+
 ## Key files
 `src/Client/Net/`: `CoopNet.cs` (orchestrator, mode select), `NetNode.cs` (→ refactor behind
 ITransport), `NetProtocol.cs` (packet ids — unchanged), `SteamProbe.cs` (proof it's callable).

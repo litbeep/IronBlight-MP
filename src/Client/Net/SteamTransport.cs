@@ -66,17 +66,38 @@ namespace IronBlightMP.Net
         private static CoopSocketManager _socket;         // host
         private static CoopConnectionManager _connection; // client
 
-        private static void EnsureRegistered()
+        private static bool _injectionFailed;
+
+        // KNOWN LIMITATION (2026-08-25): Il2CppInterop's ClassInjector can't resolve the struct types
+        // (Steamworks.Data.Connection/NetIdentity/ConnectionInfo) in the overridden virtual signatures,
+        // so subclassing Facepunch's SocketManager/ConnectionManager fails here. The fix is to rewrite
+        // this transport on the RAW ISteamNetworkingSockets polling API (CreateListenSocketP2P /
+        // ConnectP2P / AcceptConnection / Send+ReceiveMessagesOnConnection), which needs no injection.
+        // See docs/steam-p2p-design.md. Until then, StartHost/Connect degrade gracefully (no crash).
+        private static bool EnsureRegistered()
         {
-            if (_registered) return;
-            ClassInjector.RegisterTypeInIl2Cpp<CoopSocketManager>();
-            ClassInjector.RegisterTypeInIl2Cpp<CoopConnectionManager>();
-            _registered = true;
+            if (_registered) return true;
+            if (_injectionFailed) return false;
+            try
+            {
+                ClassInjector.RegisterTypeInIl2Cpp<CoopSocketManager>();
+                ClassInjector.RegisterTypeInIl2Cpp<CoopConnectionManager>();
+                _registered = true;
+                return true;
+            }
+            catch (Exception e)
+            {
+                _injectionFailed = true;
+                MelonLogger.Warning("[steam] transport unavailable — ClassInjector can't subclass Facepunch " +
+                                    "SocketManager (struct-typed overrides). Needs the raw ISteamNetworkingSockets " +
+                                    "rewrite (see docs/steam-p2p-design.md). " + e.Message);
+                return false;
+            }
         }
 
         public static void StartHost()
         {
-            EnsureRegistered();
+            if (!EnsureRegistered()) return;
             _isHost = true;
             _socket = SteamNetworkingSockets.CreateRelaySocket<CoopSocketManager>(0);
             MelonLogger.Msg($"[steam] HOST relay socket open — friends can join steamId={SteamClient.SteamId.Value}");
@@ -84,7 +105,7 @@ namespace IronBlightMP.Net
 
         public static void Connect(ulong hostSteamId)
         {
-            EnsureRegistered();
+            if (!EnsureRegistered()) return;
             _isHost = false;
             var id = default(SteamId);
             id.Value = hostSteamId;
