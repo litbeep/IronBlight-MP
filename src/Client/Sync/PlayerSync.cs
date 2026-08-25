@@ -40,7 +40,13 @@ namespace IronBlightMP.Sync
             _lastSend = Time.time;
 
             var t = p.transform;
+            // Send FEET position, not the transform origin: the player's transform sits at the
+            // CharacterController centre (~1 m up), which would leave the doll (feet at its root)
+            // floating. Drop to the bottom of the controller so remote avatars stand on the ground.
             Vector3 pos = t.position;
+            var cc = p.GetComponent<CharacterController>();
+            if (cc != null)
+                pos.y += (cc.center.y - cc.height * 0.5f) * t.lossyScale.y;
             float yaw = t.eulerAngles.y;
 
             if (DemoWalk)
@@ -60,14 +66,18 @@ namespace IronBlightMP.Sync
             // destroyed by the next scene load and never come back.
             if (Player.instance == null) return;
 
+            var pos = new Vector3(x, y, z);
             Avatar a;
             if (!_avatars.TryGetValue(key, out a))
             {
                 a = new Avatar { Go = CreateDoll(key) };
                 _avatars[key] = a;
+                // Snap to the first known position so it doesn't slide in from the world origin.
+                a.Go.transform.position = pos;
+                a.Go.transform.rotation = Quaternion.Euler(0f, yaw, 0f);
                 MelonLogger.Msg($"[sync] spawned remote avatar for peer {key}");
             }
-            a.TargetPos = new Vector3(x, y, z);
+            a.TargetPos = pos;
             a.TargetYaw = yaw;
         }
 
@@ -92,18 +102,57 @@ namespace IronBlightMP.Sync
             _avatars.Clear();
         }
 
+        // The remote avatar is a primitive humanoid (body capsule + head sphere), not a clone of
+        // the game's own body. Iron Blight is first-person and has NO usable third-person body to
+        // borrow: "oldBody" is a gutted stub (null mesh & material) and "Death Anim" is the real
+        // rigged model but it's coupled to the game's death sequence (cloning it snapped the view
+        // and faded the screen to black). A real character model belongs in a custom AssetBundle
+        // (as SkyCoop does); until then this primitive silhouette is robust, always-visible, and
+        // unblocks position/animation/other sync work.
+
         private static GameObject CreateDoll(int key)
         {
-            var go = GameObject.CreatePrimitive(PrimitiveType.Capsule);
-            go.name = "IBMP_RemotePlayer_" + key;
+            // Root we drive over the network; the visible parts hang beneath it.
+            var root = new GameObject("IBMP_RemotePlayer_" + key);
+
+            var color = ColorForPeer(key);
+            // Body: a capsule ~1.8 m tall, centered ~0.9 m up so its feet sit at the root origin
+            // (the received transform is the remote player's feet position).
+            var body = MakePart(PrimitiveType.Capsule, root.transform,
+                                 localPos: new Vector3(0f, 0.9f, 0f),
+                                 localScale: new Vector3(0.5f, 0.9f, 0.5f), color: color);
+            body.name = "Body";
+            // Head: a sphere on top.
+            var head = MakePart(PrimitiveType.Sphere, root.transform,
+                                 localPos: new Vector3(0f, 1.9f, 0f),
+                                 localScale: new Vector3(0.45f, 0.45f, 0.45f), color: color);
+            head.name = "Head";
+
+            return root;
+        }
+
+        // Distinct-but-stable color per peer so multiple remote players are tellable apart.
+        private static Color ColorForPeer(int key)
+        {
+            float hue = (key * 0.61803398875f) % 1f; // golden-ratio hue spacing
+            return Color.HSVToRGB(hue, 0.6f, 1f);
+        }
+
+        private static GameObject MakePart(PrimitiveType type, Transform parent,
+                                           Vector3 localPos, Vector3 localScale, Color color)
+        {
+            var go = GameObject.CreatePrimitive(type);
+            go.transform.SetParent(parent, false);
+            go.transform.localPosition = localPos;
+            go.transform.localScale = localScale;
 
             // Don't let the avatar's collider shove the local player around.
             var col = go.GetComponent<Collider>();
             if (col != null) UnityEngine.Object.Destroy(col);
 
-            // The primitive ships with the built-in Standard shader, which this game's URP
-            // pipeline can't render (mesh casts a shadow but the surface is invisible). Give
-            // it a URP shader — Unlit = a flat, bright, always-visible debug marker.
+            // Primitives ship with the built-in Standard shader, which this game's URP pipeline
+            // can't render (mesh casts a shadow but the surface is invisible). Use URP Unlit so the
+            // avatar is always visible regardless of the dark scene lighting.
             var rend = go.GetComponent<Renderer>();
             if (rend != null)
             {
@@ -112,8 +161,8 @@ namespace IronBlightMP.Sync
                 if (shader != null)
                 {
                     var mat = new Material(shader);
-                    mat.SetColor("_BaseColor", Color.red); // URP color property
-                    mat.color = Color.red;                 // fallback (_Color)
+                    mat.SetColor("_BaseColor", color); // URP color property
+                    mat.color = color;                 // fallback (_Color)
                     rend.material = mat;
                 }
                 else
