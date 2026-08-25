@@ -1,5 +1,16 @@
 # Handoff: Enemy‑vs‑Client Combat (make host enemies actually attack the remote player)
 
+> ## ✅ RESOLVED (2026-08-25)
+> Host soldiers now fire at + damage the remote client avatar. Fix (all host‑only, in
+> `EnemySync.cs`): **force‑fire** call to `NPC.ZombieRanged` when a soldier targets a remote avatar
+> with all gates green (args captured per variant in `NPC_ZombieRanged_Patch`); **aim redirect** via
+> `NPCProjectilePool.Get` postfix + a `FiringAtAvatar` flag (projectile velocity → `npcTarget`);
+> **damage routing** via `NPCProjectile.OnTrigger/OnCollisionEnter` → `CoopNet.SendPlayerDamage`,
+> with `CoopNet.SuppressPlayerDamageRoute` to kill the SanityHooks double‑route and
+> `ProjectileHitDedupe` to kill the Body+Head double‑count. Verified two‑instance (client health
+> drains 4.5/hit cleanly to downed). The rest of this doc
+> is kept for historical context on the investigation.
+
 > **Goal:** make host‑authoritative enemies (esp. `NPC_Soldier_Rifle`) **fire at and damage the
 > remote CLIENT player**, not just the host. This is a core co‑op feature. Enemies already attack
 > the **host** player normally; the gap is attacking the **client**, who exists on the host only as
