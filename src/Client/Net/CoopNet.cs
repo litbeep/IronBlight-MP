@@ -219,6 +219,17 @@ namespace IronBlightMP.Net
             else if (_host != null) _host.SendToAll(w, DeliveryMethod.ReliableOrdered);
         }
 
+        /// <summary>Either → other: the scene I just entered, for co-location gating. ReliableOrdered.</summary>
+        public static void SendScene(string sceneName)
+        {
+            if (!_running || string.IsNullOrEmpty(sceneName)) return;
+            var w = new NetDataWriter();
+            w.Put((byte)PacketType.PlayerScene);
+            w.Put(sceneName);
+            if (_client != null && _client.IsConnectedToServer) _client.SendToServer(w, DeliveryMethod.ReliableOrdered);
+            else if (_host != null) _host.SendToAll(w, DeliveryMethod.ReliableOrdered);
+        }
+
         /// <summary>Either → other: a world loot item was taken (keyed by its GUID) — the peer
         /// removes it so it can't be picked up twice. ReliableOrdered.</summary>
         public static void SendItemPickup(string guid)

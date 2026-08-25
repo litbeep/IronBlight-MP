@@ -34,5 +34,6 @@ namespace IronBlightMP.Net
         PlayerDowned = 13,      // either → other: local player entered/left the downed state (bool)
         PlayerRevive = 14,      // reviver → downed: "you are revived"
         ItemPickup = 15,        // either → other: a world loot item was taken (ObjectStateSave GUID)
+        PlayerScene = 16,       // either → other: which scene I'm now in (co-location gating)
     }
 }

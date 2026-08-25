@@ -240,6 +240,12 @@ namespace IronBlightMP.Net
                     IronBlightMP.Sync.LootSync.ApplyRemotePickup(guid);
                     break;
                 }
+                case PacketType.PlayerScene:
+                {
+                    string scene = reader.GetString();
+                    IronBlightMP.Sync.SceneSync.ApplyRemoteScene(scene);
+                    break;
+                }
                 default:
                     Log($"unknown packet type {(byte)type}");
                     break;

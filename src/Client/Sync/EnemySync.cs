@@ -144,6 +144,7 @@ namespace IronBlightMP.Sync
         public static void ApplyRemote(string guid, float x, float y, float z, float yaw, bool dead, float animSpeed = 0f, bool isAttacking = false, bool isAttackingDoor = false)
         {
             if (!CoopNet.IsClient) return;
+            if (!SceneSync.SameScene) return; // host's enemies belong to the host's scene, not ours
 
             Mirror m;
             if (!_mirrors.TryGetValue(guid, out m))
@@ -285,7 +286,8 @@ namespace IronBlightMP.Sync
     }
 
     // Host: retarget to the nearest player (local host player or remote client dolls).
-    // Client: suppress local AI completely (the host is authoritative and moves the puppet).
+    // Client: suppress local AI ONLY when co-located with the host (the host drives the shared
+    // enemies as puppets). A client alone in a different scene runs its own local enemy AI.
     [HarmonyPatch(typeof(NPC), nameof(NPC.Update))]
     internal static class NPC_Update_Patch
     {
@@ -293,7 +295,7 @@ namespace IronBlightMP.Sync
 
         private static bool Prefix(NPC __instance)
         {
-            if (CoopNet.IsClient) return false;
+            if (CoopNet.IsClient) return !SceneSync.SameScene; // suppress only when with the host
 
             // Host AI: evaluate nearest player target each frame
             if (CoopNet.IsHost && __instance != null && !__instance.GetIsDead())
