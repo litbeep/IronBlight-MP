@@ -1,0 +1,154 @@
+using System;
+using LiteNetLib.Utils;
+using MelonLoader;
+
+namespace IronBlightMP.Net
+{
+    /// <summary>
+    /// Transport-agnostic packet dispatch. Both the LiteNetLib transport (<see cref="NetNode"/>) and
+    /// the Steam P2P transport feed received bytes here as a <see cref="NetDataReader"/>. Replies go
+    /// back through the <paramref name="reply"/> delegate (reliable/unreliable), so this code has no
+    /// dependency on which transport delivered the packet.
+    /// </summary>
+    internal static class PacketRouter
+    {
+        /// <param name="peerId">stable id of the sending peer (avatar key etc.)</param>
+        /// <param name="isHost">whether WE are the authoritative host</param>
+        /// <param name="reply">send a packet back to the source peer; bool = reliable</param>
+        public static void Route(int peerId, bool isHost, NetDataReader reader,
+                                 Action<NetDataWriter, bool> reply, Action<string> log)
+        {
+            var type = (PacketType)reader.GetByte();
+            switch (type)
+            {
+                case PacketType.Welcome:
+                {
+                    int myId = reader.GetInt();
+                    string greeting = reader.GetString();
+                    log($"got Welcome (myPlayerId={myId}, '{greeting}') — sending Ack");
+                    var w = new NetDataWriter();
+                    w.Put((byte)PacketType.HandshakeAck);
+                    w.Put("hello from client");
+                    reply(w, true);
+                    Sync.SceneSync.OnConnected();
+                    break;
+                }
+                case PacketType.HandshakeAck:
+                {
+                    string msg = reader.GetString();
+                    log($"got HandshakeAck ('{msg}') — HANDSHAKE COMPLETE");
+                    Sync.SceneSync.OnConnected();
+                    break;
+                }
+                case PacketType.Ping:
+                {
+                    long stamp = reader.GetLong();
+                    var w = new NetDataWriter();
+                    w.Put((byte)PacketType.Pong);
+                    w.Put(stamp);
+                    reply(w, false);
+                    break;
+                }
+                case PacketType.Pong:
+                {
+                    long stamp = reader.GetLong();
+                    long rttMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - stamp;
+                    log($"got Pong — round-trip {rttMs} ms");
+                    break;
+                }
+                case PacketType.PlayerShot:
+                {
+                    int shotCount = reader.GetInt();
+                    bool aiming = reader.GetBool();
+                    log($"REMOTE peer fired — shot #{shotCount} (aiming={aiming})");
+                    break;
+                }
+                case PacketType.PlayerTransform:
+                {
+                    float x = reader.GetFloat(), y = reader.GetFloat(), z = reader.GetFloat();
+                    float yaw = reader.GetFloat();
+                    Sync.PlayerSync.ApplyRemoteTransform(peerId, x, y, z, yaw);
+                    break;
+                }
+                case PacketType.ObjectState:
+                {
+                    string guid = reader.GetString();
+                    byte kind = reader.GetByte();
+                    int state = reader.GetInt();
+                    Sync.WorldSync.ApplyRemote(guid, kind, state);
+                    break;
+                }
+                case PacketType.NpcTransform:
+                {
+                    string guid = reader.GetString();
+                    float x = reader.GetFloat(), y = reader.GetFloat(), z = reader.GetFloat();
+                    float yaw = reader.GetFloat();
+                    bool dead = reader.GetBool();
+                    float animSpeed = reader.AvailableBytes >= 4 ? reader.GetFloat() : 0f;
+                    bool isAttacking = reader.AvailableBytes >= 1 ? reader.GetBool() : false;
+                    bool isAttackingDoor = reader.AvailableBytes >= 1 ? reader.GetBool() : false;
+                    Sync.EnemySync.ApplyRemote(guid, x, y, z, yaw, dead, animSpeed, isAttacking, isAttackingDoor);
+                    break;
+                }
+                case PacketType.DebugSpawnRequest:
+                {
+                    float x = reader.GetFloat(), y = reader.GetFloat(), z = reader.GetFloat();
+                    if (isHost) Debugging.DebugHotkeys.SpawnEnemyNear(new UnityEngine.Vector3(x, y, z));
+                    break;
+                }
+                case PacketType.DebugKillRequest:
+                {
+                    float x = reader.GetFloat(), y = reader.GetFloat(), z = reader.GetFloat();
+                    if (isHost) Debugging.DebugHotkeys.KillEnemyNear(new UnityEngine.Vector3(x, y, z));
+                    break;
+                }
+                case PacketType.PlayerDamage:
+                {
+                    float amount = reader.GetFloat();
+                    if (!isHost && Il2Cpp.Player.instance != null) Il2Cpp.Player.instance.TakeDamage(amount);
+                    break;
+                }
+                case PacketType.NpcDamage:
+                {
+                    string guid = reader.GetString();
+                    float amount = reader.GetFloat();
+                    if (isHost) Sync.EnemySync.ApplyRemoteDamage(guid, amount);
+                    break;
+                }
+                case PacketType.PlayerDowned:
+                {
+                    bool downed = reader.GetBool();
+                    Sync.ReviveSystem.ApplyRemoteDowned(downed);
+                    break;
+                }
+                case PacketType.PlayerRevive:
+                {
+                    Sync.DownedState.Revive();
+                    break;
+                }
+                case PacketType.ItemPickup:
+                {
+                    string guid = reader.GetString();
+                    Sync.LootSync.ApplyRemotePickup(guid);
+                    break;
+                }
+                case PacketType.PlayerScene:
+                {
+                    string scene = reader.GetString();
+                    Sync.SceneSync.ApplyRemoteScene(scene);
+                    break;
+                }
+                case PacketType.Cutscene:
+                {
+                    byte action = reader.GetByte();
+                    int idx = reader.GetInt();
+                    Sync.CutsceneSync.ApplyRemote(action, idx);
+                    break;
+                }
+                default:
+                    log($"unknown packet type {(byte)type}");
+                    break;
+            }
+        }
+    }
+}
