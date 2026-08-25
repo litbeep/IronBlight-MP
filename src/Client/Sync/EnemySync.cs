@@ -167,6 +167,11 @@ namespace IronBlightMP.Sync
             if (dead && !m.Dead)
             {
                 m.Dead = true;
+                // Snap to the host's death position first — UpdateMirrors stops driving a dead
+                // mirror, so without this it would freeze wherever its interpolation had lagged to,
+                // dropping the corpse in a different spot than on the host.
+                m.Npc.transform.position = m.TargetPos;
+                m.Npc.transform.rotation = Quaternion.Euler(0f, m.TargetYaw, 0f);
                 try { if (!m.Npc.GetIsDead()) m.Npc.Die(); }
                 catch (System.Exception e) { MelonLogger.Warning("[enemy] Die() threw: " + e.Message); }
             }
