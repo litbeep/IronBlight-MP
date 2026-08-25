@@ -78,6 +78,7 @@ public class ModEntry : MelonMod
         CoopNet.Poll();
         PlayerSync.Tick();          // broadcast our transform
         PlayerSync.UpdateAvatars(); // interpolate remote avatars
+        Debugging.DebugHotkeys.Tick(); // dev hotkeys (IBMP_DEBUG=1)
         TryAutoLoad();
     }
 
