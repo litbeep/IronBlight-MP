@@ -1,6 +1,7 @@
 using MelonLoader;
 using IronBlightMP;
 using IronBlightMP.Net;
+using IronBlightMP.Sync;
 
 [assembly: MelonInfo(typeof(ModEntry), "IronBlight-MP", "0.1.0", "litbeep")]
 [assembly: MelonGame("Ronesans Interactive", "Iron Blight")]
@@ -14,6 +15,9 @@ namespace IronBlightMP;
 /// </summary>
 public class ModEntry : MelonMod
 {
+    private bool _autoLoad;      // IBMP_AUTOLOAD=1 → auto-Continue into the latest save
+    private bool _autoLoadDone;
+
     public override void OnInitializeMelon()
     {
         LoggerInstance.Msg("========================================");
@@ -62,6 +66,9 @@ public class ModEntry : MelonMod
             case "off": LoggerInstance.Msg("[net] networking disabled (IBMP_MODE=off)"); break;
             default: LoggerInstance.Warning($"[net] unknown IBMP_MODE '{mode}', doing nothing"); break;
         }
+
+        _autoLoad = System.Environment.GetEnvironmentVariable("IBMP_AUTOLOAD") == "1";
+        if (_autoLoad) LoggerInstance.Msg("[autoload] enabled — will Continue into the latest save.");
     }
 
     // LiteNetLib must be pumped on the main thread every frame; its events (and thus our
@@ -69,6 +76,29 @@ public class ModEntry : MelonMod
     public override void OnUpdate()
     {
         CoopNet.Poll();
+        PlayerSync.Tick();          // broadcast our transform
+        PlayerSync.UpdateAvatars(); // interpolate remote avatars
+        TryAutoLoad();
+    }
+
+    private void TryAutoLoad()
+    {
+        if (!_autoLoad || _autoLoadDone) return;
+        try
+        {
+            var menu = Il2Cpp.MainMenu.instance;
+            if (menu != null && Il2Cpp.SaveSystem.IsThereSave())
+            {
+                LoggerInstance.Msg("[autoload] MainMenu ready + save present — triggering Continue…");
+                menu.OnContinue(false); // false = keep latest save slot (resume most recent)
+                _autoLoadDone = true;
+            }
+        }
+        catch (System.Exception e)
+        {
+            LoggerInstance.Warning("[autoload] failed: " + e);
+            _autoLoadDone = true; // don't spam
+        }
     }
 
     public override void OnApplicationQuit()
@@ -79,6 +109,7 @@ public class ModEntry : MelonMod
     public override void OnSceneWasInitialized(int buildIndex, string sceneName)
     {
         KeepRunningInBackground(); // re-assert; the game may reset it on scene loads
+        PlayerSync.ClearAvatars(); // drop stale dolls; they respawn from incoming transforms
         LoggerInstance.Msg($"Scene initialized: '{sceneName}' (build {buildIndex})");
 
         // Interop probe: touch a real game singleton to confirm we can read game state.

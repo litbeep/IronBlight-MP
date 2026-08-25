@@ -94,6 +94,12 @@ namespace IronBlightMP.Net
             _serverPeer?.Send(writer, dm);
         }
 
+        /// <summary>Host side: send a packet to every connected client.</summary>
+        public void SendToAll(NetDataWriter writer, DeliveryMethod dm = DeliveryMethod.ReliableOrdered)
+        {
+            _mgr.SendToAll(writer, dm);
+        }
+
         public void Stop()
         {
             if (!IsRunning) return;
@@ -148,6 +154,14 @@ namespace IronBlightMP.Net
                     // remote player's avatar (docs/coop-sync-design.md §3).
                     Log($"REMOTE peer fired — shot #{shotCount} (aiming={aiming}) " +
                         "[apply: would trigger muzzle flash on remote avatar]");
+                    break;
+                }
+                case PacketType.PlayerTransform:
+                {
+                    float x = reader.GetFloat(), y = reader.GetFloat(), z = reader.GetFloat();
+                    float yaw = reader.GetFloat();
+                    // Apply to the remote player's avatar (spawns a doll on first sight).
+                    IronBlightMP.Sync.PlayerSync.ApplyRemoteTransform(peer.Id, x, y, z, yaw);
                     break;
                 }
                 default:

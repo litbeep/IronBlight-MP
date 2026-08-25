@@ -84,5 +84,23 @@ namespace IronBlightMP.Net
             w.Put(aiming);
             _client.SendToServer(w, DeliveryMethod.ReliableOrdered);
         }
+
+        /// <summary>
+        /// Broadcast the local player's world transform to the peer(s). Client sends to the
+        /// host; host sends to all clients. Sequenced (unreliable, drops stale) — ideal for
+        /// frequent position updates.
+        /// </summary>
+        public static void SendLocalTransform(float x, float y, float z, float yaw)
+        {
+            if (!_running) return;
+            var w = new NetDataWriter();
+            w.Put((byte)PacketType.PlayerTransform);
+            w.Put(x); w.Put(y); w.Put(z); w.Put(yaw);
+
+            if (_client != null && _client.IsConnectedToServer)
+                _client.SendToServer(w, DeliveryMethod.Sequenced);
+            else if (_host != null)
+                _host.SendToAll(w, DeliveryMethod.Sequenced);
+        }
     }
 }

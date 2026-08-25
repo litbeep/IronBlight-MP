@@ -24,5 +24,6 @@ namespace IronBlightMP.Net
         Ping = 3,          // either → other: liveness probe carrying a timestamp
         Pong = 4,          // reply to Ping, echoing the timestamp
         PlayerShot = 5,    // client → host: "I fired" (shotCount, aiming) — first real sync
+        PlayerTransform = 6, // either → other: player world pos (x,y,z) + yaw, ~20 Hz
     }
 }
