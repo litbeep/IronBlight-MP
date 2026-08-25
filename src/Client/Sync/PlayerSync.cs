@@ -66,9 +66,10 @@ namespace IronBlightMP.Sync
             // destroyed by the next scene load and never come back.
             if (Player.instance == null) return;
 
-            // Only show the teammate when we're in the SAME scene. If they've wandered off to a
-            // different area, drop their avatar (it'll respawn when we're co-located again).
-            if (!SceneSync.SameScene) { ClearAvatars(); return; }
+            // Hide the teammate only when we KNOW they're in a different scene (their avatar
+            // respawns when we're co-located again). "Unknown" during the connect window counts as
+            // together, so we don't wrongly clear the avatar before the scene exchange completes.
+            if (SceneSync.Apart) { ClearAvatars(); return; }
 
             var pos = new Vector3(x, y, z);
             Avatar a;

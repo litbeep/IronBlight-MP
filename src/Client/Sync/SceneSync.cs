@@ -28,6 +28,19 @@ namespace IronBlightMP.Sync
         public static bool SameScene =>
             !string.IsNullOrEmpty(LocalScene) && LocalScene == RemoteScene;
 
+        /// <summary>True only when we KNOW the players are in different scenes. Unknown (peer's
+        /// scene not received yet, e.g. during the connect window) counts as together, so we don't
+        /// wrongly hide the avatar before the scene exchange completes.</summary>
+        public static bool Apart =>
+            !string.IsNullOrEmpty(LocalScene) && !string.IsNullOrEmpty(RemoteScene) && LocalScene != RemoteScene;
+
+        /// <summary>Connection established — (re)send our scene, since the on-load broadcast may have
+        /// happened before the peer was connected (client joins with a delay).</summary>
+        public static void OnConnected()
+        {
+            if (!string.IsNullOrEmpty(LocalScene)) Net.CoopNet.SendScene(LocalScene);
+        }
+
         // True while a follow-load is in flight (prevents re-triggering until we arrive).
         private static bool _following;
 

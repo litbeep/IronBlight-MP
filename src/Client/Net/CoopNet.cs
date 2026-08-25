@@ -219,6 +219,19 @@ namespace IronBlightMP.Net
             else if (_host != null) _host.SendToAll(w, DeliveryMethod.ReliableOrdered);
         }
 
+        /// <summary>Either → other: a cutscene play(0)/stop(1) + which cutscene (cutsceneIDX) so
+        /// story beats stay shared. ReliableOrdered.</summary>
+        public static void SendCutscene(byte action, int idx)
+        {
+            if (!_running) return;
+            var w = new NetDataWriter();
+            w.Put((byte)PacketType.Cutscene);
+            w.Put(action);
+            w.Put(idx);
+            if (_client != null && _client.IsConnectedToServer) _client.SendToServer(w, DeliveryMethod.ReliableOrdered);
+            else if (_host != null) _host.SendToAll(w, DeliveryMethod.ReliableOrdered);
+        }
+
         /// <summary>Either → other: the scene I just entered, for co-location gating. ReliableOrdered.</summary>
         public static void SendScene(string sceneName)
         {

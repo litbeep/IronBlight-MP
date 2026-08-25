@@ -122,12 +122,14 @@ namespace IronBlightMP.Net
                     w.Put((byte)PacketType.HandshakeAck);
                     w.Put("hello from client");
                     peer.Send(w, DeliveryMethod.ReliableOrdered);
+                    IronBlightMP.Sync.SceneSync.OnConnected(); // (re)send our scene now we're connected
                     break;
                 }
                 case PacketType.HandshakeAck:
                 {
                     string msg = reader.GetString();
                     Log($"got HandshakeAck ('{msg}') — HANDSHAKE COMPLETE");
+                    IronBlightMP.Sync.SceneSync.OnConnected(); // (re)send our scene to the newly-connected peer
                     break;
                 }
                 case PacketType.Ping:
@@ -244,6 +246,13 @@ namespace IronBlightMP.Net
                 {
                     string scene = reader.GetString();
                     IronBlightMP.Sync.SceneSync.ApplyRemoteScene(scene);
+                    break;
+                }
+                case PacketType.Cutscene:
+                {
+                    byte action = reader.GetByte();
+                    int idx = reader.GetInt();
+                    IronBlightMP.Sync.CutsceneSync.ApplyRemote(action, idx);
                     break;
                 }
                 default:

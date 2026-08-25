@@ -144,7 +144,7 @@ namespace IronBlightMP.Sync
         public static void ApplyRemote(string guid, float x, float y, float z, float yaw, bool dead, float animSpeed = 0f, bool isAttacking = false, bool isAttackingDoor = false)
         {
             if (!CoopNet.IsClient) return;
-            if (!SceneSync.SameScene) return; // host's enemies belong to the host's scene, not ours
+            if (SceneSync.Apart) return; // host's enemies belong to the host's scene, not ours
 
             Mirror m;
             if (!_mirrors.TryGetValue(guid, out m))
@@ -295,7 +295,7 @@ namespace IronBlightMP.Sync
 
         private static bool Prefix(NPC __instance)
         {
-            if (CoopNet.IsClient) return !SceneSync.SameScene; // suppress only when with the host
+            if (CoopNet.IsClient) return SceneSync.Apart; // suppress (puppet) when together/unknown; run own AI only when apart
 
             // Host AI: evaluate nearest player target each frame
             if (CoopNet.IsHost && __instance != null && !__instance.GetIsDead())

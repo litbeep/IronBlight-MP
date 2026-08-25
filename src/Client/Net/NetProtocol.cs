@@ -35,5 +35,6 @@ namespace IronBlightMP.Net
         PlayerRevive = 14,      // reviver → downed: "you are revived"
         ItemPickup = 15,        // either → other: a world loot item was taken (ObjectStateSave GUID)
         PlayerScene = 16,       // either → other: which scene I'm now in (co-location gating)
+        Cutscene = 17,          // either → other: cutscene play(0)/stop(1) — shared story beats
     }
 }
