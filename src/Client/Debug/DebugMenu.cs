@@ -11,8 +11,8 @@ namespace IronBlightMP.Debugging
 {
     /// <summary>
     /// In-game IMGUI Debug Menu toggled via F1 (or ~).
-    /// Built using pure GUI.* primitives with absolute positioning to prevent
-    /// IL2CPP GUILayout ExitGUIException crashes.
+    /// Built using pure GUI.* primitives and direct mouse event handling
+    /// to ensure 100% click responsiveness under IL2CPP.
     /// </summary>
     internal static class DebugMenu
     {
@@ -53,6 +53,7 @@ namespace IronBlightMP.Debugging
         private static GUIStyle _sectionStyle;
         private static GUIStyle _labelStyle;
         private static GUIStyle _buttonStyle;
+        private static GUIStyle _hoverButtonStyle;
         private static GUIStyle _activeButtonStyle;
         private static GUIStyle _toggleOnStyle;
         private static GUIStyle _statusStyle;
@@ -62,6 +63,7 @@ namespace IronBlightMP.Debugging
         private static Texture2D _headerTex;
         private static Texture2D _contentBoxTex;
         private static Texture2D _btnTex;
+        private static Texture2D _btnHoverTex;
         private static Texture2D _activeBtnTex;
         private static Texture2D _toggleOnTex;
         private static Texture2D _statusTex;
@@ -89,16 +91,16 @@ namespace IronBlightMP.Debugging
             {
                 Cursor.lockState = CursorLockMode.None;
                 Cursor.visible = true;
-                if (cam != null) cam.isActive = false;
-                if (pm != null) pm.canMove = false;
+                if (cam != null) { cam.isActive = false; cam.enabled = false; }
+                if (pm != null) { pm.canMove = false; pm.enabled = false; }
                 SetStatus("Debug menu opened.");
             }
             else
             {
                 Cursor.lockState = CursorLockMode.Locked;
                 Cursor.visible = false;
-                if (cam != null) cam.isActive = true;
-                if (pm != null && !DebugHotkeys.IsNoclip) pm.canMove = true;
+                if (cam != null) { cam.isActive = true; cam.enabled = true; }
+                if (pm != null) { pm.canMove = !DebugHotkeys.IsNoclip; pm.enabled = true; }
                 SetStatus("Debug menu closed.");
             }
         }
@@ -118,6 +120,13 @@ namespace IronBlightMP.Debugging
             if (IsOpen && kb[Key.Escape].wasPressedThisFrame)
             {
                 SetOpen(false);
+            }
+
+            if (IsOpen)
+            {
+                // Ensure cursor stays unlocked while menu is active
+                Cursor.lockState = CursorLockMode.None;
+                Cursor.visible = true;
             }
 
             // Continuous cheat ticks
@@ -150,6 +159,7 @@ namespace IronBlightMP.Debugging
             _headerTex = MakeTex(2, 2, new Color(0.14f, 0.18f, 0.24f, 1f));
             _contentBoxTex = MakeTex(2, 2, new Color(0.11f, 0.14f, 0.18f, 0.90f));
             _btnTex = MakeTex(2, 2, new Color(0.16f, 0.20f, 0.27f, 1f));
+            _btnHoverTex = MakeTex(2, 2, new Color(0.24f, 0.30f, 0.40f, 1f));
             _activeBtnTex = MakeTex(2, 2, new Color(0.22f, 0.45f, 0.80f, 1f));
             _toggleOnTex = MakeTex(2, 2, new Color(0.18f, 0.55f, 0.28f, 1f));
             _statusTex = MakeTex(2, 2, new Color(0.06f, 0.08f, 0.10f, 1f));
@@ -187,8 +197,14 @@ namespace IronBlightMP.Debugging
             {
                 fontSize = 12,
                 alignment = TextAnchor.MiddleCenter,
-                normal = { background = _btnTex, textColor = new Color(0.9f, 0.9f, 0.9f) },
-                hover = { background = _activeBtnTex, textColor = Color.white }
+                normal = { background = _btnTex, textColor = new Color(0.9f, 0.9f, 0.9f) }
+            };
+
+            _hoverButtonStyle = new GUIStyle
+            {
+                fontSize = 12,
+                alignment = TextAnchor.MiddleCenter,
+                normal = { background = _btnHoverTex, textColor = Color.white }
             };
 
             _activeButtonStyle = new GUIStyle
@@ -231,17 +247,43 @@ namespace IronBlightMP.Debugging
             return result;
         }
 
+        /// <summary>
+        /// Direct mouse click button detection that bypasses Unity IMGUI's internal hotControl state machine.
+        /// Guaranteed to trigger reliably on MouseDown.
+        /// </summary>
+        private static bool CustomButton(Rect rect, string text, GUIStyle normalStyle, GUIStyle activeStyle = null, bool isActive = false)
+        {
+            Event e = Event.current;
+            bool hovered = rect.Contains(e.mousePosition);
+            GUIStyle style = isActive && activeStyle != null ? activeStyle : (hovered ? _hoverButtonStyle : normalStyle);
+
+            GUI.Box(rect, GUIContent.none, style);
+            GUI.Label(rect, text, style);
+
+            if (e.type == EventType.MouseDown && e.button == 0 && hovered)
+            {
+                e.Use();
+                return true;
+            }
+            return false;
+        }
+
         public static void OnGUI()
         {
             if (!IsOpen) return;
 
             InitStyles();
 
-            // Handle window dragging via mouse events
-            Event e = Event.current;
-            Rect titleBarRect = new Rect(_windowRect.x, _windowRect.y, _windowRect.width - 100, 34);
+            // Enforce cursor visibility
+            Cursor.lockState = CursorLockMode.None;
+            Cursor.visible = true;
 
-            if (e.type == EventType.MouseDown && titleBarRect.Contains(e.mousePosition))
+            Event e = Event.current;
+            Rect titleBarRect = new Rect(_windowRect.x, _windowRect.y, _windowRect.width, 34);
+            Rect closeBtnRect = new Rect(_windowRect.x + _windowRect.width - 92, _windowRect.y + 4, 88, 26);
+
+            // 1. Handle window dragging
+            if (e.type == EventType.MouseDown && e.button == 0 && titleBarRect.Contains(e.mousePosition) && !closeBtnRect.Contains(e.mousePosition))
             {
                 _isDragging = true;
                 _dragOffset = e.mousePosition - new Vector2(_windowRect.x, _windowRect.y);
@@ -262,10 +304,10 @@ namespace IronBlightMP.Debugging
             _windowRect.x = Mathf.Clamp(_windowRect.x, 0, Screen.width - _windowRect.width);
             _windowRect.y = Mathf.Clamp(_windowRect.y, 0, Screen.height - _windowRect.height);
 
-            // 1. Draw Main Window Background
+            // 2. Draw Main Window Background
             GUI.Box(_windowRect, GUIContent.none, _windowStyle);
 
-            // 2. Draw Title / Header Bar
+            // 3. Draw Title / Header Bar
             string sceneName = UnityEngine.SceneManagement.SceneManager.GetActiveScene().name;
             var p = Player.instance;
             string posStr = p != null ? $"({p.transform.position.x:F1}, {p.transform.position.y:F1}, {p.transform.position.z:F1})" : "None";
@@ -274,28 +316,30 @@ namespace IronBlightMP.Debugging
                 $" IronBlight-MP Debug Menu | Scene: <b>{sceneName}</b> | Pos: <b>{posStr}</b> | Net: <b>{netRole}</b>", _headerStyle);
 
             // Close button in top-right
-            if (GUI.Button(new Rect(_windowRect.x + _windowRect.width - 92, _windowRect.y + 4, 88, 26), "✕ Close (F1)", _buttonStyle))
+            if (CustomButton(closeBtnRect, "✕ Close (F1)", _buttonStyle))
             {
                 SetOpen(false);
+                return;
             }
 
-            // 3. Draw Tab Navigation Buttons
+            // 4. Draw Tab Navigation Buttons
             float tabWidth = (_windowRect.width - 16) / TabNames.Length;
             for (int i = 0; i < TabNames.Length; i++)
             {
                 Rect tabRect = new Rect(_windowRect.x + 8 + i * tabWidth, _windowRect.y + 40, tabWidth - 3, 30);
-                var style = (i == _currentTab) ? _activeButtonStyle : _buttonStyle;
-                if (GUI.Button(tabRect, TabNames[i], style))
+                bool isCurrent = (i == _currentTab);
+                if (CustomButton(tabRect, TabNames[i], _buttonStyle, _activeButtonStyle, isCurrent))
                 {
                     _currentTab = i;
+                    SetStatus($"Switched to '{TabNames[i]}' tab.");
                 }
             }
 
-            // 4. Content Area Box
+            // 5. Content Area Box
             Rect contentBox = new Rect(_windowRect.x + 8, _windowRect.y + 76, _windowRect.width - 16, _windowRect.height - 116);
             GUI.Box(contentBox, GUIContent.none, _boxStyle);
 
-            // 5. Draw Active Tab Content
+            // 6. Draw Active Tab Content
             float cx = contentBox.x + 12;
             float cy = contentBox.y + 10;
             float cw = contentBox.width - 24;
@@ -310,7 +354,7 @@ namespace IronBlightMP.Debugging
                 case 5: DrawNetworkTab(cx, cy, cw); break;
             }
 
-            // 6. Draw Bottom Status Bar
+            // 7. Draw Bottom Status Bar
             Rect statusRect = new Rect(_windowRect.x + 8, _windowRect.y + _windowRect.height - 32, _windowRect.width - 16, 24);
             GUI.Label(statusRect, $" {_statusMessage}", _statusStyle);
         }
@@ -344,17 +388,17 @@ namespace IronBlightMP.Debugging
             float bw = (w - 12) / 3f;
 
             // Row 1: God Mode, Noclip, Infinite Stamina
-            if (GUI.Button(new Rect(x, y, bw, 34), GodMode ? "✓ God Mode (Invincible)" : "God Mode (Invincible)", GodMode ? _toggleOnStyle : _buttonStyle))
+            if (CustomButton(new Rect(x, y, bw, 34), GodMode ? "✓ God Mode (Invincible)" : "God Mode (Invincible)", _buttonStyle, _toggleOnStyle, GodMode))
             {
                 GodMode = !GodMode;
                 SetStatus($"God Mode {(GodMode ? "ENABLED" : "DISABLED")}.");
             }
-            if (GUI.Button(new Rect(x + bw + 6, y, bw, 34), DebugHotkeys.IsNoclip ? "✓ Noclip Flight (V)" : "Noclip Flight (V)", DebugHotkeys.IsNoclip ? _toggleOnStyle : _buttonStyle))
+            if (CustomButton(new Rect(x + bw + 6, y, bw, 34), DebugHotkeys.IsNoclip ? "✓ Noclip Flight (V)" : "Noclip Flight (V)", _buttonStyle, _toggleOnStyle, DebugHotkeys.IsNoclip))
             {
                 DebugHotkeys.ToggleNoclip();
                 SetStatus($"Noclip {(DebugHotkeys.IsNoclip ? "ENABLED" : "DISABLED")}.");
             }
-            if (GUI.Button(new Rect(x + (bw + 6) * 2, y, bw, 34), InfiniteStamina ? "✓ Infinite Stamina" : "Infinite Stamina", InfiniteStamina ? _toggleOnStyle : _buttonStyle))
+            if (CustomButton(new Rect(x + (bw + 6) * 2, y, bw, 34), InfiniteStamina ? "✓ Infinite Stamina" : "Infinite Stamina", _buttonStyle, _toggleOnStyle, InfiniteStamina))
             {
                 InfiniteStamina = !InfiniteStamina;
                 SetStatus($"Infinite Stamina {(InfiniteStamina ? "ENABLED" : "DISABLED")}.");
@@ -362,13 +406,13 @@ namespace IronBlightMP.Debugging
             y += 40;
 
             // Row 2: Super Speed, Full Heal, Cleanse Status
-            if (GUI.Button(new Rect(x, y, bw, 34), SuperSpeed ? "✓ Super Speed (2x)" : "Super Speed (2x)", SuperSpeed ? _toggleOnStyle : _buttonStyle))
+            if (CustomButton(new Rect(x, y, bw, 34), SuperSpeed ? "✓ Super Speed (2x)" : "Super Speed (2x)", _buttonStyle, _toggleOnStyle, SuperSpeed))
             {
                 SuperSpeed = !SuperSpeed;
                 if (!SuperSpeed && pm != null) pm.forwardCurrSpeed = pm.forwardDefaultSpeed;
                 SetStatus($"Super Speed {(SuperSpeed ? "ENABLED" : "DISABLED")}.");
             }
-            if (GUI.Button(new Rect(x + bw + 6, y, bw, 34), "Full Heal (Max HP)", _buttonStyle))
+            if (CustomButton(new Rect(x + bw + 6, y, bw, 34), "Full Heal (Max HP)", _buttonStyle))
             {
                 if (p != null)
                 {
@@ -379,7 +423,7 @@ namespace IronBlightMP.Debugging
                     SetStatus("Health restored to maximum. Sickness/Intoxication cleansed.");
                 }
             }
-            if (GUI.Button(new Rect(x + (bw + 6) * 2, y, bw, 34), "Cleanse Sickness / Drunk", _buttonStyle))
+            if (CustomButton(new Rect(x + (bw + 6) * 2, y, bw, 34), "Cleanse Sickness / Drunk", _buttonStyle))
             {
                 if (p != null)
                 {
@@ -395,17 +439,17 @@ namespace IronBlightMP.Debugging
             GUI.Label(new Rect(x, y, w, 22), "Co-op State Actions (Downed / Revive Testing)", _sectionStyle);
             y += 26;
 
-            if (GUI.Button(new Rect(x, y, bw, 32), "Force Down Self (F11)", _buttonStyle))
+            if (CustomButton(new Rect(x, y, bw, 32), "Force Down Self (F11)", _buttonStyle))
             {
                 DownedState.EnterDowned();
                 SetStatus("Forced self into downed state.");
             }
-            if (GUI.Button(new Rect(x + bw + 6, y, bw, 32), "Self Revive (F10)", _buttonStyle))
+            if (CustomButton(new Rect(x + bw + 6, y, bw, 32), "Self Revive (F10)", _buttonStyle))
             {
                 DownedState.Revive();
                 SetStatus("Self revived from downed state.");
             }
-            if (GUI.Button(new Rect(x + (bw + 6) * 2, y, bw, 32), "Trigger Party Wipe (Game Over)", _buttonStyle))
+            if (CustomButton(new Rect(x + (bw + 6) * 2, y, bw, 32), "Trigger Party Wipe (Game Over)", _buttonStyle))
             {
                 DownedState.TriggerGameOver();
                 SetStatus("Party wipe / game over triggered.");
@@ -417,15 +461,15 @@ namespace IronBlightMP.Debugging
             y += 26;
 
             float bpW = (w - 12) / 3f;
-            if (GUI.Button(new Rect(x, y, bpW, 30), "Small Backpack", _buttonStyle))
+            if (CustomButton(new Rect(x, y, bpW, 30), "Small Backpack", _buttonStyle))
             {
                 if (inv != null) { inv.SetBackpack(PlayerInventory.Backpack.small); SetStatus("Backpack set to Small."); }
             }
-            if (GUI.Button(new Rect(x + bpW + 6, y, bpW, 30), "Medium Backpack", _buttonStyle))
+            if (CustomButton(new Rect(x + bpW + 6, y, bpW, 30), "Medium Backpack", _buttonStyle))
             {
                 if (inv != null) { inv.SetBackpack(PlayerInventory.Backpack.medium); SetStatus("Backpack set to Medium."); }
             }
-            if (GUI.Button(new Rect(x + (bpW + 6) * 2, y, bpW, 30), "Large Backpack", _buttonStyle))
+            if (CustomButton(new Rect(x + (bpW + 6) * 2, y, bpW, 30), "Large Backpack", _buttonStyle))
             {
                 if (inv != null) { inv.SetBackpack(PlayerInventory.Backpack.large); SetStatus("Backpack set to Large."); }
             }
@@ -466,7 +510,7 @@ namespace IronBlightMP.Debugging
             DrawWeaponCard(x + cw + 6, y, cw, 60, "Spade", inv.spade, "spade");
             DrawWeaponCard(x + (cw + 6) * 2, y, cw, 60, "Club", inv.club, "club");
 
-            if (GUI.Button(new Rect(x + (cw + 6) * 3, y, cw, 60), "<b>★ Grant All\nWeapons ★</b>", _activeButtonStyle))
+            if (CustomButton(new Rect(x + (cw + 6) * 3, y, cw, 60), "<b>★ Grant All\nWeapons ★</b>", _activeButtonStyle))
             {
                 GrantAllWeapons();
             }
@@ -487,7 +531,7 @@ namespace IronBlightMP.Debugging
             DrawAmmoCard(x + (aw + 6) * 2, y, aw, 54, "Assault Rifle", () => inv.assaultRifleAmmoCount, v => inv.assaultRifleAmmoCount = v, inv.assaultRifleAmmoMax, 30);
             y += 60;
 
-            if (GUI.Button(new Rect(x, y, w, 32), "<b>★ Refill All Ammo to Maximum Capacity ★</b>", _activeButtonStyle))
+            if (CustomButton(new Rect(x, y, w, 32), "<b>★ Refill All Ammo to Maximum Capacity ★</b>", _activeButtonStyle))
             {
                 RefillAllAmmo();
             }
@@ -500,11 +544,11 @@ namespace IronBlightMP.Debugging
             GUI.Label(new Rect(cx + 6, cy + 4, cw - 12, 18), $"<b>{info}</b>", _labelStyle);
 
             float half = (cw - 16) / 2f;
-            if (GUI.Button(new Rect(cx + 6, cy + 28, half, 26), "Grant", _buttonStyle))
+            if (CustomButton(new Rect(cx + 6, cy + 28, half, 26), "Grant", _buttonStyle))
             {
                 GrantWeapon(gun);
             }
-            if (GUI.Button(new Rect(cx + 10 + half, cy + 28, half, 26), "Equip", _buttonStyle))
+            if (CustomButton(new Rect(cx + 10 + half, cy + 28, half, 26), "Equip", _buttonStyle))
             {
                 EquipWeapon(gun, weaponId);
             }
@@ -517,12 +561,12 @@ namespace IronBlightMP.Debugging
             GUI.Label(new Rect(cx + 6, cy + 3, cw - 12, 18), $"<b>{title}</b>: {curr} / {maxVal}", _labelStyle);
 
             float half = (cw - 16) / 2f;
-            if (GUI.Button(new Rect(cx + 6, cy + 24, half, 24), $"+{increment}", _buttonStyle))
+            if (CustomButton(new Rect(cx + 6, cy + 24, half, 24), $"+{increment}", _buttonStyle))
             {
                 setVal(Mathf.Min(curr + increment, maxVal));
                 SetStatus($"Added +{increment} {title} (now {getVal()}).");
             }
-            if (GUI.Button(new Rect(cx + 10 + half, cy + 24, half, 24), "Fill Max", _buttonStyle))
+            if (CustomButton(new Rect(cx + 10 + half, cy + 24, half, 24), "Fill Max", _buttonStyle))
             {
                 setVal(maxVal);
                 SetStatus($"Filled {title} to max ({maxVal}).");
@@ -608,15 +652,15 @@ namespace IronBlightMP.Debugging
             y += 24;
 
             float qw = (w - 12) / 3f;
-            if (GUI.Button(new Rect(x, y, qw, 32), "<b>★ Give Blowtorch (F8) ★</b>", _activeButtonStyle))
+            if (CustomButton(new Rect(x, y, qw, 32), "<b>★ Give Blowtorch (F8) ★</b>", _activeButtonStyle))
             {
                 GivePuzzleKey(PuzzleKey.KeyType.Blowtorch, select: true);
             }
-            if (GUI.Button(new Rect(x + qw + 6, y, qw, 32), "<b>★ Give ALL Keys & Tools ★</b>", _activeButtonStyle))
+            if (CustomButton(new Rect(x + qw + 6, y, qw, 32), "<b>★ Give ALL Keys & Tools ★</b>", _activeButtonStyle))
             {
                 GiveAllPuzzleKeys();
             }
-            if (GUI.Button(new Rect(x + (qw + 6) * 2, y, qw, 32), "Clear All Keys", _buttonStyle))
+            if (CustomButton(new Rect(x + (qw + 6) * 2, y, qw, 32), "Clear All Keys", _buttonStyle))
             {
                 if (pkh.ownedKeyTypes != null) pkh.ownedKeyTypes.Clear();
                 pkh.SetKeyStates();
@@ -674,7 +718,7 @@ namespace IronBlightMP.Debugging
             bool has = pkh != null && pkh.ownedKeyTypes != null && pkh.ownedKeyTypes.Contains(keyType);
             string btnText = has ? $"✓ {label}" : label;
 
-            if (GUI.Button(new Rect(bx, by, bw, bh), btnText, has ? _toggleOnStyle : _buttonStyle))
+            if (CustomButton(new Rect(bx, by, bw, bh), btnText, _buttonStyle, _toggleOnStyle, has))
             {
                 GivePuzzleKey(keyType, select: true);
             }
@@ -774,7 +818,7 @@ namespace IronBlightMP.Debugging
             y += 24;
 
             float half = (w - 6) / 2f;
-            if (GUI.Button(new Rect(x, y, half, 34), "<b>Spawn Enemy at Nearest Spawner (F6)</b>", _buttonStyle))
+            if (CustomButton(new Rect(x, y, half, 34), "<b>Spawn Enemy at Nearest Spawner (F6)</b>", _buttonStyle))
             {
                 if (CoopNet.IsHost)
                 {
@@ -792,7 +836,7 @@ namespace IronBlightMP.Debugging
                     SetStatus("Spawned enemy locally.");
                 }
             }
-            if (GUI.Button(new Rect(x + half + 6, y, half, 34), "<b>Dump Nearest NPC Animator (F9)</b>", _buttonStyle))
+            if (CustomButton(new Rect(x + half + 6, y, half, 34), "<b>Dump Nearest NPC Animator (F9)</b>", _buttonStyle))
             {
                 DebugHotkeys.DumpNearestNpcAnimator();
                 SetStatus("Dumped nearest NPC animator parameters to MelonLoader log.");
@@ -804,7 +848,7 @@ namespace IronBlightMP.Debugging
             y += 24;
 
             float third = (w - 12) / 3f;
-            if (GUI.Button(new Rect(x, y, third, 32), "<b>Kill Nearest (F7)</b>", _buttonStyle))
+            if (CustomButton(new Rect(x, y, third, 32), "<b>Kill Nearest (F7)</b>", _buttonStyle))
             {
                 if (CoopNet.IsHost)
                 {
@@ -817,7 +861,7 @@ namespace IronBlightMP.Debugging
                     SetStatus("Client requested enemy kill from host.");
                 }
             }
-            if (GUI.Button(new Rect(x + third + 6, y, third, 32), "<b>Kill ALL Enemies</b>", _buttonStyle))
+            if (CustomButton(new Rect(x + third + 6, y, third, 32), "<b>Kill ALL Enemies</b>", _buttonStyle))
             {
                 try
                 {
@@ -829,7 +873,7 @@ namespace IronBlightMP.Debugging
                     SetStatus($"KillAllZombies threw: {e.Message}");
                 }
             }
-            if (GUI.Button(new Rect(x + (third + 6) * 2, y, third, 32), "<b>Calm All Enemies</b>", _buttonStyle))
+            if (CustomButton(new Rect(x + (third + 6) * 2, y, third, 32), "<b>Calm All Enemies</b>", _buttonStyle))
             {
                 try
                 {
@@ -866,7 +910,7 @@ namespace IronBlightMP.Debugging
             y += 24;
 
             float hw = (w - 6) / 2f;
-            if (GUI.Button(new Rect(x, y, hw, 32), "<b>Teleport to Teammate Avatar</b>", _buttonStyle))
+            if (CustomButton(new Rect(x, y, hw, 32), "<b>Teleport to Teammate Avatar</b>", _buttonStyle))
             {
                 if (p != null)
                 {
@@ -881,7 +925,7 @@ namespace IronBlightMP.Debugging
                     }
                 }
             }
-            if (GUI.Button(new Rect(x + hw + 6, y, hw, 32), "<b>Teleport to Nearest Spawner</b>", _buttonStyle))
+            if (CustomButton(new Rect(x + hw + 6, y, hw, 32), "<b>Teleport to Nearest Spawner</b>", _buttonStyle))
             {
                 WarpToNearestSpawner();
             }
@@ -900,7 +944,7 @@ namespace IronBlightMP.Debugging
                 string desc = bm.Set ? $"Slot {slot + 1}: [{bm.SceneName}] ({bm.Position.x:F1}, {bm.Position.y:F1}, {bm.Position.z:F1})" : $"Slot {slot + 1}: <i>(Empty)</i>";
                 GUI.Label(new Rect(x + 8, y + 5, w - 270, 22), desc, _labelStyle);
 
-                if (GUI.Button(new Rect(x + w - 250, y + 4, 90, 24), "Save Pos", _buttonStyle))
+                if (CustomButton(new Rect(x + w - 250, y + 4, 90, 24), "Save Pos", _buttonStyle))
                 {
                     if (p != null)
                     {
@@ -913,7 +957,7 @@ namespace IronBlightMP.Debugging
 
                 if (bm.Set)
                 {
-                    if (GUI.Button(new Rect(x + w - 155, y + 4, 90, 24), "Warp", _buttonStyle))
+                    if (CustomButton(new Rect(x + w - 155, y + 4, 90, 24), "Warp", _buttonStyle))
                     {
                         if (p != null)
                         {
@@ -928,7 +972,7 @@ namespace IronBlightMP.Debugging
                             }
                         }
                     }
-                    if (GUI.Button(new Rect(x + w - 60, y + 4, 55, 24), "Clear", _buttonStyle))
+                    if (CustomButton(new Rect(x + w - 60, y + 4, 55, 24), "Clear", _buttonStyle))
                     {
                         bm.Set = false;
                         SetStatus($"Cleared bookmark slot {slot + 1}.");
@@ -941,7 +985,7 @@ namespace IronBlightMP.Debugging
 
         private static void DrawSceneWarpBtn(float bx, float by, float bw, float bh, string label, string sceneName)
         {
-            if (GUI.Button(new Rect(bx, by, bw, bh), label, _buttonStyle))
+            if (CustomButton(new Rect(bx, by, bw, bh), label, _buttonStyle))
             {
                 SetStatus($"Loading level '{sceneName}'...");
                 try
@@ -1016,17 +1060,17 @@ namespace IronBlightMP.Debugging
             y += 24;
 
             float third = (w - 12) / 3f;
-            if (GUI.Button(new Rect(x, y, third, 32), "<b>Send Revive Packet</b>", _buttonStyle))
+            if (CustomButton(new Rect(x, y, third, 32), "<b>Send Revive Packet</b>", _buttonStyle))
             {
                 CoopNet.SendRevive();
                 SetStatus("Sent PlayerRevive packet.");
             }
-            if (GUI.Button(new Rect(x + third + 6, y, third, 32), "<b>Send Downed State (True)</b>", _buttonStyle))
+            if (CustomButton(new Rect(x + third + 6, y, third, 32), "<b>Send Downed State (True)</b>", _buttonStyle))
             {
                 CoopNet.SendDowned(true);
                 SetStatus("Sent PlayerDowned(true) packet.");
             }
-            if (GUI.Button(new Rect(x + (third + 6) * 2, y, third, 32), "<b>Send Test Damage (10 HP)</b>", _buttonStyle))
+            if (CustomButton(new Rect(x + (third + 6) * 2, y, third, 32), "<b>Send Test Damage (10 HP)</b>", _buttonStyle))
             {
                 CoopNet.SendPlayerDamage(10f);
                 SetStatus("Sent PlayerDamage(10) packet to remote peer.");
@@ -1037,17 +1081,17 @@ namespace IronBlightMP.Debugging
             GUI.Label(new Rect(x, y, w, 22), "Mod Maintenance & State Reset", _sectionStyle);
             y += 24;
 
-            if (GUI.Button(new Rect(x, y, third, 30), "<b>Assert Background Run</b>", _buttonStyle))
+            if (CustomButton(new Rect(x, y, third, 30), "<b>Assert Background Run</b>", _buttonStyle))
             {
                 Application.runInBackground = true;
                 SetStatus("Application.runInBackground set to true.");
             }
-            if (GUI.Button(new Rect(x + third + 6, y, third, 30), "<b>Clear Remote Avatars</b>", _buttonStyle))
+            if (CustomButton(new Rect(x + third + 6, y, third, 30), "<b>Clear Remote Avatars</b>", _buttonStyle))
             {
                 PlayerSync.ClearAvatars();
                 SetStatus("Cleared remote player avatars.");
             }
-            if (GUI.Button(new Rect(x + (third + 6) * 2, y, third, 30), "<b>Clear Mirrored Enemies</b>", _buttonStyle))
+            if (CustomButton(new Rect(x + (third + 6) * 2, y, third, 30), "<b>Clear Mirrored Enemies</b>", _buttonStyle))
             {
                 EnemySync.Clear();
                 SetStatus("Cleared mirrored enemy puppets.");
@@ -1056,4 +1100,5 @@ namespace IronBlightMP.Debugging
         #endregion
     }
 }
+
 

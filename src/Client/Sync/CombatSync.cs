@@ -17,10 +17,18 @@ namespace IronBlightMP.Sync
     [HarmonyPatch(typeof(GunHandler), "TryShoot")]
     internal static class GunHandler_TryShoot_Sync
     {
+        private static bool Prefix()
+        {
+            // Suppress shooting when clicking inside the debug menu
+            if (Debugging.DebugMenu.IsOpen) return false;
+            return true;
+        }
+
         private static void Postfix(GunHandler __instance)
         {
             MelonLogger.Msg($"[sync] local shot (shotCount={__instance.shotCount}, aiming={__instance.isAiming}) -> host");
             CoopNet.ReportLocalShot(__instance.shotCount, __instance.isAiming);
         }
     }
+
 }
