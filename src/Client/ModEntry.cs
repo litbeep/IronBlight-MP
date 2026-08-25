@@ -67,6 +67,8 @@ public class ModEntry : MelonMod
             default: LoggerInstance.Warning($"[net] unknown IBMP_MODE '{mode}', doing nothing"); break;
         }
 
+        Net.SteamProbe.Log(); // confirm we can call the game's Facepunch Steam from interop
+
         _autoLoad = System.Environment.GetEnvironmentVariable("IBMP_AUTOLOAD") == "1";
         if (_autoLoad) LoggerInstance.Msg("[autoload] enabled — will Continue into the latest save.");
     }
