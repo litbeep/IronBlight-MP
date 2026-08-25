@@ -63,6 +63,14 @@ public class ModEntry : MelonMod
             case "host": CoopNet.StartHost(port); break;
             case "client": CoopNet.Connect(host, port); break;
             case "loopback": CoopNet.StartLoopbackSelfTest(port); break;
+            case "steamhost": CoopNet.StartSteamHost(); break;
+            case "steamclient":
+            {
+                string sid = System.Environment.GetEnvironmentVariable("IBMP_STEAM_HOST");
+                if (ulong.TryParse(sid, out ulong hostId)) CoopNet.ConnectSteam(hostId);
+                else LoggerInstance.Warning("[net] IBMP_MODE=steamclient needs IBMP_STEAM_HOST=<steamid64>");
+                break;
+            }
             case "off": LoggerInstance.Msg("[net] networking disabled (IBMP_MODE=off)"); break;
             default: LoggerInstance.Warning($"[net] unknown IBMP_MODE '{mode}', doing nothing"); break;
         }
