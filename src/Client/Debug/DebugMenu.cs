@@ -21,7 +21,7 @@ namespace IronBlightMP.Debugging
         public static bool InfiniteStamina { get; set; }
         public static bool SuperSpeed { get; set; }
 
-        private static Rect _windowRect = new Rect(50, 30, 830, 620);
+        private static Rect _windowRect = new Rect(50, 20, 830, 660);
         private static int _currentTab = 0;
         private static string _statusMessage = "Ready. Press F1 or ~ to toggle debug menu.";
 
@@ -454,7 +454,47 @@ namespace IronBlightMP.Debugging
                 DownedState.TriggerGameOver();
                 SetStatus("Party wipe / game over triggered.");
             }
-            y += 46;
+            y += 44;
+
+            // Save & Checkpoint Management
+            GUI.Label(new Rect(x, y, w, 22), "Save & Checkpoint Management", _sectionStyle);
+            y += 26;
+
+            float halfW = (w - 6) / 2f;
+            if (CustomButton(new Rect(x, y, halfW, 32), "<b>💾 Force Auto-Save</b>", _buttonStyle))
+            {
+                try
+                {
+                    SaveSystem.SaveGame(true);
+                    SetStatus("Force Auto-Save executed: game state saved successfully.");
+                }
+                catch (Exception ex)
+                {
+                    SetStatus($"Force Auto-Save failed: {ex.Message}");
+                }
+            }
+            if (CustomButton(new Rect(x + halfW + 6, y, halfW, 32), "<b>📂 Force Load Auto-Save (Latest)</b>", _buttonStyle))
+            {
+                try
+                {
+                    var mm = MainMenu.instance;
+                    if (mm != null)
+                    {
+                        SetStatus("Force Load Auto-Save: reloading latest save slot...");
+                        SetOpen(false);
+                        mm.OnContinue(false);
+                    }
+                    else
+                    {
+                        SetStatus("MainMenu.instance is null — cannot reload save.");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    SetStatus($"Force Load Auto-Save failed: {ex.Message}");
+                }
+            }
+            y += 44;
 
             // Backpack Upgrade
             GUI.Label(new Rect(x, y, w, 22), "Backpack Upgrade", _sectionStyle);
@@ -474,6 +514,7 @@ namespace IronBlightMP.Debugging
                 if (inv != null) { inv.SetBackpack(PlayerInventory.Backpack.large); SetStatus("Backpack set to Large."); }
             }
         }
+
         #endregion
 
         #region Tab 1: Weapons & Ammo
@@ -906,7 +947,7 @@ namespace IronBlightMP.Debugging
             y += 40;
 
             // Co-op & Spawner Warping
-            GUI.Label(new Rect(x, y, w, 22), "Quick Teleports", _sectionStyle);
+            GUI.Label(new Rect(x, y, w, 22), "Quick Teleports & Save State", _sectionStyle);
             y += 24;
 
             float hw = (w - 6) / 2f;
@@ -929,7 +970,43 @@ namespace IronBlightMP.Debugging
             {
                 WarpToNearestSpawner();
             }
-            y += 44;
+            y += 38;
+
+            if (CustomButton(new Rect(x, y, hw, 30), "<b>💾 Force Auto-Save</b>", _buttonStyle))
+            {
+                try
+                {
+                    SaveSystem.SaveGame(true);
+                    SetStatus("Force Auto-Save executed: game state saved successfully.");
+                }
+                catch (Exception ex)
+                {
+                    SetStatus($"Force Auto-Save failed: {ex.Message}");
+                }
+            }
+            if (CustomButton(new Rect(x + hw + 6, y, hw, 30), "<b>📂 Force Load Auto-Save (Latest)</b>", _buttonStyle))
+            {
+                try
+                {
+                    var mm = MainMenu.instance;
+                    if (mm != null)
+                    {
+                        SetStatus("Force Load Auto-Save: reloading latest save slot...");
+                        SetOpen(false);
+                        mm.OnContinue(false);
+                    }
+                    else
+                    {
+                        SetStatus("MainMenu.instance is null — cannot reload save.");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    SetStatus($"Force Load Auto-Save failed: {ex.Message}");
+                }
+            }
+            y += 42;
+
 
             // Location Bookmarks
             GUI.Label(new Rect(x, y, w, 22), "Location Bookmarks (5 Slots)", _sectionStyle);
