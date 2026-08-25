@@ -49,13 +49,14 @@ namespace IronBlightMP.Sync
             // manager directly (there's one per scene, and players are kept co-located).
             var mgr = CutsceneManager.instance;
             if (mgr == null) mgr = UnityEngine.Object.FindObjectOfType<CutsceneManager>();
-            if (mgr == null) { MelonLogger.Warning($"[cut] apply action={action} idx={idx} — no CutsceneManager in scene"); return; }
+            // No active manager = an interaction-spawned cutscene the peer never triggered (e.g. the
+            // car). Those don't replay — known limitation; just ignore.
+            if (mgr == null) return;
             Suppress = true;
             try
             {
                 if (action == 0)
                 {
-                    MelonLogger.Msg($"[cut] apply PLAY idx={idx} — mgr='{mgr.name}' playing={mgr.IsCutscenePlaying} listCount={(mgr.cutscenes != null ? mgr.cutscenes.Count : -1)}");
                     if (!mgr.IsCutscenePlaying)
                     {
                         mgr.cutsceneIDX = idx;     // select the SAME cutscene the teammate played
