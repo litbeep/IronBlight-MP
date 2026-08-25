@@ -20,6 +20,18 @@ public class ModEntry : MelonMod
         LoggerInstance.Msg("========================================");
     }
 
+    // Runs after all melons init & Harmony patches are applied — report what we hooked.
+    public override void OnLateInitializeMelon()
+    {
+        int n = 0;
+        foreach (var m in HarmonyInstance.GetPatchedMethods())
+        {
+            LoggerInstance.Msg($"  Harmony patched: {m.DeclaringType?.Name}.{m.Name}");
+            n++;
+        }
+        LoggerInstance.Msg($"Harmony sanity: {n} game method(s) patched by IronBlight-MP.");
+    }
+
     public override void OnSceneWasInitialized(int buildIndex, string sceneName)
     {
         LoggerInstance.Msg($"Scene initialized: '{sceneName}' (build {buildIndex})");
