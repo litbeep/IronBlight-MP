@@ -26,5 +26,6 @@ namespace IronBlightMP.Net
         PlayerShot = 5,    // client → host: "I fired" (shotCount, aiming) — first real sync
         PlayerTransform = 6, // either → other: player world pos (x,y,z) + yaw, ~20 Hz
         ObjectState = 7,     // either → other: interactive world object changed (guid, kind, state)
+        NpcTransform = 8,    // host → clients: enemy transform + alive/dead, keyed by spawner GUID
     }
 }

@@ -173,6 +173,15 @@ namespace IronBlightMP.Net
                     IronBlightMP.Sync.WorldSync.ApplyRemote(guid, kind, state);
                     break;
                 }
+                case PacketType.NpcTransform:
+                {
+                    string guid = reader.GetString();
+                    float x = reader.GetFloat(), y = reader.GetFloat(), z = reader.GetFloat();
+                    float yaw = reader.GetFloat();
+                    bool dead = reader.GetBool();
+                    IronBlightMP.Sync.EnemySync.ApplyRemote(guid, x, y, z, yaw, dead);
+                    break;
+                }
                 default:
                     Log($"unknown packet type {(byte)type}");
                     break;

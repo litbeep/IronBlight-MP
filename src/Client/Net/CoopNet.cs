@@ -20,6 +20,12 @@ namespace IronBlightMP.Net
         private static NetNode _client;
         private static bool _running;
 
+        /// <summary>This process is the authoritative host (runs enemy AI, etc.).</summary>
+        public static bool IsHost => _host != null && _client == null;
+
+        /// <summary>This process is a client (mirrors host-authoritative state).</summary>
+        public static bool IsClient => _client != null;
+
         /// <summary>Real host mode: listen for a remote client on this machine's port.</summary>
         public static void StartHost(int port = NetProtocol.DefaultPort)
         {
@@ -121,6 +127,22 @@ namespace IronBlightMP.Net
                 _client.SendToServer(w, DeliveryMethod.ReliableOrdered);
             else if (_host != null)
                 _host.SendToAll(w, DeliveryMethod.ReliableOrdered);
+        }
+
+        /// <summary>
+        /// Host → clients: an enemy's transform + alive/dead, keyed by its spawner GUID. Enemies
+        /// are host-authoritative (only the host runs their AI), so only the host sends these.
+        /// Sequenced — frequent, drop-stale position updates.
+        /// </summary>
+        public static void SendNpcTransform(string spawnerGuid, float x, float y, float z, float yaw, bool dead)
+        {
+            if (_host == null || string.IsNullOrEmpty(spawnerGuid)) return;
+            var w = new NetDataWriter();
+            w.Put((byte)PacketType.NpcTransform);
+            w.Put(spawnerGuid);
+            w.Put(x); w.Put(y); w.Put(z); w.Put(yaw);
+            w.Put(dead);
+            _host.SendToAll(w, DeliveryMethod.Sequenced);
         }
     }
 }

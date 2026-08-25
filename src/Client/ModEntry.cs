@@ -78,6 +78,8 @@ public class ModEntry : MelonMod
         CoopNet.Poll();
         PlayerSync.Tick();          // broadcast our transform
         PlayerSync.UpdateAvatars(); // interpolate remote avatars
+        EnemySync.HostTick();       // host: broadcast enemy transforms
+        EnemySync.UpdateMirrors();  // client: interpolate mirrored enemies
         Debugging.DebugHotkeys.Tick(); // dev hotkeys (IBMP_DEBUG=1)
         TryAutoLoad();
     }
@@ -111,6 +113,7 @@ public class ModEntry : MelonMod
     {
         KeepRunningInBackground(); // re-assert; the game may reset it on scene loads
         PlayerSync.ClearAvatars(); // drop stale dolls; they respawn from incoming transforms
+        Sync.EnemySync.Clear();    // drop stale enemy mirrors; they re-resolve from incoming state
         Sync.WorldSync.NotifySceneLoaded(); // start the "ignore load-restore" grace window
         LoggerInstance.Msg($"Scene initialized: '{sceneName}' (build {buildIndex})");
 
