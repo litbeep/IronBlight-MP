@@ -1,0 +1,27 @@
+namespace IronBlightMP.Net
+{
+    /// <summary>Wire protocol constants and packet ids for IronBlight-MP.</summary>
+    internal static class NetProtocol
+    {
+        /// <summary>Connection key — clients must present this to be accepted (also a coarse
+        /// version gate: bump it on breaking protocol changes so mismatched builds bounce).</summary>
+        public const string Key = "ironblight-mp/0";
+
+        /// <summary>Default listen/connect port for direct LiteNetLib connections.</summary>
+        public const int DefaultPort = 47600;
+    }
+
+    /// <summary>
+    /// Packet ids (first byte of every message). Host-authoritative model: some flow
+    /// host→client, some client→host. Keep values stable; append new ones at the end.
+    /// The real co-op packets (player transform, NPC state, world state…) come from
+    /// docs/coop-sync-design.md and get added here as we build each feature.
+    /// </summary>
+    internal enum PacketType : byte
+    {
+        Welcome = 1,       // host → client: assigned player id + greeting
+        HandshakeAck = 2,  // client → host: acknowledges Welcome
+        Ping = 3,          // either → other: liveness probe carrying a timestamp
+        Pong = 4,          // reply to Ping, echoing the timestamp
+    }
+}

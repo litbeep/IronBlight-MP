@@ -1,0 +1,50 @@
+using MelonLoader;
+
+namespace IronBlightMP.Net
+{
+    /// <summary>
+    /// High-level networking entry point. For milestone 5 it runs an in-process loopback
+    /// self-test — a host node and a client node in the same running game, connecting over
+    /// localhost — which exercises the whole LiteNetLib pipeline (bind, connect, key-gated
+    /// accept, packet write/read, dispatch, main-thread polling) end-to-end without needing
+    /// two game instances or Steam.
+    ///
+    /// Next: replace the loopback with real Host()/Connect(address) entry points, then swap
+    /// the transport to Steam P2P for zero-config joins (see docs/coop-sync-design.md §4).
+    /// </summary>
+    internal static class CoopNet
+    {
+        private static NetNode _host;
+        private static NetNode _client;
+        private static bool _running;
+
+        public static void StartLoopbackSelfTest(int port = NetProtocol.DefaultPort)
+        {
+            if (_running) return;
+            MelonLogger.Msg("[net] loopback self-test: starting host + client in-process …");
+            _host = new NetNode("host", isHost: true);
+            _host.StartHost(port);
+
+            _client = new NetNode("client", isHost: false);
+            _client.StartClient("127.0.0.1", port);
+
+            _running = true;
+        }
+
+        /// <summary>Pump both nodes. Call from Unity's main thread (MelonMod.OnUpdate).</summary>
+        public static void Poll()
+        {
+            if (!_running) return;
+            _host?.Poll();
+            _client?.Poll();
+        }
+
+        public static void Stop()
+        {
+            if (!_running) return;
+            _client?.Stop();
+            _host?.Stop();
+            _running = false;
+        }
+    }
+}

@@ -12,6 +12,9 @@
     <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <DebugType>embedded</DebugType>
+    <!-- Copy NuGet package DLLs (LiteNetLib) into bin so we can deploy them to UserLibs.
+         Game/loader references are <Private>false</Private>, so only real deps get copied. -->
+    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
 
     <!-- Machine-specific: the game folder containing MelonLoader/ (with Il2CppAssemblies
          generated on first launch). Override with -p:IronBlightDir=... or a local props.
@@ -35,11 +38,18 @@
     <Reference Include="Il2CppFacepunch.Steamworks.Win64"><HintPath>$(MLDir)\Il2CppAssemblies\Il2CppFacepunch.Steamworks.Win64.dll</HintPath><Private>false</Private></Reference>
   </ItemGroup>
 
-  <!-- Fast iteration: after building, drop the mod into the game's Mods/ folder.
-       Relaunch the game to load it (MelonLoader loads mods at startup). -->
+  <ItemGroup>
+    <PackageReference Include="LiteNetLib" Version="2.1.4" />
+  </ItemGroup>
+
+  <!-- Fast iteration: after building, drop the mod into the game's Mods/ folder, and our
+       runtime dependencies (LiteNetLib) into UserLibs/ where MelonLoader resolves them.
+       Relaunch the game to load changes (mods load at startup; close the game before
+       building or the DLL copy fails — the running instance locks it). -->
   <Target Name="DeployToGame" AfterTargets="Build">
     <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(IronBlightDir)\Mods" SkipUnchangedFiles="false" />
-    <Message Importance="high" Text="Deployed $(TargetFileName) -> $(IronBlightDir)\Mods" />
+    <Copy SourceFiles="$(TargetDir)LiteNetLib.dll" DestinationFolder="$(IronBlightDir)\UserLibs" SkipUnchangedFiles="true" />
+    <Message Importance="high" Text="Deployed $(TargetFileName) -&gt; Mods, LiteNetLib.dll -&gt; UserLibs" />
   </Target>
 
 </Project>

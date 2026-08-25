@@ -1,5 +1,6 @@
 using MelonLoader;
 using IronBlightMP;
+using IronBlightMP.Net;
 
 [assembly: MelonInfo(typeof(ModEntry), "IronBlight-MP", "0.1.0", "litbeep")]
 [assembly: MelonGame("Ronesans Interactive", "Iron Blight")]
@@ -13,6 +14,10 @@ namespace IronBlightMP;
 /// </summary>
 public class ModEntry : MelonMod
 {
+    // Temporary: run the in-process networking self-test on startup (milestone 5).
+    // Flip off once we move to real Host/Connect entry points.
+    private const bool RunLoopbackSelfTest = true;
+
     public override void OnInitializeMelon()
     {
         LoggerInstance.Msg("========================================");
@@ -30,6 +35,21 @@ public class ModEntry : MelonMod
             n++;
         }
         LoggerInstance.Msg($"Harmony sanity: {n} game method(s) patched by IronBlight-MP.");
+
+        if (RunLoopbackSelfTest)
+            CoopNet.StartLoopbackSelfTest();
+    }
+
+    // LiteNetLib must be pumped on the main thread every frame; its events (and thus our
+    // packet handlers) fire from here, so game interop from handlers is main-thread-safe.
+    public override void OnUpdate()
+    {
+        CoopNet.Poll();
+    }
+
+    public override void OnApplicationQuit()
+    {
+        CoopNet.Stop();
     }
 
     public override void OnSceneWasInitialized(int buildIndex, string sceneName)
