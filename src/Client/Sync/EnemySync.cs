@@ -198,6 +198,17 @@ namespace IronBlightMP.Sync
 
         public static void Clear() => _mirrors.Clear();
 
+        /// <summary>Host: apply damage the client reported, to the authoritative NPC for this spawner
+        /// GUID. The resulting death (if any) mirrors back to clients via the NpcTransform dead flag.</summary>
+        public static void ApplyRemoteDamage(string guid, float amount)
+        {
+            var spawner = FindSpawner(guid);
+            var npc = spawner != null ? spawner.npcInstance : null;
+            if (npc == null || npc.GetIsDead()) return;
+            try { npc.TakeDamage(amount); }
+            catch (System.Exception e) { MelonLogger.Warning("[enemy] host apply damage threw: " + e.Message); }
+        }
+
         // Find the NPC for a spawner GUID; if its spawner hasn't spawned yet, spawn it now. Then
         // neutralize it as a puppet: disable the NavMeshAgent so our transform writes stick.
         private static NPC ResolveOrSpawn(string guid, Vector3 pos)
@@ -248,6 +259,23 @@ namespace IronBlightMP.Sync
             var anim = npc.animator != null ? npc.animator : npc.GetComponentInChildren<Animator>(true);
             if (anim != null) anim.applyRootMotion = false;
             npc.transform.position = pos;
+        }
+    }
+
+    // Enemies are host-authoritative, so a CLIENT's hit must not kill its local puppet directly —
+    // it reports the damage to the host (keyed by the NPC's spawner GUID), the host applies it, and
+    // any death mirrors back via NpcTransform. Host (and singleplayer) apply damage normally.
+    [HarmonyPatch(typeof(NPC), nameof(NPC.TakeDamage))]
+    internal static class NPC_TakeDamage_Patch
+    {
+        private static bool Prefix(NPC __instance, float damage)
+        {
+            if (!CoopNet.IsClient) return true; // host / singleplayer: apply normally
+            if (__instance == null || __instance.spawner == null) return true; // unidentifiable → local
+            string guid = EnemySync.GetSpawnerGuid(__instance.spawner);
+            if (string.IsNullOrEmpty(guid)) return true;
+            CoopNet.SendNpcDamage(guid, damage);
+            return false; // suppress local application; the host owns enemy health
         }
     }
 

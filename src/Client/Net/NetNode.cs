@@ -214,6 +214,14 @@ namespace IronBlightMP.Net
                     }
                     break;
                 }
+                case PacketType.NpcDamage:
+                {
+                    string guid = reader.GetString();
+                    float amount = reader.GetFloat();
+                    if (_isHost)
+                        IronBlightMP.Sync.EnemySync.ApplyRemoteDamage(guid, amount);
+                    break;
+                }
                 default:
                     Log($"unknown packet type {(byte)type}");
                     break;

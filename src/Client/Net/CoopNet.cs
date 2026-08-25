@@ -177,5 +177,20 @@ namespace IronBlightMP.Net
             w.Put(amount);
             _host.SendToAll(w, DeliveryMethod.ReliableOrdered);
         }
+
+        /// <summary>
+        /// Client → host: the local player hit an enemy (keyed by spawner GUID). Enemies are
+        /// host-authoritative, so the client can't kill them directly — it reports the hit and
+        /// the host applies the damage (then death mirrors back via NpcTransform). ReliableOrdered.
+        /// </summary>
+        public static void SendNpcDamage(string spawnerGuid, float amount)
+        {
+            if (_client == null || !_client.IsConnectedToServer || string.IsNullOrEmpty(spawnerGuid)) return;
+            var w = new NetDataWriter();
+            w.Put((byte)PacketType.NpcDamage);
+            w.Put(spawnerGuid);
+            w.Put(amount);
+            _client.SendToServer(w, DeliveryMethod.ReliableOrdered);
+        }
     }
 }

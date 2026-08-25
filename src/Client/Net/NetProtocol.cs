@@ -30,5 +30,6 @@ namespace IronBlightMP.Net
         DebugSpawnRequest = 9, // client → host: request enemy spawn at position
         DebugKillRequest = 10,  // client → host: request killing nearest enemy to position
         PlayerDamage = 11,      // host → client: apply damage to remote player
+        NpcDamage = 12,         // client → host: "I hit this enemy" (spawner GUID, amount)
     }
 }
