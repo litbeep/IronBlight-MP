@@ -122,10 +122,10 @@ namespace IronBlightMP.Net
 
         public static void ReportLocalShot(int shotCount, bool aiming)
         {
-            if (!ClientConnected) return;
+            if (!_running) return;
             var w = new NetDataWriter();
             w.Put((byte)PacketType.PlayerShot); w.Put(shotCount); w.Put(aiming);
-            ToServer(w, true);
+            Either(w, true);
         }
 
         public static void SendLocalTransform(float x, float y, float z, float yaw, byte stance = 0)

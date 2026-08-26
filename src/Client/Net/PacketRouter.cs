@@ -60,7 +60,8 @@ namespace IronBlightMP.Net
                 {
                     int shotCount = reader.GetInt();
                     bool aiming = reader.GetBool();
-                    log($"REMOTE peer fired — shot #{shotCount} (aiming={aiming})");
+                    log($"REMOTE peer {peerId} fired — shot #{shotCount} (aiming={aiming})");
+                    Sync.PlayerSync.ShowMuzzleFlash(peerId);
                     break;
                 }
                 case PacketType.PlayerTransform:

@@ -93,6 +93,7 @@ public class ModEntry : MelonMod
         Sync.ReviveSystem.Tick();   // hold-to-revive a downed teammate
         Sync.DownedState.Tick();    // both-down: fade + reload last autosave
         Sync.PlayerModelProbe.Tick(); // live hierarchy & model probe (IBMP_PROBE=1)
+        Sync.MuzzleProbe.Tick();      // muzzle VFX & audio probe (IBMP_MUZZLE_PROBE=1)
         Debugging.DebugHotkeys.Tick(); // dev hotkeys (IBMP_DEBUG=1)
         Debugging.DebugMenu.Tick();    // F1 in-game debug menu
         TryAutoLoad();

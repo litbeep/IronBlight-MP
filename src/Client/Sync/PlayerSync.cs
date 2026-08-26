@@ -22,6 +22,17 @@ namespace IronBlightMP.Sync
             public byte Stance;
             public Animator Animator;
             public float SmoothSpeed;
+
+            // Weapon & shot effects
+            public Transform MuzzleTransform;
+            public ParticleSystem ClonedMuzzleFlash;
+            public ParticleSystem ClonedGunSmoke;
+            public Light ClonedMuzzleLight;
+            public GameObject MuzzleFlashVisual;
+            public float MuzzleLightTimer;
+            public float AttackAnimTimer;
+            public string CachedGunshotSound;
+            public bool EffectsInitialized;
         }
 
         private static readonly Dictionary<int, Avatar> _avatars = new Dictionary<int, Avatar>();
@@ -144,6 +155,37 @@ namespace IronBlightMP.Sync
 
                     DriveAnimatorLocomotion(a.Animator, animMoveSpeed);
                 }
+
+                if (a.ClonedMuzzleLight != null && a.ClonedMuzzleLight.enabled)
+                {
+                    a.MuzzleLightTimer -= dt;
+                    if (a.MuzzleLightTimer <= 0f)
+                    {
+                        a.ClonedMuzzleLight.enabled = false;
+                        if (a.MuzzleFlashVisual != null) a.MuzzleFlashVisual.SetActive(false);
+                    }
+                }
+
+                if (a.AttackAnimTimer > 0f)
+                {
+                    a.AttackAnimTimer -= dt;
+                    if (a.AttackAnimTimer <= 0f)
+                    {
+                        if (a.Animator != null && a.Animator.runtimeAnimatorController != null)
+                        {
+                            try
+                            {
+                                a.Animator.SetBool(HashIsAttacking, false);
+                                a.Animator.ResetTrigger(HashIsAttack);
+                                if (a.Animator.layerCount > 1)
+                                {
+                                    a.Animator.SetLayerWeight(1, 0.0f);
+                                }
+                            }
+                            catch (Exception) {}
+                        }
+                    }
+                }
             }
         }
 
@@ -217,6 +259,366 @@ namespace IronBlightMP.Sync
                     }
                 }
             }
+        }
+
+        private static readonly int HashIsAttack = Animator.StringToHash("IsAttack");
+        private static readonly int HashIsAttacking = Animator.StringToHash("IsAttacking");
+
+        /// <summary>
+        /// Trigger muzzle flash VFX, smoke, light flash, gunshot audio, and avatar firing
+        /// animation for the avatar corresponding to peerId.
+        /// </summary>
+        public static void ShowMuzzleFlash(int peerId)
+        {
+            Avatar a;
+            if (!_avatars.TryGetValue(peerId, out a) || a == null || a.Go == null)
+            {
+                MelonLogger.Msg($"[sync] ShowMuzzleFlash: no active avatar for peer {peerId}");
+                return;
+            }
+
+            EnsureAvatarEffects(a);
+
+            // 1. Play Muzzle Flash particle systems
+            if (a.ClonedMuzzleFlash != null)
+            {
+                a.ClonedMuzzleFlash.gameObject.SetActive(true);
+                a.ClonedMuzzleFlash.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+                a.ClonedMuzzleFlash.Play(true);
+            }
+
+            // 2. Play Gun Smoke particle system
+            if (a.ClonedGunSmoke != null)
+            {
+                a.ClonedGunSmoke.gameObject.SetActive(true);
+                a.ClonedGunSmoke.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+                a.ClonedGunSmoke.Play(true);
+            }
+
+            // 3. Flash dynamic muzzle light
+            if (a.ClonedMuzzleLight != null)
+            {
+                a.ClonedMuzzleLight.enabled = true;
+                a.MuzzleLightTimer = 0.07f; // active for 70ms
+            }
+
+            // 4. Play gunshot audio via AudioManager
+            Vector3 soundPos = a.MuzzleTransform != null ? a.MuzzleTransform.position : a.Go.transform.position;
+            string soundName = !string.IsNullOrEmpty(a.CachedGunshotSound)
+                ? a.CachedGunshotSound
+                : (AudioManager.instance != null ? FindGunshotSoundName(AudioManager.instance) : "7.62×25mm Pistol");
+
+            if (AudioManager.instance != null && !string.IsNullOrEmpty(soundName))
+            {
+                try
+                {
+                    float pitch = UnityEngine.Random.Range(0.95f, 1.05f);
+                    // 3D spatialized with long range
+                    AudioManager.instance.PlayAtLocationVaried(soundPos, soundName, pitch, 1.0f, true, null);
+                    MelonLogger.Msg($"[sync] AudioManager played '{soundName}' at pos {soundPos}");
+                }
+                catch (Exception e)
+                {
+                    MelonLogger.Warning($"[sync] AudioManager play failed: {e.Message}");
+                    try { AudioManager.instance.Play(soundName); } catch {}
+                }
+            }
+
+            // 5. Trigger firing animation on the avatar Animator
+            if (a.Animator != null && a.Animator.runtimeAnimatorController != null)
+            {
+                try
+                {
+                    if (a.Animator.layerCount > 1)
+                    {
+                        a.Animator.SetLayerWeight(1, 1.0f);
+                    }
+                    a.Animator.SetTrigger(HashIsAttack);
+                    a.Animator.SetBool(HashIsAttacking, true);
+                    a.AttackAnimTimer = 0.25f; // Recoil animation duration
+                }
+                catch (Exception) {}
+            }
+
+            MelonLogger.Msg($"[sync] played muzzle flash + light + audio on avatar for peer {peerId} (anchorPos={soundPos})");
+        }
+
+        private static void EnsureAvatarEffects(Avatar a)
+        {
+            if (a == null || a.Go == null) return;
+            if (a.EffectsInitialized && a.MuzzleTransform != null) return;
+
+            // 1. Locate / create dedicated weapon muzzle anchor on the avatar's right hand
+            if (a.MuzzleTransform == null)
+            {
+                a.MuzzleTransform = FindOrCreateMuzzleAnchor(a.Go);
+            }
+
+            var parentAnchor = a.MuzzleTransform != null ? a.MuzzleTransform : a.Go.transform;
+
+            // 2. Clone game's muzzle flash ParticleSystem (from GunHandler or memory template)
+            if (a.ClonedMuzzleFlash == null)
+            {
+                try
+                {
+                    var template = FindParticleTemplate("WFX_MF") ?? FindParticleTemplate("MuzzleFlash");
+                    if (template != null)
+                    {
+                        var clone = UnityEngine.Object.Instantiate(template, parentAnchor);
+                        clone.name = "IBMP_ClonedMuzzleFlash";
+                        clone.transform.localPosition = Vector3.zero;
+                        clone.transform.localRotation = Quaternion.identity;
+                        clone.transform.localScale = Vector3.one * 1.5f;
+                        SetLayerRecursively(clone, 0); // Layer 0 = Default
+                        clone.SetActive(true);
+                        a.ClonedMuzzleFlash = clone.GetComponent<ParticleSystem>();
+                        if (a.ClonedMuzzleFlash != null)
+                        {
+                            a.ClonedMuzzleFlash.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+                        }
+                        MelonLogger.Msg($"[sync] Instantiated MuzzleFlash from '{template.name}' on avatar");
+                    }
+                }
+                catch (Exception e)
+                {
+                    MelonLogger.Warning($"[sync] Setup muzzle flash failed: {e.Message}");
+                }
+            }
+
+            // 3. Clone game's gun smoke ParticleSystem
+            if (a.ClonedGunSmoke == null)
+            {
+                try
+                {
+                    var template = FindParticleTemplate("Gun Smoke") ?? FindParticleTemplate("Smoke");
+                    if (template != null)
+                    {
+                        var clone = UnityEngine.Object.Instantiate(template, parentAnchor);
+                        clone.name = "IBMP_ClonedGunSmoke";
+                        clone.transform.localPosition = Vector3.zero;
+                        clone.transform.localRotation = Quaternion.identity;
+                        clone.transform.localScale = Vector3.one * 1.2f;
+                        SetLayerRecursively(clone, 0);
+                        clone.SetActive(true);
+                        a.ClonedGunSmoke = clone.GetComponent<ParticleSystem>();
+                        if (a.ClonedGunSmoke != null)
+                        {
+                            a.ClonedGunSmoke.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+                        }
+                        MelonLogger.Msg($"[sync] Instantiated GunSmoke from '{template.name}' on avatar");
+                    }
+                }
+                catch (Exception e)
+                {
+                    MelonLogger.Warning($"[sync] Setup gun smoke failed: {e.Message}");
+                }
+            }
+
+            // 4. Setup Dynamic Muzzle Flash Light
+            if (a.ClonedMuzzleLight == null)
+            {
+                try
+                {
+                    var lightGo = new GameObject("IBMP_ClonedMuzzleLight");
+                    lightGo.transform.SetParent(parentAnchor, false);
+                    lightGo.transform.localPosition = Vector3.zero;
+                    lightGo.layer = 0;
+                    var l = lightGo.AddComponent<Light>();
+                    l.type = LightType.Point;
+                    l.color = new Color(1.0f, 0.75f, 0.35f);
+                    l.intensity = 30.0f;
+                    l.range = 16.0f;
+                    l.enabled = false;
+                    a.ClonedMuzzleLight = l;
+                }
+                catch (Exception e)
+                {
+                    MelonLogger.Warning($"[sync] Setup muzzle light failed: {e.Message}");
+                }
+            }
+
+            // 5. Setup glowing flash visual billboard
+            if (a.MuzzleFlashVisual == null)
+            {
+                try
+                {
+                    var flashGo = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+                    flashGo.name = "IBMP_MuzzleFlashVisual";
+                    flashGo.transform.SetParent(parentAnchor, false);
+                    flashGo.transform.localPosition = Vector3.zero;
+                    flashGo.transform.localScale = new Vector3(0.18f, 0.18f, 0.18f);
+                    var col = flashGo.GetComponent<Collider>();
+                    if (col != null) UnityEngine.Object.Destroy(col);
+
+                    var rend = flashGo.GetComponent<Renderer>();
+                    if (rend != null)
+                    {
+                        var s = Shader.Find("Universal Render Pipeline/Unlit")
+                             ?? Shader.Find("Universal Render Pipeline/Lit");
+                        if (s != null)
+                        {
+                            var mat = new Material(s);
+                            mat.SetColor("_BaseColor", new Color(1.0f, 0.9f, 0.4f, 1.0f));
+                            mat.color = new Color(1.0f, 0.9f, 0.4f, 1.0f);
+                            rend.material = mat;
+                        }
+                    }
+                    flashGo.SetActive(false);
+                    a.MuzzleFlashVisual = flashGo;
+                }
+                catch (Exception) {}
+            }
+
+            // 6. Cache gunshot sound name from AudioManager
+            if (string.IsNullOrEmpty(a.CachedGunshotSound) && AudioManager.instance != null)
+            {
+                a.CachedGunshotSound = FindGunshotSoundName(AudioManager.instance);
+            }
+
+            a.EffectsInitialized = true;
+        }
+
+        private static GameObject FindParticleTemplate(string prefix)
+        {
+            if (GunHandler.instance != null)
+            {
+                if (prefix.IndexOf("smoke", StringComparison.OrdinalIgnoreCase) >= 0 && GunHandler.instance.gunSmoke != null)
+                    return GunHandler.instance.gunSmoke.gameObject;
+                if (prefix.IndexOf("flash", StringComparison.OrdinalIgnoreCase) >= 0 && GunHandler.instance.muzzleFlash != null)
+                    return GunHandler.instance.muzzleFlash.gameObject;
+            }
+
+            var allGos = Resources.FindObjectsOfTypeAll(Il2CppInterop.Runtime.Il2CppType.Of<GameObject>());
+            if (allGos != null)
+            {
+                for (int i = 0; i < allGos.Length; i++)
+                {
+                    var go = allGos[i].TryCast<GameObject>();
+                    if (go == null) continue;
+                    if (go.name.IndexOf(prefix, StringComparison.OrdinalIgnoreCase) >= 0 &&
+                        go.GetComponent<ParticleSystem>() != null)
+                    {
+                        return go;
+                    }
+                }
+            }
+            return null;
+        }
+
+        private static Transform FindOrCreateMuzzleAnchor(GameObject dollRoot)
+        {
+            if (dollRoot == null) return null;
+
+            // Check if we already created an anchor
+            foreach (var t in dollRoot.GetComponentsInChildren<Transform>(true))
+            {
+                if (t != null && t.name == "IBMP_MuzzleAnchor") return t;
+            }
+
+            // Locate right hand bone on the mixamo skeleton
+            Transform handBone = null;
+            foreach (var t in dollRoot.GetComponentsInChildren<Transform>(true))
+            {
+                if (t == null) continue;
+                string n = t.name;
+                if (n.Equals("mixamorig:RightHandIndex1", StringComparison.OrdinalIgnoreCase) ||
+                    n.Equals("mixamorig:RightHand", StringComparison.OrdinalIgnoreCase) ||
+                    n.Equals("RightHand", StringComparison.OrdinalIgnoreCase))
+                {
+                    handBone = t;
+                    break;
+                }
+            }
+
+            var anchorGo = new GameObject("IBMP_MuzzleAnchor");
+            anchorGo.layer = 0;
+            if (handBone != null)
+            {
+                anchorGo.transform.SetParent(handBone, false);
+                // Offset along the gun barrel held in the soldier's right hand
+                anchorGo.transform.localPosition = new Vector3(-0.02f, 0.22f, 0.08f);
+                anchorGo.transform.localRotation = Quaternion.Euler(0f, 90f, 0f);
+            }
+            else
+            {
+                anchorGo.transform.SetParent(dollRoot.transform, false);
+                anchorGo.transform.localPosition = new Vector3(0.25f, 1.25f, 0.5f);
+                anchorGo.transform.localRotation = Quaternion.identity;
+            }
+            anchorGo.transform.localScale = Vector3.one;
+
+            MelonLogger.Msg($"[sync] Created IBMP_MuzzleAnchor parented to '{(handBone != null ? handBone.name : dollRoot.name)}' at localPos={anchorGo.transform.localPosition}");
+            return anchorGo.transform;
+        }
+
+        private static void SetLayerRecursively(GameObject go, int layer)
+        {
+            if (go == null) return;
+            go.layer = layer;
+            for (int i = 0; i < go.transform.childCount; i++)
+            {
+                var child = go.transform.GetChild(i);
+                if (child != null) SetLayerRecursively(child.gameObject, layer);
+            }
+        }
+
+        private static string FindGunshotSoundName(AudioManager am)
+        {
+            if (am == null) return "7.62×25mm Pistol";
+
+            // Search equipmentSounds first (where Iron Blight stores all weapon fire sounds)
+            string name = SearchSoundArray(am.equipmentSounds);
+            if (!string.IsNullOrEmpty(name)) return name;
+
+            name = SearchSoundArray(am.playerSounds);
+            if (!string.IsNullOrEmpty(name)) return name;
+
+            name = SearchSoundArray(am.npcSounds);
+            if (!string.IsNullOrEmpty(name)) return name;
+
+            name = SearchSoundArray(am.combinedArray);
+            if (!string.IsNullOrEmpty(name)) return name;
+
+            return "7.62×25mm Pistol"; // fallback default
+        }
+
+        private static string SearchSoundArray(Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppReferenceArray<Sound> array)
+        {
+            if (array == null) return null;
+            for (int i = 0; i < array.Length; i++)
+            {
+                var s = array[i];
+                if (s == null) continue;
+                string sName = s.name;
+                if (string.IsNullOrEmpty(sName)) continue;
+
+                // Priority 1: Exact pistol sound from equipmentSounds
+                if (sName.IndexOf("7.62", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                    sName.IndexOf("Pistol", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                    sName.IndexOf("Reload", StringComparison.OrdinalIgnoreCase) < 0)
+                {
+                    return sName;
+                }
+
+                // Priority 2: Other weapon fire sounds (excluding reload/empty/holster)
+                if (sName.IndexOf("reload", StringComparison.OrdinalIgnoreCase) < 0 &&
+                    sName.IndexOf("empty", StringComparison.OrdinalIgnoreCase) < 0 &&
+                    sName.IndexOf("holster", StringComparison.OrdinalIgnoreCase) < 0 &&
+                    sName.IndexOf("select", StringComparison.OrdinalIgnoreCase) < 0)
+                {
+                    if (sName.IndexOf("pistol", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        sName.IndexOf("smg", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        sName.IndexOf("double-barrel", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        sName.IndexOf("rifle", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        sName.IndexOf("magnum", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        sName.IndexOf("gunshot", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        sName.IndexOf("shoot", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        return sName;
+                    }
+                }
+            }
+            return null;
         }
 
         private static GameObject CreateDoll(int key, out Animator animator)
@@ -369,7 +771,7 @@ namespace IronBlightMP.Sync
             return root;
         }
 
-        private static GameObject FindVisualModelTemplate()
+        internal static GameObject FindVisualModelTemplate()
         {
             if (_cachedTemplate != null) return _cachedTemplate;
 
