@@ -86,6 +86,11 @@ public class ModEntry : MelonMod
 
         _autoLoad = Cfg("AUTOLOAD", "0") == "1";
         if (_autoLoad) LoggerInstance.Msg("[autoload] enabled — will Continue into the latest save.");
+
+        // Debug menu is a dev tool (reads live game state, enables cheats) — gate it behind the "debug"
+        // option (IBMP_DEBUG env or cfg "debug=1"); off by default so shipped players can't open it.
+        Debugging.DebugMenu.Enabled = Cfg("DEBUG", "0") == "1";
+        LoggerInstance.Msg($"[net] debug menu {(Debugging.DebugMenu.Enabled ? "ENABLED (F1)" : "disabled")}");
     }
 
     // Config resolution: an IBMP_<KEY> environment variable wins (used by the dev launcher scripts);

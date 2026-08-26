@@ -106,8 +106,64 @@ namespace IronBlightMP.Debugging
             }
         }
 
+        /// <summary>Gates the whole debug menu (toggle + rendering + cheat ticks). Set by ModEntry from
+        /// the "debug" config option (IBMP_DEBUG env or cfg "debug=1"); off by default so shipped players
+        /// can't open a dev tool that reads live game state and enables cheats.</summary>
+        public static bool Enabled;
+
+        // ---- once-per-frame snapshot of live IL2CPP reads (see RefreshCache) --------------------------
+        private static bool _cPlayer, _cDead, _cInv;
+        private static Vector3 _cPos;
+        private static float _cHealth, _cMaxHealth, _cSickness;
+        private static readonly Dictionary<string, int> _ammoCount = new Dictionary<string, int>();
+        private static readonly Dictionary<string, int> _ammoMax = new Dictionary<string, int>();
+        private static readonly Dictionary<string, bool> _owned = new Dictionary<string, bool>();
+
+        // Snapshot every live IL2CPP value the menu DISPLAYS, once per frame while open. OnGUI runs
+        // 2×/frame (Layout+Repaint) and IMGUI can re-enter, so doing the getters here instead keeps OnGUI
+        // free of IL2CPP invocations — the thing that intermittently trips the runtime_invoke CLR crash on
+        // Unity 6000.3. Click handlers still read live values (rare, user-initiated → safe).
+        private static void RefreshCache()
+        {
+            var p = Player.instance;
+            _cPlayer = p != null;
+            if (_cPlayer)
+            {
+                try { _cPos = p.transform.position; } catch { }
+                try { _cHealth = p.health; } catch { }
+                try { _cMaxHealth = p.baseHealth; } catch { }
+                try { _cDead = p.IsDead; } catch { }
+                try { _cSickness = p.currentSicknessPercent; } catch { }
+            }
+            var inv = PlayerInventory.instance;
+            _cInv = inv != null;
+            if (_cInv)
+            {
+                try
+                {
+                    _ammoCount["pistol"] = inv.pistolAmmoCount; _ammoMax["pistol"] = inv.pistolAmmoMax;
+                    _ammoCount["shotgun"] = inv.shotgunAmmoCount; _ammoMax["shotgun"] = inv.shotgunAmmoMax;
+                    _ammoCount["smg"] = inv.smgAmmoCount; _ammoMax["smg"] = inv.smgAmmoMax;
+                    _ammoCount["rifle"] = inv.rifleAmmoCount; _ammoMax["rifle"] = inv.rifleAmmoMax;
+                    _ammoCount["revolver"] = inv.revolverAmmoCount; _ammoMax["revolver"] = inv.revolverAmmoMax;
+                    _ammoCount["ar"] = inv.assaultRifleAmmoCount; _ammoMax["ar"] = inv.assaultRifleAmmoMax;
+                }
+                catch { }
+                try
+                {
+                    _owned["pistol"] = inv.pistol != null; _owned["revolver"] = inv.revolver != null;
+                    _owned["doubleBarrel"] = inv.doubleBarrel != null; _owned["pumpAction"] = inv.pumpAction != null;
+                    _owned["smg"] = inv.smg != null; _owned["pp91"] = inv.pp91 != null;
+                    _owned["sr3m"] = inv.sr3m != null; _owned["boltAction"] = inv.boltAction != null;
+                    _owned["pipe"] = inv.pipe != null; _owned["spade"] = inv.spade != null; _owned["club"] = inv.club != null;
+                }
+                catch { }
+            }
+        }
+
         public static void Tick()
         {
+            if (!Enabled) return;
             var kb = Keyboard.current;
             if (kb == null) return;
 
@@ -125,6 +181,7 @@ namespace IronBlightMP.Debugging
 
             if (IsOpen)
             {
+                RefreshCache();   // snapshot live state once/frame so OnGUI reads only managed values
                 // Ensure cursor stays unlocked while menu is active
                 Cursor.lockState = CursorLockMode.None;
                 Cursor.visible = true;
@@ -271,7 +328,7 @@ namespace IronBlightMP.Debugging
 
         public static void OnGUI()
         {
-            if (!IsOpen) return;
+            if (!Enabled || !IsOpen) return;
 
             InitStyles();
 
@@ -308,10 +365,9 @@ namespace IronBlightMP.Debugging
             // 2. Draw Main Window Background
             GUI.Box(_windowRect, GUIContent.none, _windowStyle);
 
-            // 3. Draw Title / Header Bar
+            // 3. Draw Title / Header Bar (all live values from the once/frame cache)
             string sceneName = UnityEngine.SceneManagement.SceneManager.GetActiveScene().name;
-            var p = Player.instance;
-            string posStr = p != null ? $"({p.transform.position.x:F1}, {p.transform.position.y:F1}, {p.transform.position.z:F1})" : "None";
+            string posStr = _cPlayer ? $"({_cPos.x:F1}, {_cPos.y:F1}, {_cPos.z:F1})" : "None";
             string netRole = CoopNet.IsHost ? "HOST" : CoopNet.IsClient ? "CLIENT" : "OFF/LOOP";
             GUI.Label(new Rect(_windowRect.x, _windowRect.y, _windowRect.width, 34),
                 $" IronBlight-MP Debug Menu | Scene: <b>{sceneName}</b> | Pos: <b>{posStr}</b> | Net: <b>{netRole}</b>", _headerStyle);
@@ -372,10 +428,10 @@ namespace IronBlightMP.Debugging
             GUI.Label(new Rect(x, y, w, 22), "Player Status & Vitality", _sectionStyle);
             y += 24;
 
-            if (p != null)
+            if (_cPlayer)
             {
                 GUI.Label(new Rect(x, y, w, 22),
-                    $"Health: <b>{p.health:F1} / {p.baseHealth:F1}</b> | Dead: <b>{p.IsDead}</b> | Downed: <b>{DownedState.IsDowned}</b> | Sickness: <b>{p.currentSicknessPercent:F0}%</b>", _labelStyle);
+                    $"Health: <b>{_cHealth:F1} / {_cMaxHealth:F1}</b> | Dead: <b>{_cDead}</b> | Downed: <b>{DownedState.IsDowned}</b> | Sickness: <b>{_cSickness:F0}%</b>", _labelStyle);
             }
             else
             {
@@ -535,23 +591,23 @@ namespace IronBlightMP.Debugging
             float cw = (w - 18) / 4f;
 
             // Row 1: Handguns & Shotguns
-            DrawWeaponCard(x, y, cw, 60, "Pistol", inv.pistol, "pistol");
-            DrawWeaponCard(x + cw + 6, y, cw, 60, "Revolver", inv.revolver, "revolver");
-            DrawWeaponCard(x + (cw + 6) * 2, y, cw, 60, "Double Barrel", inv.doubleBarrel, "doubleBarrel");
-            DrawWeaponCard(x + (cw + 6) * 3, y, cw, 60, "Pump Action", inv.pumpAction, "pumpAction");
+            DrawWeaponCard(x, y, cw, 60, "Pistol", "pistol");
+            DrawWeaponCard(x + cw + 6, y, cw, 60, "Revolver", "revolver");
+            DrawWeaponCard(x + (cw + 6) * 2, y, cw, 60, "Double Barrel", "doubleBarrel");
+            DrawWeaponCard(x + (cw + 6) * 3, y, cw, 60, "Pump Action", "pumpAction");
             y += 66;
 
             // Row 2: SMGs & Rifles
-            DrawWeaponCard(x, y, cw, 60, "SMG", inv.smg, "smg");
-            DrawWeaponCard(x + cw + 6, y, cw, 60, "PP-91 Kedr", inv.pp91, "pp91");
-            DrawWeaponCard(x + (cw + 6) * 2, y, cw, 60, "SR-3M Vikhr", inv.sr3m, "sr3m");
-            DrawWeaponCard(x + (cw + 6) * 3, y, cw, 60, "Bolt Action", inv.boltAction, "boltAction");
+            DrawWeaponCard(x, y, cw, 60, "SMG", "smg");
+            DrawWeaponCard(x + cw + 6, y, cw, 60, "PP-91 Kedr", "pp91");
+            DrawWeaponCard(x + (cw + 6) * 2, y, cw, 60, "SR-3M Vikhr", "sr3m");
+            DrawWeaponCard(x + (cw + 6) * 3, y, cw, 60, "Bolt Action", "boltAction");
             y += 66;
 
             // Row 3: Melee
-            DrawWeaponCard(x, y, cw, 60, "Lead Pipe", inv.pipe, "pipe");
-            DrawWeaponCard(x + cw + 6, y, cw, 60, "Spade", inv.spade, "spade");
-            DrawWeaponCard(x + (cw + 6) * 2, y, cw, 60, "Club", inv.club, "club");
+            DrawWeaponCard(x, y, cw, 60, "Lead Pipe", "pipe");
+            DrawWeaponCard(x + cw + 6, y, cw, 60, "Spade", "spade");
+            DrawWeaponCard(x + (cw + 6) * 2, y, cw, 60, "Club", "club");
 
             if (CustomButton(new Rect(x + (cw + 6) * 3, y, cw, 60), "<b>★ Grant All\nWeapons ★</b>", _activeButtonStyle))
             {
@@ -564,14 +620,14 @@ namespace IronBlightMP.Debugging
             y += 24;
 
             float aw = (w - 12) / 3f;
-            DrawAmmoCard(x, y, aw, 54, "Pistol Ammo", () => inv.pistolAmmoCount, v => inv.pistolAmmoCount = v, inv.pistolAmmoMax, 20);
-            DrawAmmoCard(x + aw + 6, y, aw, 54, "Shotgun Shells", () => inv.shotgunAmmoCount, v => inv.shotgunAmmoCount = v, inv.shotgunAmmoMax, 10);
-            DrawAmmoCard(x + (aw + 6) * 2, y, aw, 54, "SMG Ammo", () => inv.smgAmmoCount, v => inv.smgAmmoCount = v, inv.smgAmmoMax, 30);
+            DrawAmmoCard(x, y, aw, 54, "Pistol Ammo", "pistol", v => inv.pistolAmmoCount = v, 20);
+            DrawAmmoCard(x + aw + 6, y, aw, 54, "Shotgun Shells", "shotgun", v => inv.shotgunAmmoCount = v, 10);
+            DrawAmmoCard(x + (aw + 6) * 2, y, aw, 54, "SMG Ammo", "smg", v => inv.smgAmmoCount = v, 30);
             y += 60;
 
-            DrawAmmoCard(x, y, aw, 54, "Rifle Ammo", () => inv.rifleAmmoCount, v => inv.rifleAmmoCount = v, inv.rifleAmmoMax, 10);
-            DrawAmmoCard(x + aw + 6, y, aw, 54, "Revolver Ammo", () => inv.revolverAmmoCount, v => inv.revolverAmmoCount = v, inv.revolverAmmoMax, 10);
-            DrawAmmoCard(x + (aw + 6) * 2, y, aw, 54, "Assault Rifle", () => inv.assaultRifleAmmoCount, v => inv.assaultRifleAmmoCount = v, inv.assaultRifleAmmoMax, 30);
+            DrawAmmoCard(x, y, aw, 54, "Rifle Ammo", "rifle", v => inv.rifleAmmoCount = v, 10);
+            DrawAmmoCard(x + aw + 6, y, aw, 54, "Revolver Ammo", "revolver", v => inv.revolverAmmoCount = v, 10);
+            DrawAmmoCard(x + (aw + 6) * 2, y, aw, 54, "Assault Rifle", "ar", v => inv.assaultRifleAmmoCount = v, 30);
             y += 60;
 
             if (CustomButton(new Rect(x, y, w, 32), "<b>★ Refill All Ammo to Maximum Capacity ★</b>", _activeButtonStyle))
@@ -580,38 +636,61 @@ namespace IronBlightMP.Debugging
             }
         }
 
-        private static void DrawWeaponCard(float cx, float cy, float cw, float ch, string displayName, Gun gun, string weaponId)
+        // Display reads only the cached ownership flag (no per-frame IL2CPP getter — that was the
+        // 0x80131506 crash surface). The Gun object is resolved live only on a Grant/Equip click.
+        private static void DrawWeaponCard(float cx, float cy, float cw, float ch, string displayName, string weaponId)
         {
             GUI.Box(new Rect(cx, cy, cw, ch), GUIContent.none, _boxStyle);
-            // NOTE: do NOT read gun.ammoCount/baseAmmoCount here. Those are IL2CPP property getters and
-            // OnGUI runs them every layout+repaint pass; on Unity 6000.3 that intermittently trips the
-            // Il2CppInterop runtime_invoke CLR fault (0x80131506) which hard-crashes the process (not a
-            // catchable exception). The cheap reference null-check is safe; show ownership only.
-            string info = gun != null ? displayName : $"{displayName} (—)";
+            bool owned = _owned.TryGetValue(weaponId, out bool o) && o;
+            string info = owned ? displayName : $"{displayName} (—)";
             GUI.Label(new Rect(cx + 6, cy + 4, cw - 12, 18), $"<b>{info}</b>", _labelStyle);
 
             float half = (cw - 16) / 2f;
             if (CustomButton(new Rect(cx + 6, cy + 28, half, 26), "Grant", _buttonStyle))
             {
-                GrantWeapon(gun);
+                GrantWeapon(ResolveGun(weaponId));
             }
             if (CustomButton(new Rect(cx + 10 + half, cy + 28, half, 26), "Equip", _buttonStyle))
             {
-                EquipWeapon(gun, weaponId);
+                EquipWeapon(ResolveGun(weaponId), weaponId);
             }
         }
 
-        private static void DrawAmmoCard(float cx, float cy, float cw, float ch, string title, Func<int> getVal, Action<int> setVal, int maxVal, int increment)
+        // Resolve a weapon id to its live Gun on click (never per-frame).
+        private static Gun ResolveGun(string weaponId)
+        {
+            var inv = PlayerInventory.instance;
+            if (inv == null) return null;
+            switch (weaponId)
+            {
+                case "pistol": return inv.pistol;
+                case "revolver": return inv.revolver;
+                case "doubleBarrel": return inv.doubleBarrel;
+                case "pumpAction": return inv.pumpAction;
+                case "smg": return inv.smg;
+                case "pp91": return inv.pp91;
+                case "sr3m": return inv.sr3m;
+                case "boltAction": return inv.boltAction;
+                case "pipe": return inv.pipe;
+                case "spade": return inv.spade;
+                case "club": return inv.club;
+                default: return null;
+            }
+        }
+
+        // ammoKey indexes the once/frame cache; setVal writes live on click (rare → safe).
+        private static void DrawAmmoCard(float cx, float cy, float cw, float ch, string title, string ammoKey, Action<int> setVal, int increment)
         {
             GUI.Box(new Rect(cx, cy, cw, ch), GUIContent.none, _boxStyle);
-            int curr = getVal();
+            int curr = _ammoCount.TryGetValue(ammoKey, out int c) ? c : 0;
+            int maxVal = _ammoMax.TryGetValue(ammoKey, out int m) ? m : 0;
             GUI.Label(new Rect(cx + 6, cy + 3, cw - 12, 18), $"<b>{title}</b>: {curr} / {maxVal}", _labelStyle);
 
             float half = (cw - 16) / 2f;
             if (CustomButton(new Rect(cx + 6, cy + 24, half, 24), $"+{increment}", _buttonStyle))
             {
                 setVal(Mathf.Min(curr + increment, maxVal));
-                SetStatus($"Added +{increment} {title} (now {getVal()}).");
+                SetStatus($"Added +{increment} {title}.");
             }
             if (CustomButton(new Rect(cx + 10 + half, cy + 24, half, 24), "Fill Max", _buttonStyle))
             {
