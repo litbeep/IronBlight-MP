@@ -934,110 +934,11 @@ namespace IronBlightMP.Sync
             RegisterAvatarDamageable(headDmg, key);
 
             // 2. Opt-in visual model extraction: find rigged visual mesh in memory
-            var visualTemplate = FindVisualModelTemplate();
-            if (visualTemplate != null)
+            var visual = BuildVisualModel(root.transform, out animator);
+            if (visual != null)
             {
-                try
-                {
-                    var visual = UnityEngine.Object.Instantiate(visualTemplate, root.transform);
-                    visual.name = "VisualModel";
-                    visual.transform.localPosition = Vector3.zero;
-                    visual.transform.localRotation = Quaternion.identity;
-                    visual.transform.localScale = Vector3.one;
-
-                    // Strip the game's AI/logic components while the clone is still INACTIVE, so their
-                    // Awake/OnEnable never runs (a live NavMeshAgent/NPC would register this doll as a
-                    // real enemy for a frame). The Animator + mixamorig skeleton + SkinnedMeshRenderer
-                    // are left untouched.
-                    visual.SetActive(false);
-                    StripNpcLogic(visual);
-
-                    // The NPC_Soldier prefab BUNDLES multiple body variants as sibling rigs — a Mutant_3
-                    // body (ctrl "Ranged Mutant") and the Soldier_Pistol_Rigged body (its own animator,
-                    // ctrl "Soldier_Pistol"). Pick the soldier's animator, then destroy every other variant
-                    // rig so we don't render/animate a mutant stacked on the soldier.
-                    animator = null;
-                    var allAnims = visual.GetComponentsInChildren<Animator>(true);
-                    foreach (var an in allAnims)
-                    {
-                        string ctrlName = an.runtimeAnimatorController != null ? an.runtimeAnimatorController.name : "";
-                        if (an.gameObject.name.Contains("Soldier", StringComparison.OrdinalIgnoreCase) ||
-                            ctrlName.Contains("Soldier", StringComparison.OrdinalIgnoreCase))
-                        {
-                            animator = an;
-                            break;
-                        }
-                    }
-                    if (animator == null && allAnims.Length > 0) animator = allAnims[0];
-                    // Destroy the other variant rigs (e.g. Mutant_3) — but not an ancestor of the soldier rig.
-                    if (animator != null)
-                    {
-                        foreach (var an in allAnims)
-                        {
-                            if (an == animator) continue;
-                            if (animator.transform.IsChildOf(an.transform)) continue; // shared parent, keep
-                            UnityEngine.Object.Destroy(an.gameObject);
-                        }
-                    }
-                    if (animator == null)
-                    {
-                        animator = visual.AddComponent<Animator>();
-                    }
-
-                    // Keep the soldier's OWN controller and avatar: those clips already animate this exact
-                    // generic mixamorig rig when the NPC is alive in-game. Do NOT null the avatar and do NOT
-                    // swap in the first-person "Player" controller (its clips are humanoid-muscle, authored
-                    // against ViewModelRiggedAvatar — playing them on this generic rig leaves it in bind pose).
-                    // Only fall back to the Player controller if the clone somehow shipped without one.
-                    if (animator.runtimeAnimatorController == null &&
-                        PlayerMovement.instance != null && PlayerMovement.instance.animator != null &&
-                        PlayerMovement.instance.animator.runtimeAnimatorController != null)
-                    {
-                        animator.runtimeAnimatorController = PlayerMovement.instance.animator.runtimeAnimatorController;
-                        MelonLogger.Warning($"[sync] clone had no controller — fell back to '{animator.runtimeAnimatorController.name}'");
-                    }
-
-                    animator.applyRootMotion = false;
-                    animator.cullingMode = AnimatorCullingMode.AlwaysAnimate;
-
-                    // The game's NPC locomotion clips carry AnimationEvents (footsteps, etc.) that call
-                    // methods on the NPC script we strip off the doll. Idle has none, but the walk/run
-                    // states do — so the moment a remote player MOVES, those events fire into a missing
-                    // receiver and hard-crash IL2CPP. Clear the events so the doll can safely animate.
-                    NeutralizeAnimationEvents(animator);
-
-                    // Prevent mesh culling when the camera turns.
-                    foreach (var smr in visual.GetComponentsInChildren<SkinnedMeshRenderer>(true))
-                    {
-                        smr.updateWhenOffscreen = true;
-                    }
-
-                    // Keep the soldier's native textures — no identity tint here. The doll is only
-                    // recolored while its player is DOWNED (see SetAvatarsDowned).
-
-                    // Activate BEFORE initializing the Animator — Rebind()/parameter init are no-ops on an
-                    // inactive Animator (the tell was parameterCount==0, active==False). The soldier prefab
-                    // ships with its rigged body child DISABLED, so activating only `visual` leaves the
-                    // Animator's own GameObject inactive-in-hierarchy. Walk the Animator's ancestor chain and
-                    // activate every link so anim.gameObject.activeInHierarchy becomes true and it initializes.
-                    visual.SetActive(true);
-                    for (var t = animator.transform; t != null; t = t.parent)
-                        t.gameObject.SetActive(true);
-                    try
-                    {
-                        animator.Rebind();
-                        animator.Update(0f);
-                    }
-                    catch (Exception) {}
-
-                    MelonLogger.Msg($"[sync] Avatar Animator: ctrl={(animator.runtimeAnimatorController != null ? animator.runtimeAnimatorController.name : "<null>")} params={animator.parameterCount}");
-                    MelonLogger.Msg($"[sync] successfully instantiated 3D character model '{visualTemplate.name}' for peer {key}");
-                    return root;
-                }
-                catch (Exception e)
-                {
-                    MelonLogger.Warning($"[sync] failed to instantiate visual model template '{visualTemplate.name}': {e.Message} — falling back to silhouette");
-                }
+                MelonLogger.Msg($"[sync] successfully instantiated 3D character model for peer {key}");
+                return root;
             }
 
             // 3. Fallback: lightweight colored silhouette if no 3D template available
@@ -1053,6 +954,119 @@ namespace IronBlightMP.Sync
             headPart.name = "SilhouetteHead";
 
             return root;
+        }
+
+        /// <summary>Clone the rigged soldier model under <paramref name="parent"/>, strip its AI, select the
+        /// soldier animator (destroying sibling variant rigs), keep its native controller/avatar, and
+        /// activate + initialize the Animator. Returns the instantiated visual (null if no template / on
+        /// failure) and its Animator. Shared by the remote-player doll and the local shadow-caster body.</summary>
+        internal static GameObject BuildVisualModel(Transform parent, out Animator animator)
+        {
+            animator = null;
+            var visualTemplate = FindVisualModelTemplate();
+            if (visualTemplate == null) return null;
+
+            try
+            {
+                var visual = UnityEngine.Object.Instantiate(visualTemplate, parent);
+                visual.name = "VisualModel";
+                visual.transform.localPosition = Vector3.zero;
+                visual.transform.localRotation = Quaternion.identity;
+                visual.transform.localScale = Vector3.one;
+
+                // Strip the game's AI/logic components while the clone is still INACTIVE, so their
+                // Awake/OnEnable never runs (a live NavMeshAgent/NPC would register this doll as a
+                // real enemy for a frame). The Animator + mixamorig skeleton + SkinnedMeshRenderer
+                // are left untouched.
+                visual.SetActive(false);
+                StripNpcLogic(visual);
+
+                // The NPC_Soldier prefab BUNDLES multiple body variants as sibling rigs — a Mutant_3
+                // body (ctrl "Ranged Mutant") and the Soldier_Pistol_Rigged body (its own animator,
+                // ctrl "Soldier_Pistol"). Pick the soldier's animator, then destroy every other variant
+                // rig so we don't render/animate a mutant stacked on the soldier.
+                var allAnims = visual.GetComponentsInChildren<Animator>(true);
+                foreach (var an in allAnims)
+                {
+                    string ctrlName = an.runtimeAnimatorController != null ? an.runtimeAnimatorController.name : "";
+                    if (an.gameObject.name.Contains("Soldier", StringComparison.OrdinalIgnoreCase) ||
+                        ctrlName.Contains("Soldier", StringComparison.OrdinalIgnoreCase))
+                    {
+                        animator = an;
+                        break;
+                    }
+                }
+                if (animator == null && allAnims.Length > 0) animator = allAnims[0];
+                // Destroy the other variant rigs (e.g. Mutant_3) — but not an ancestor of the soldier rig.
+                if (animator != null)
+                {
+                    foreach (var an in allAnims)
+                    {
+                        if (an == animator) continue;
+                        if (animator.transform.IsChildOf(an.transform)) continue; // shared parent, keep
+                        UnityEngine.Object.Destroy(an.gameObject);
+                    }
+                }
+                if (animator == null)
+                {
+                    animator = visual.AddComponent<Animator>();
+                }
+
+                // Keep the soldier's OWN controller and avatar: those clips already animate this exact
+                // generic mixamorig rig when the NPC is alive in-game. Do NOT null the avatar and do NOT
+                // swap in the first-person "Player" controller (its clips are humanoid-muscle, authored
+                // against ViewModelRiggedAvatar — playing them on this generic rig leaves it in bind pose).
+                // Only fall back to the Player controller if the clone somehow shipped without one.
+                if (animator.runtimeAnimatorController == null &&
+                    PlayerMovement.instance != null && PlayerMovement.instance.animator != null &&
+                    PlayerMovement.instance.animator.runtimeAnimatorController != null)
+                {
+                    animator.runtimeAnimatorController = PlayerMovement.instance.animator.runtimeAnimatorController;
+                    MelonLogger.Warning($"[sync] clone had no controller — fell back to '{animator.runtimeAnimatorController.name}'");
+                }
+
+                animator.applyRootMotion = false;
+                animator.cullingMode = AnimatorCullingMode.AlwaysAnimate;
+
+                // The game's NPC locomotion clips carry AnimationEvents (footsteps, etc.) that call
+                // methods on the NPC script we strip off the doll. Idle has none, but the walk/run
+                // states do — so the moment a remote player MOVES, those events fire into a missing
+                // receiver and hard-crash IL2CPP. Clear the events so the doll can safely animate.
+                NeutralizeAnimationEvents(animator);
+
+                // Prevent mesh culling when the camera turns.
+                foreach (var smr in visual.GetComponentsInChildren<SkinnedMeshRenderer>(true))
+                {
+                    smr.updateWhenOffscreen = true;
+                }
+
+                // Keep the soldier's native textures — no identity tint here. The doll is only
+                // recolored while its player is DOWNED (see SetAvatarsDowned).
+
+                // Activate BEFORE initializing the Animator — Rebind()/parameter init are no-ops on an
+                // inactive Animator (the tell was parameterCount==0, active==False). The soldier prefab
+                // ships with its rigged body child DISABLED, so activating only `visual` leaves the
+                // Animator's own GameObject inactive-in-hierarchy. Walk the Animator's ancestor chain and
+                // activate every link so anim.gameObject.activeInHierarchy becomes true and it initializes.
+                visual.SetActive(true);
+                for (var t = animator.transform; t != null; t = t.parent)
+                    t.gameObject.SetActive(true);
+                try
+                {
+                    animator.Rebind();
+                    animator.Update(0f);
+                }
+                catch (Exception) {}
+
+                MelonLogger.Msg($"[sync] Visual model built: ctrl={(animator.runtimeAnimatorController != null ? animator.runtimeAnimatorController.name : "<null>")} params={animator.parameterCount}");
+                return visual;
+            }
+            catch (Exception e)
+            {
+                MelonLogger.Warning($"[sync] failed to instantiate visual model template '{visualTemplate.name}': {e.Message}");
+                animator = null;
+                return null;
+            }
         }
 
         internal static GameObject FindVisualModelTemplate()

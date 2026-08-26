@@ -1,0 +1,175 @@
+using System;
+using UnityEngine;
+using UnityEngine.Rendering;
+using Il2Cpp;
+using MelonLoader;
+
+// Local self-shadow (the "you can't see your own shadow" fix). Iron Blight is first-person: the local
+// Player singleton has NO third-person body mesh in the scene, so neither the player's own flashlight
+// nor scene lights have anything to cast a shadow from — the local player is effectively invisible to
+// the lighting. Remote peers already cast shadows because their doll (PlayerSync) carries the rigged
+// soldier mesh.
+//
+// The fix: clone the SAME rigged soldier the doll uses, follow it to the local player's feet each frame,
+// drive it with the local stance, and set every renderer to ShadowCastingMode.ShadowsOnly — the mesh
+// renders nothing (so it can never clip into the FP camera) but still casts a real, animated shadow.
+//
+// The head-mounted flashlight is co-located with the body, so if the flashlight were allowed to cast the
+// body it would throw a giant blob onto whatever you light up right in front of you (a wall, a map you're
+// reading). So we put the shadow body on a dedicated free layer and remove that layer from the flashlight
+// lights' cullingMask: the flashlight ignores the body entirely, while world/scene lights (cullingMask
+// = Everything) still cast a natural ground/wall shadow for presence. Toggle off with IBMP_NO_SELF_SHADOW=1.
+
+namespace IronBlightMP.Sync
+{
+    internal static class LocalShadowSync
+    {
+        private static readonly bool Disabled =
+            Environment.GetEnvironmentVariable("IBMP_NO_SELF_SHADOW") == "1";
+
+        private static GameObject _shadow;
+        private static Animator _anim;
+        private static float _smoothSpeed;
+        private static readonly int HashMoveSpeed = Animator.StringToHash("MoveSpeed");
+
+        private static int _shadowLayer = -1;    // dedicated free layer the LOCAL flashlight is told to ignore
+        private static bool _flashlightExcluded;  // one-shot: dropped _shadowLayer from the LOCAL flashlight masks
+
+        /// <summary>The dedicated layer the local shadow body lives on. Remote-teammate flashlights (dolls)
+        /// must INCLUDE this layer in their cullingMask so their beam casts your body — that's what lets a
+        /// player see their own shadow when a teammate lights them. Only the LOCAL player's own flashlight
+        /// excludes it (to avoid a self-blob on near surfaces). Resolves the layer on first call.</summary>
+        public static int ShadowLayer => ResolveShadowLayer();
+
+        /// <summary>Spawn (once) and follow the local shadow body to the player's feet. Call every frame.</summary>
+        public static void Tick()
+        {
+            if (Disabled) return;
+
+            var p = Player.instance;
+            // Transient null (load / cutscene / scene swap): just skip — do NOT Clear here or we thrash the
+            // body every flickery frame and it may never stick (this was the client-never-spawned bug).
+            // The real teardown happens in Clear() from OnSceneWasInitialized.
+            if (p == null) return;
+
+            if (_shadow == null)
+            {
+                TrySpawn();
+                if (_shadow == null) return;
+            }
+
+            // Keep the flashlight from casting the co-located body (it resolves after the local player
+            // draws a light, so retry until done).
+            if (!_flashlightExcluded) ExcludeFromFlashlight();
+
+            var t = p.transform;
+
+            // Feet position — Player's transform sits at the CharacterController centre (same math the
+            // doll broadcast uses in PlayerSync.Tick).
+            Vector3 pos = t.position;
+            var cc = p.GetComponent<CharacterController>();
+            if (cc != null)
+                pos.y += (cc.center.y - cc.height * 0.5f) * t.lossyScale.y;
+            _shadow.transform.position = pos;
+
+            // Face the camera's horizontal heading (the Player transform doesn't yaw with the mouse in FPS).
+            float yaw = t.eulerAngles.y;
+            if (Camera.main != null) yaw = Camera.main.transform.eulerAngles.y;
+            _shadow.transform.rotation = Quaternion.Euler(0f, yaw, 0f);
+
+            // Drive locomotion from the local movement state (same blend-tree thresholds as the doll).
+            if (_anim != null && _anim.runtimeAnimatorController != null)
+            {
+                float target = 0f;
+                var pm = PlayerMovement.instance;
+                if (pm != null && (pm.isMoving || pm.isSprinting))
+                    target = pm.isSprinting ? 3.5f : (pm.isCrouch ? 1.0f : 1.8f);
+                _smoothSpeed = Mathf.Lerp(_smoothSpeed, target, Time.deltaTime * 8f);
+                try { _anim.SetFloat(HashMoveSpeed, _smoothSpeed); } catch { }
+            }
+        }
+
+        private static void TrySpawn()
+        {
+            try
+            {
+                var root = new GameObject("IBMP_LocalShadow");
+                var visual = PlayerSync.BuildVisualModel(root.transform, out _anim);
+                if (visual == null)
+                {
+                    // Template not loaded into memory yet — destroy and retry next frame.
+                    UnityEngine.Object.Destroy(root);
+                    return;
+                }
+
+                // Make every renderer shadow-only: casts a shadow, renders no visible pixels. This is what
+                // lets the body sit right on top of the FP camera without ever being seen.
+                foreach (var r in root.GetComponentsInChildren<Renderer>(true))
+                    r.shadowCastingMode = ShadowCastingMode.ShadowsOnly;
+
+                // Move the whole body onto a dedicated layer so we can tell the flashlight to ignore it.
+                int layer = ResolveShadowLayer();
+                if (layer >= 0) SetLayerRecursively(root, layer);
+
+                _shadow = root;
+                _flashlightExcluded = false; // re-apply the flashlight exclusion for this fresh body
+                MelonLogger.Msg($"[shadow] local self-shadow body spawned (ShadowsOnly, layer={layer})");
+            }
+            catch (Exception e)
+            {
+                MelonLogger.Warning("[shadow] spawn failed: " + e.Message);
+            }
+        }
+
+        // Remove the shadow body's layer from the flashlight's (and its fill lights') cullingMask so the
+        // head-mounted beam never casts the co-located body — only world/scene lights do.
+        private static void ExcludeFromFlashlight()
+        {
+            var fl = Flashlight.instance;
+            if (fl == null || _shadowLayer < 0) return;
+            int mask = ~(1 << _shadowLayer);
+            try
+            {
+                if (fl.flashlight != null)      fl.flashlight.cullingMask      &= mask;
+                if (fl.flashPointLight != null) fl.flashPointLight.cullingMask &= mask;
+                if (fl.itemLight != null)       fl.itemLight.cullingMask       &= mask;
+                _flashlightExcluded = true;
+                MelonLogger.Msg($"[shadow] flashlight set to ignore self-shadow layer {_shadowLayer}");
+            }
+            catch (Exception e) { MelonLogger.Warning("[shadow] flashlight exclude failed: " + e.Message); }
+        }
+
+        // First unnamed (free) layer at/above 8; the built-in 0-7 and any named game layers are left alone.
+        private static int ResolveShadowLayer()
+        {
+            if (_shadowLayer >= 0) return _shadowLayer;
+            for (int i = 8; i < 32; i++)
+            {
+                if (string.IsNullOrEmpty(LayerMask.LayerToName(i))) { _shadowLayer = i; break; }
+            }
+            if (_shadowLayer < 0) _shadowLayer = 31; // fallback; worst case the flashlight casts it
+            return _shadowLayer;
+        }
+
+        private static void SetLayerRecursively(GameObject go, int layer)
+        {
+            if (go == null) return;
+            go.layer = layer;
+            for (int i = 0; i < go.transform.childCount; i++)
+            {
+                var child = go.transform.GetChild(i);
+                if (child != null) SetLayerRecursively(child.gameObject, layer);
+            }
+        }
+
+        /// <summary>Destroy the shadow body — call on scene load so it respawns from the new scene's prefabs.</summary>
+        public static void Clear()
+        {
+            if (_shadow != null) UnityEngine.Object.Destroy(_shadow);
+            _shadow = null;
+            _anim = null;
+            _smoothSpeed = 0f;
+            _flashlightExcluded = false;
+        }
+    }
+}

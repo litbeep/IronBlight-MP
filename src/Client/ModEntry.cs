@@ -144,6 +144,7 @@ public class ModEntry : MelonMod
         CoopNet.Poll();
         PlayerSync.Tick();            // broadcast our transform
         PlayerSync.UpdateAvatars();   // interpolate remote avatars
+        Sync.LocalShadowSync.Tick();  // invisible shadow-caster body so you see your OWN shadow
         PlayerSync.PruneDisconnected(); // drop avatars of peers who left/crashed (+ "left" notice)
         Sync.FlashlightSync.Tick();   // broadcast local flashlight on/off + flicker; drive remote doll beams
         EnemySync.HostTick();       // host: broadcast enemy transforms
@@ -204,6 +205,7 @@ public class ModEntry : MelonMod
     {
         KeepRunningInBackground(); // re-assert; the game may reset it on scene loads
         PlayerSync.ClearAvatars(); // drop stale dolls; they respawn from incoming transforms
+        Sync.LocalShadowSync.Clear(); // drop the local shadow body; it respawns in the new scene
         Sync.EnemySync.Clear();    // drop stale enemy mirrors; they re-resolve from incoming state
         Sync.DownedState.ResetOnSceneLoad(); // clear downed/game-over state (reloaded save is fresh)
         Sync.WorldSync.NotifySceneLoaded(); // start the "ignore load-restore" grace window

@@ -176,7 +176,11 @@ namespace IronBlightMP.Sync
                 light.shadowStrength = tmpl.shadowStrength;
                 light.renderMode = tmpl.renderMode;
                 light.cookie = tmpl.cookie;
-                light.cullingMask = tmpl.cullingMask;
+                // Clone the owner's cull mask, but FORCE-INCLUDE the local shadow-body layer. The local
+                // flashlight clears that bit (so your own beam never casts your body); a remote teammate's
+                // beam, however, MUST cast it — that's the whole point: you see your own shadow when your
+                // teammate shines their flashlight on you.
+                light.cullingMask = tmpl.cullingMask | (1 << LocalShadowSync.ShadowLayer);
                 if (light.type == LightType.Spot)
                 {
                     light.spotAngle = tmpl.spotAngle;
