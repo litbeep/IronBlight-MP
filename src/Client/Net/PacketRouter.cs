@@ -120,7 +120,65 @@ namespace IronBlightMP.Net
                 case PacketType.PlayerDamage:
                 {
                     float amount = reader.GetFloat();
-                    if (!isHost && Il2Cpp.Player.instance != null) Il2Cpp.Player.instance.TakeDamage(amount);
+                    int targetPeer = reader.AvailableBytes >= 4 ? reader.GetInt() : 0;
+                    if (isHost)
+                    {
+                        if (targetPeer == 0)
+                        {
+                            if (Il2Cpp.Player.instance != null) Il2Cpp.Player.instance.TakeDamage(amount);
+                        }
+                        else
+                        {
+                            // Forward damage to the intended client peer
+                            CoopNet.SendPlayerDamage(amount, targetPeer);
+                        }
+                    }
+                    else
+                    {
+                        if (Il2Cpp.Player.instance != null) Il2Cpp.Player.instance.TakeDamage(amount);
+                    }
+                    break;
+                }
+                case PacketType.SurfaceDecal:
+                {
+                    byte surfaceType = reader.GetByte();
+                    float px = reader.GetFloat(), py = reader.GetFloat(), pz = reader.GetFloat();
+                    float nx = reader.GetFloat(), ny = reader.GetFloat(), nz = reader.GetFloat();
+                    float sx = reader.GetFloat(), sy = reader.GetFloat(), sz = reader.GetFloat();
+                    var pos = new UnityEngine.Vector3(px, py, pz);
+                    var norm = new UnityEngine.Vector3(nx, ny, nz);
+                    var size = new UnityEngine.Vector3(sx, sy, sz);
+                    Sync.DecalSync.ApplyRemoteSurfaceDecal(surfaceType, pos, norm, size);
+                    if (isHost)
+                    {
+                        CoopNet.SendSurfaceDecal(surfaceType, pos, norm, size);
+                    }
+                    break;
+                }
+                case PacketType.WallBloodDecal:
+                {
+                    float px = reader.GetFloat(), py = reader.GetFloat(), pz = reader.GetFloat();
+                    float nx = reader.GetFloat(), ny = reader.GetFloat(), nz = reader.GetFloat();
+                    var pos = new UnityEngine.Vector3(px, py, pz);
+                    var norm = new UnityEngine.Vector3(nx, ny, nz);
+                    Sync.DecalSync.ApplyRemoteWallBloodDecal(pos, norm);
+                    if (isHost)
+                    {
+                        CoopNet.SendWallBloodDecal(pos, norm);
+                    }
+                    break;
+                }
+                case PacketType.ExplosionDecal:
+                {
+                    float px = reader.GetFloat(), py = reader.GetFloat(), pz = reader.GetFloat();
+                    float rx = reader.GetFloat(), ry = reader.GetFloat(), rz = reader.GetFloat(), rw = reader.GetFloat();
+                    var pos = new UnityEngine.Vector3(px, py, pz);
+                    var rot = new UnityEngine.Quaternion(rx, ry, rz, rw);
+                    Sync.DecalSync.ApplyRemoteExplosionDecal(pos, rot);
+                    if (isHost)
+                    {
+                        CoopNet.SendExplosionDecal(pos, rot);
+                    }
                     break;
                 }
                 case PacketType.NpcDamage:

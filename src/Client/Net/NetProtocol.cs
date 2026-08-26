@@ -38,5 +38,8 @@ namespace IronBlightMP.Net
         Cutscene = 17,          // either → other: cutscene play(0)/stop(1) — shared story beats
         PlayerName = 18,        // either → other: sender's display name (Steam name), exchanged at handshake
         PlayerLeave = 19,       // either → other: "I'm leaving" — instant clean-disconnect notice
+        SurfaceDecal = 20,      // either → other: bullet hole decal (surfaceType, pos, normal, holeSize)
+        WallBloodDecal = 21,    // either → other: wall blood splatter decal (pos, normal)
+        ExplosionDecal = 22,    // either → other: explosion decal (pos, rot)
     }
 }

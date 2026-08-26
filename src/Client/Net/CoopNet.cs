@@ -185,12 +185,46 @@ namespace IronBlightMP.Net
             ToServer(w, true);
         }
 
-        public static void SendPlayerDamage(float amount)
+        public static void SendPlayerDamage(float amount, int targetPeerId = 0)
         {
-            if (!HostActive) return;
+            if (!_running) return;
             var w = new NetDataWriter();
-            w.Put((byte)PacketType.PlayerDamage); w.Put(amount);
-            ToAll(w, true);
+            w.Put((byte)PacketType.PlayerDamage);
+            w.Put(amount);
+            w.Put(targetPeerId);
+            Either(w, true);
+        }
+
+        public static void SendSurfaceDecal(byte surfaceType, UnityEngine.Vector3 pos, UnityEngine.Vector3 normal, UnityEngine.Vector3 holeSize)
+        {
+            if (!_running) return;
+            var w = new NetDataWriter();
+            w.Put((byte)PacketType.SurfaceDecal);
+            w.Put(surfaceType);
+            w.Put(pos.x); w.Put(pos.y); w.Put(pos.z);
+            w.Put(normal.x); w.Put(normal.y); w.Put(normal.z);
+            w.Put(holeSize.x); w.Put(holeSize.y); w.Put(holeSize.z);
+            Either(w, true);
+        }
+
+        public static void SendWallBloodDecal(UnityEngine.Vector3 position, UnityEngine.Vector3 normal)
+        {
+            if (!_running) return;
+            var w = new NetDataWriter();
+            w.Put((byte)PacketType.WallBloodDecal);
+            w.Put(position.x); w.Put(position.y); w.Put(position.z);
+            w.Put(normal.x); w.Put(normal.y); w.Put(normal.z);
+            Either(w, true);
+        }
+
+        public static void SendExplosionDecal(UnityEngine.Vector3 pos, UnityEngine.Quaternion rot)
+        {
+            if (!_running) return;
+            var w = new NetDataWriter();
+            w.Put((byte)PacketType.ExplosionDecal);
+            w.Put(pos.x); w.Put(pos.y); w.Put(pos.z);
+            w.Put(rot.x); w.Put(rot.y); w.Put(rot.z); w.Put(rot.w);
+            Either(w, true);
         }
 
         public static void SendNpcDamage(string spawnerGuid, float amount)

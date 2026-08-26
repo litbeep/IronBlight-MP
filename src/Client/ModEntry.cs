@@ -205,6 +205,15 @@ public class ModEntry : MelonMod
         Sync.SceneSync.NotifyLocalScene(sceneName); // tell the peer which scene we're now in
         LoggerInstance.Msg($"Scene initialized: '{sceneName}' (build {buildIndex})");
 
+        for (int i = 0; i < 32; i++)
+        {
+            string lName = UnityEngine.LayerMask.LayerToName(i);
+            if (!string.IsNullOrEmpty(lName))
+            {
+                LoggerInstance.Msg($"  [layer] Layer {i} = '{lName}'");
+            }
+        }
+
         // Interop probe: touch a real game singleton to confirm we can read game state.
         try
         {

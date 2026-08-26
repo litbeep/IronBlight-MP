@@ -39,6 +39,26 @@ namespace IronBlightMP.Sync
         }
 
         private static readonly Dictionary<int, Avatar> _avatars = new Dictionary<int, Avatar>();
+        // Native pointer of avatar DamageableObject -> peer key (for friendly-fire hit detection)
+        private static readonly Dictionary<IntPtr, int> _avatarDamageables = new Dictionary<IntPtr, int>();
+
+        public static void RegisterAvatarDamageable(DamageableObject dmg, int key)
+        {
+            if (dmg != null) _avatarDamageables[dmg.Pointer] = key;
+        }
+
+        public static void UnregisterAvatarDamageable(DamageableObject dmg)
+        {
+            if (dmg != null) _avatarDamageables.Remove(dmg.Pointer);
+        }
+
+        public static bool TryGetAvatarPeer(DamageableObject dmg, out int peerKey)
+        {
+            peerKey = 0;
+            if (dmg == null) return false;
+            return _avatarDamageables.TryGetValue(dmg.Pointer, out peerKey);
+        }
+
         // Peers we've announced a "joined" message for. Kept ACROSS scene loads (which destroy/respawn
         // avatars) so re-spawning a doll in a new scene doesn't re-fire "joined"; cleared only when a peer
         // actually leaves or the local session ends.
@@ -377,6 +397,7 @@ namespace IronBlightMP.Sync
             foreach (var a in _avatars.Values)
                 if (a.Go != null) UnityEngine.Object.Destroy(a.Go);
             _avatars.Clear();
+            _avatarDamageables.Clear();
         }
 
         /// <summary>Nearest remote-avatar position to <paramref name="from"/>. False if no avatars.</summary>
@@ -795,32 +816,64 @@ namespace IronBlightMP.Sync
             return null;
         }
 
+        private static int GetShootableLayer()
+        {
+            int npcLayer = LayerMask.NameToLayer("NPC");
+            if (npcLayer >= 0) return npcLayer;
+            return 6; // Default NPC layer in Iron Blight
+        }
+
         private static GameObject CreateDoll(int key, out Animator animator)
         {
             animator = null;
             var root = new GameObject("IBMP_RemotePlayer_" + key);
             root.tag = "Player";
-            int playerLayer = Player.instance != null ? Player.instance.gameObject.layer : 0;
-            root.layer = playerLayer;
+            int hitLayer = GetShootableLayer();
+            root.layer = hitLayer;
+            MelonLogger.Msg($"[sync] Avatar hit layer resolved to {hitLayer} (shootLayers mask={(GunHandler.instance != null ? GunHandler.instance.shootLayers.value : 0)})");
 
-            // 1. Perception trigger collider (Body node for NPC targeting & combat)
+            // 1. Perception and combat hit colliders (Body and Head nodes for NPC targeting & friendly fire)
             var body = new GameObject("Body");
             body.transform.SetParent(root.transform, false);
             body.transform.localPosition = new Vector3(0f, 0.9f, 0f);
             body.tag = "Player";
-            body.layer = playerLayer;
+            body.layer = hitLayer;
 
             var col = body.AddComponent<CapsuleCollider>();
             col.center = Vector3.zero;
             col.height = 1.8f;
-            col.radius = 0.35f;
-            col.isTrigger = true;
+            col.radius = 0.4f;
+            col.isTrigger = false;
+
+            var surf = body.AddComponent<Surface>();
+            surf.surfaceType = Surface.Type.flesh;
+
+            var dmg = body.AddComponent<DamageableObject>();
+            dmg.baseHealth = 100f;
+            dmg.health = 100f;
+            dmg.damageMult = 1.0f;
+            RegisterAvatarDamageable(dmg, key);
 
             var head = new GameObject("Head");
             head.transform.SetParent(root.transform, false);
             head.transform.localPosition = new Vector3(0f, 1.7f, 0f);
             head.tag = "Player";
-            head.layer = playerLayer;
+            head.layer = hitLayer;
+
+            var headCol = head.AddComponent<SphereCollider>();
+            headCol.center = Vector3.zero;
+            headCol.radius = 0.28f;
+            headCol.isTrigger = false;
+
+            var headSurf = head.AddComponent<Surface>();
+            headSurf.surfaceType = Surface.Type.flesh;
+
+            var headDmg = head.AddComponent<DamageableObject>();
+            headDmg.baseHealth = 100f;
+            headDmg.health = 100f;
+            headDmg.isHead = true;
+            headDmg.damageMult = 2.0f;
+            RegisterAvatarDamageable(headDmg, key);
 
             // 2. Opt-in visual model extraction: find rigged visual mesh in memory
             var visualTemplate = FindVisualModelTemplate();
@@ -992,7 +1045,7 @@ namespace IronBlightMP.Sync
                             if (name.Contains("Soldier", StringComparison.OrdinalIgnoreCase))
                             {
                                 _cachedTemplate = go;
-                                MelonLogger.Msg($"[sync] Selected Soldier character template: '{go.name}'");
+                                MelonLogger.Msg($"[sync] Selected Soldier character template: '{go.name}', layer={go.layer} ('{LayerMask.LayerToName(go.layer)}')");
                                 return go;
                             }
                             if (fallbackChar == null) fallbackChar = go;
@@ -1020,7 +1073,9 @@ namespace IronBlightMP.Sync
                 if (typeName == "NPC" || typeName == "NavMeshAgent" || typeName == "CharacterController" ||
                     typeName == "NPCProjectile" || typeName == "AudioSource" || typeName == "NPCProjectilePool" ||
                     typeName == "Camera" || typeName == "AudioListener" || typeName == "Light" ||
-                    typeName == "PlayableDirector")
+                    typeName == "PlayableDirector" || typeName == "DamageableObject" || typeName == "Surface" ||
+                    typeName == "Collider" || typeName == "CapsuleCollider" || typeName == "BoxCollider" ||
+                    typeName == "SphereCollider" || typeName == "MeshCollider" || typeName == "Rigidbody")
                 {
                     UnityEngine.Object.Destroy(comp);
                 }
