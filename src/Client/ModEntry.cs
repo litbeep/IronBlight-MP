@@ -47,6 +47,10 @@ public class ModEntry : MelonMod
         }
         LoggerInstance.Msg($"Harmony sanity: {n} game method(s) patched by IronBlight-MP.");
 
+        // Manually patch the curated gameplay input handlers that must be swallowed while the co-op
+        // pause menu is open (one shared prefix over the whole list — see CoopPauseInputBlock).
+        Hooks.CoopPauseInputBlock.Apply(HarmonyInstance);
+
         // Mode can be forced via IBMP_MODE env / cfg "mode=" (host|client|loopback|steamhost|steamclient|off)
         // for dev, but by DEFAULT the mod is a live Steam host: it opens a friends-only lobby so friends can
         // invite/join at any time with zero config. Accepting an invite switches us to a client (see
