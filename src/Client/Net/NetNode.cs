@@ -101,6 +101,15 @@ namespace IronBlightMP.Net
             _mgr.SendToAll(writer, dm);
         }
 
+        /// <summary>Host side: relay to every connected client EXCEPT the one it came from
+        /// (so an originating client doesn't receive its own action echoed back).</summary>
+        public void SendToAllExcept(int exceptPeerId, NetDataWriter writer, DeliveryMethod dm = DeliveryMethod.ReliableOrdered)
+        {
+            // NetManager enumerates its connected peers.
+            foreach (var p in _mgr)
+                if (p.Id != exceptPeerId) p.Send(writer, dm);
+        }
+
         /// <summary>Force queued reliable packets onto the wire NOW (LiteNetLib otherwise defers them to
         /// its next update tick). Used before Stop() so a PlayerLeave actually gets sent.</summary>
         public void Flush()

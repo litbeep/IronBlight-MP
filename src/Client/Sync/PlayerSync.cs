@@ -59,6 +59,23 @@ namespace IronBlightMP.Sync
             return _avatarDamageables.TryGetValue(dmg.Pointer, out peerKey);
         }
 
+        public static GameObject FindAnyAvatar()
+        {
+            foreach (var kvp in _avatars)
+            {
+                if (kvp.Value != null && kvp.Value.Go != null)
+                    return kvp.Value.Go;
+            }
+            return null;
+        }
+
+        public static GameObject FindAvatar(int peerKey)
+        {
+            if (_avatars.TryGetValue(peerKey, out Avatar a) && a != null && a.Go != null)
+                return a.Go;
+            return null;
+        }
+
         // Peers we've announced a "joined" message for. Kept ACROSS scene loads (which destroy/respawn
         // avatars) so re-spawning a doll in a new scene doesn't re-fire "joined"; cleared only when a peer
         // actually leaves or the local session ends.

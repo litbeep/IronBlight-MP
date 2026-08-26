@@ -46,6 +46,22 @@ namespace IronBlightMP.Net
             if (_steam) SteamTransport.SendToAll(w.CopyData(), reliable);
             else _host?.SendToAll(w, reliable ? DeliveryMethod.ReliableOrdered : DeliveryMethod.Sequenced);
         }
+        // Host-side relay of a client's action to the OTHER clients (never back to the origin).
+        // exceptPeerId is the transport peer id the packet arrived on.
+        private static void ToAllExcept(int exceptPeerId, NetDataWriter w, bool reliable)
+        {
+            // Steam transport is single-client today; the only peer is the origin, so relaying
+            // "all except origin" is a no-op. Revisit when Steam supports >2 peers.
+            if (_steam) return;
+            _host?.SendToAllExcept(exceptPeerId, w, reliable ? DeliveryMethod.ReliableOrdered : DeliveryMethod.Sequenced);
+        }
+        // Send a built packet: exceptPeerId < 0 = normal origination (Either); >= 0 = host relay
+        // that skips the originating peer.
+        private static void Deliver(NetDataWriter w, bool reliable, int exceptPeerId)
+        {
+            if (exceptPeerId >= 0) ToAllExcept(exceptPeerId, w, reliable);
+            else Either(w, reliable);
+        }
         // "Either → other": client sends to the host, host sends to all clients.
         private static void Either(NetDataWriter w, bool reliable)
         {
@@ -225,6 +241,38 @@ namespace IronBlightMP.Net
             w.Put(pos.x); w.Put(pos.y); w.Put(pos.z);
             w.Put(rot.x); w.Put(rot.y); w.Put(rot.z); w.Put(rot.w);
             Either(w, true);
+        }
+
+        // sourceKey identifies the shooter's avatar so >2 players can route the spawn to the
+        // right doll. 0 = "the direct sender" (receiver falls back to the transport peer id, which
+        // is correct for 2-player). The host re-stamps this with the origin peer id when relaying.
+        // exceptPeerId: pass the origin transport peer id when the HOST is relaying, so the packet
+        // isn't echoed back to the client that fired it (default -1 = normal origination).
+        public static void SendCasingEjection(byte casingType, UnityEngine.Vector3 pos, UnityEngine.Quaternion rot, UnityEngine.Vector3 vel, UnityEngine.Vector3 angVel, int sourceKey = 0, int exceptPeerId = -1)
+        {
+            if (!_running) return;
+            var w = new NetDataWriter();
+            w.Put((byte)PacketType.CasingEjection);
+            w.Put(casingType);
+            w.Put(pos.x); w.Put(pos.y); w.Put(pos.z);
+            w.Put(rot.x); w.Put(rot.y); w.Put(rot.z); w.Put(rot.w);
+            w.Put(vel.x); w.Put(vel.y); w.Put(vel.z);
+            w.Put(angVel.x); w.Put(angVel.y); w.Put(angVel.z);
+            w.Put(sourceKey);
+            Deliver(w, false, exceptPeerId); // Unreliable sequenced or fast UDP
+        }
+
+        public static void SendMagazineEjection(bool isExtended, UnityEngine.Vector3 pos, UnityEngine.Quaternion rot, UnityEngine.Vector3 vel, int sourceKey = 0, int exceptPeerId = -1)
+        {
+            if (!_running) return;
+            var w = new NetDataWriter();
+            w.Put((byte)PacketType.MagazineEjection);
+            w.Put(isExtended);
+            w.Put(pos.x); w.Put(pos.y); w.Put(pos.z);
+            w.Put(rot.x); w.Put(rot.y); w.Put(rot.z); w.Put(rot.w);
+            w.Put(vel.x); w.Put(vel.y); w.Put(vel.z);
+            w.Put(sourceKey);
+            Deliver(w, true, exceptPeerId);
         }
 
         public static void SendNpcDamage(string spawnerGuid, float amount)

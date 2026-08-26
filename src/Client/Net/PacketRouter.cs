@@ -181,6 +181,48 @@ namespace IronBlightMP.Net
                     }
                     break;
                 }
+                case PacketType.CasingEjection:
+                {
+                    byte casingType = reader.GetByte();
+                    float px = reader.GetFloat(), py = reader.GetFloat(), pz = reader.GetFloat();
+                    float rx = reader.GetFloat(), ry = reader.GetFloat(), rz = reader.GetFloat(), rw = reader.GetFloat();
+                    float vx = reader.GetFloat(), vy = reader.GetFloat(), vz = reader.GetFloat();
+                    float avx = reader.GetFloat(), avy = reader.GetFloat(), avz = reader.GetFloat();
+                    var pos = new UnityEngine.Vector3(px, py, pz);
+                    var rot = new UnityEngine.Quaternion(rx, ry, rz, rw);
+                    var vel = new UnityEngine.Vector3(vx, vy, vz);
+                    var angVel = new UnityEngine.Vector3(avx, avy, avz);
+                    int srcKey = reader.AvailableBytes >= 4 ? reader.GetInt() : 0;
+                    // 0 = "direct sender"; resolve to the transport peer id so the spawn attaches
+                    // to the shooter's avatar (correct for 2-player and for host<->client direct).
+                    int routeKey = srcKey != 0 ? srcKey : peerId;
+                    Sync.EjectionSync.ApplyRemoteCasing(routeKey, casingType, pos, rot, vel, angVel);
+                    if (isHost)
+                    {
+                        // Relay to the OTHER clients (never back to the origin peerId), stamping the
+                        // origin's key so downstream clients can still identify the shooter.
+                        CoopNet.SendCasingEjection(casingType, pos, rot, vel, angVel, routeKey, peerId);
+                    }
+                    break;
+                }
+                case PacketType.MagazineEjection:
+                {
+                    bool isExtended = reader.GetBool();
+                    float px = reader.GetFloat(), py = reader.GetFloat(), pz = reader.GetFloat();
+                    float rx = reader.GetFloat(), ry = reader.GetFloat(), rz = reader.GetFloat(), rw = reader.GetFloat();
+                    float vx = reader.GetFloat(), vy = reader.GetFloat(), vz = reader.GetFloat();
+                    var pos = new UnityEngine.Vector3(px, py, pz);
+                    var rot = new UnityEngine.Quaternion(rx, ry, rz, rw);
+                    var vel = new UnityEngine.Vector3(vx, vy, vz);
+                    int magSrcKey = reader.AvailableBytes >= 4 ? reader.GetInt() : 0;
+                    int magRouteKey = magSrcKey != 0 ? magSrcKey : peerId;
+                    Sync.EjectionSync.ApplyRemoteMagazine(magRouteKey, isExtended, pos, rot, vel);
+                    if (isHost)
+                    {
+                        CoopNet.SendMagazineEjection(isExtended, pos, rot, vel, magRouteKey, peerId);
+                    }
+                    break;
+                }
                 case PacketType.NpcDamage:
                 {
                     string guid = reader.GetString();

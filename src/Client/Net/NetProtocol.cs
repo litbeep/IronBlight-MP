@@ -41,5 +41,7 @@ namespace IronBlightMP.Net
         SurfaceDecal = 20,      // either → other: bullet hole decal (surfaceType, pos, normal, holeSize)
         WallBloodDecal = 21,    // either → other: wall blood splatter decal (pos, normal)
         ExplosionDecal = 22,    // either → other: explosion decal (pos, rot)
+        CasingEjection = 23,    // either → other: weapon casing ejected (casingType, pos, rot, vel, angVel)
+        MagazineEjection = 24,  // either → other: weapon magazine dropped (isExtended, pos, rot, vel)
     }
 }

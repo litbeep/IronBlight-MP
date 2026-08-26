@@ -202,6 +202,7 @@ public class ModEntry : MelonMod
         Sync.EnemySync.Clear();    // drop stale enemy mirrors; they re-resolve from incoming state
         Sync.DownedState.ResetOnSceneLoad(); // clear downed/game-over state (reloaded save is fresh)
         Sync.WorldSync.NotifySceneLoaded(); // start the "ignore load-restore" grace window
+        Sync.EjectionSync.ClearOnSceneLoad(); // reset casing/magazine object pools
         Sync.SceneSync.NotifyLocalScene(sceneName); // tell the peer which scene we're now in
         LoggerInstance.Msg($"Scene initialized: '{sceneName}' (build {buildIndex})");
 
