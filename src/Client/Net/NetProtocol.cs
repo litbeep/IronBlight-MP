@@ -36,5 +36,7 @@ namespace IronBlightMP.Net
         ItemPickup = 15,        // either → other: a world loot item was taken (ObjectStateSave GUID)
         PlayerScene = 16,       // either → other: which scene I'm now in (co-location gating)
         Cutscene = 17,          // either → other: cutscene play(0)/stop(1) — shared story beats
+        PlayerName = 18,        // either → other: sender's display name (Steam name), exchanged at handshake
+        PlayerLeave = 19,       // either → other: "I'm leaving" — instant clean-disconnect notice
     }
 }

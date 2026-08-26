@@ -62,6 +62,7 @@ namespace IronBlightMP.Net
             {
                 if (!_isHost) _serverPeer = null;
                 Log($"peer disconnected: {info.Reason}");
+                Sync.PlayerSync.RemovePeer(peer.Id);   // instant avatar removal + "left" notice
             };
 
             _listener.NetworkErrorEvent += (endPoint, error) =>
@@ -98,6 +99,14 @@ namespace IronBlightMP.Net
         public void SendToAll(NetDataWriter writer, DeliveryMethod dm = DeliveryMethod.ReliableOrdered)
         {
             _mgr.SendToAll(writer, dm);
+        }
+
+        /// <summary>Force queued reliable packets onto the wire NOW (LiteNetLib otherwise defers them to
+        /// its next update tick). Used before Stop() so a PlayerLeave actually gets sent.</summary>
+        public void Flush()
+        {
+            if (!IsRunning) return;
+            _mgr.TriggerUpdate();   // wake the logic loop to push queued reliable packets out immediately
         }
 
         public void Stop()

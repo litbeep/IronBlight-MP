@@ -34,9 +34,26 @@ namespace IronBlightMP.Sync
             public float AttackAnimTimer;
             public string CachedGunshotSound;
             public bool EffectsInitialized;
+
+            public float LastSeen;   // Time.time of the most recent transform from this peer (heartbeat)
         }
 
         private static readonly Dictionary<int, Avatar> _avatars = new Dictionary<int, Avatar>();
+        // Peers we've announced a "joined" message for. Kept ACROSS scene loads (which destroy/respawn
+        // avatars) so re-spawning a doll in a new scene doesn't re-fire "joined"; cleared only when a peer
+        // actually leaves or the local session ends.
+        private static readonly HashSet<int> _knownPeers = new HashSet<int>();
+        // peer key → display name (Steam name), exchanged at handshake so join/leave notices can name them.
+        private static readonly Dictionary<int, string> _peerNames = new Dictionary<int, string>();
+        // peer key → Time.time first seen. The "joined" notice is DEFERRED up to JoinNameGrace so the
+        // (reliable) name packet — which can lag the peer's first unreliable transform — can arrive and
+        // name the notice, instead of racing and announcing a generic "A teammate joined".
+        private static readonly Dictionary<int, float> _seenAt = new Dictionary<int, float>();
+        private const float JoinNameGrace = 2f;
+        // A peer silent for this long is treated as disconnected (covers hard crashes, which never send a
+        // clean close). Transforms broadcast ~20 Hz, so this is many missed heartbeats — generous enough to
+        // ride out brief scene-load / network stalls without a false "left".
+        private const float DisconnectTimeout = 8f;
         private static float _lastSend;
         private const float SendInterval = 0.05f; // ~20 Hz
 
@@ -109,10 +126,117 @@ namespace IronBlightMP.Sync
                 a.Go.transform.position = pos;
                 a.Go.transform.rotation = Quaternion.Euler(0f, yaw, 0f);
                 MelonLogger.Msg($"[sync] spawned remote avatar for peer {key} (hasAnimator={a.Animator != null})");
+                MarkSeen(key);   // starts the deferred, name-aware join announcement
             }
+            a.LastSeen = Time.time;
             a.TargetPos = pos;
             a.TargetYaw = yaw;
             a.Stance = stance;
+        }
+
+        /// <summary>Detect peers that have gone silent (disconnect or crash) and remove their avatars.
+        /// Called every frame. Skipped while legitimately apart / not networked, when no transforms are
+        /// expected, so we don't false-positive during scene transitions.</summary>
+        public static void PruneDisconnected()
+        {
+            if (!CoopNet.IsRunning || SceneSync.Apart) return;
+
+            float now = Time.time;
+            List<int> gone = null;
+            foreach (var kv in _avatars)
+            {
+                if (now - kv.Value.LastSeen > DisconnectTimeout)
+                    (gone ?? (gone = new List<int>())).Add(kv.Key);
+            }
+            if (gone == null) return;
+
+            foreach (int key in gone)
+            {
+                MelonLogger.Msg($"[sync] peer {key} silent {DisconnectTimeout:0}s — treating as disconnected");
+                RemoveAvatar(key);
+            }
+        }
+
+        /// <summary>The peer's Steam display name (from the handshake), or a generic fallback.</summary>
+        private static string PeerNameOr(int key, string fallback)
+            => _peerNames.TryGetValue(key, out string n) && !string.IsNullOrEmpty(n) ? n : fallback;
+
+        /// <summary>Note that we've seen a peer (via avatar spawn or name packet) and (re)evaluate whether
+        /// to announce their join now.</summary>
+        private static void MarkSeen(int key)
+        {
+            if (!_seenAt.ContainsKey(key)) _seenAt[key] = Time.time;
+            TryAnnounceJoin(key);
+        }
+
+        /// <summary>Announce a peer's join exactly once, preferring their real name. Holds off (up to
+        /// JoinNameGrace) until the name arrives; after the grace it falls back to a generic notice.
+        /// Called from MarkSeen and pumped every frame from UpdateAvatars so the grace fallback fires.</summary>
+        private static void TryAnnounceJoin(int key)
+        {
+            if (_knownPeers.Contains(key)) return;
+            bool haveName = _peerNames.ContainsKey(key);
+            float seen = _seenAt.TryGetValue(key, out float t) ? t : Time.time;
+            if (haveName || Time.time - seen > JoinNameGrace)
+            {
+                _knownPeers.Add(key);
+                CoopMessages.Push($"{PeerNameOr(key, "A teammate")} joined the game");
+            }
+        }
+
+        /// <summary>Record a peer's display name (from PlayerName). Often the trigger that finally
+        /// announces their (named) join, since the name usually lands just after the first transform.</summary>
+        public static void SetPeerName(int key, string name)
+        {
+            if (!string.IsNullOrEmpty(name)) _peerNames[key] = name;
+            MarkSeen(key);
+        }
+
+        /// <summary>Remove a peer's avatar + announce their departure. Shared by the heartbeat timeout and
+        /// the explicit PlayerLeave packet.</summary>
+        private static void RemoveAvatar(int key)
+        {
+            bool wasAnnounced = _knownPeers.Contains(key);
+            if (!wasAnnounced && !_avatars.ContainsKey(key)) return; // already gone
+            if (_avatars.TryGetValue(key, out Avatar a) && a.Go != null)
+                UnityEngine.Object.Destroy(a.Go);
+            _avatars.Remove(key);
+            _knownPeers.Remove(key);           // allow a fresh "joined" if they reconnect
+            _seenAt.Remove(key);
+            if (wasAnnounced)                  // only say "left" if we ever announced their "joined"
+                CoopMessages.Push($"{PeerNameOr(key, "A teammate")} left the game");
+            _peerNames.Remove(key);
+        }
+
+        /// <summary>Instant removal — from a PlayerLeave packet or a transport-level disconnect event.
+        /// Idempotent (RemoveAvatar no-ops if the peer is already gone), so the leave packet, the
+        /// transport disconnect, and the heartbeat timeout can all fire without double-announcing.</summary>
+        public static void RemovePeer(int key)
+        {
+            if (!_knownPeers.Contains(key) && !_avatars.ContainsKey(key)) return; // already gone — stay quiet
+            MelonLogger.Msg($"[sync] peer {key} disconnected — removing avatar");
+            RemoveAvatar(key);
+        }
+
+        /// <summary>Our own display name for the handshake exchange (Steam name, else a fallback).</summary>
+        public static string LocalPlayerName()
+        {
+            try
+            {
+                string n = Il2CppSteamworks.SteamClient.Name;
+                if (!string.IsNullOrEmpty(n)) return n;
+            }
+            catch { }
+            return "Player";
+        }
+
+        /// <summary>Full reset when the local co-op session ends (so a later session re-announces joins).</summary>
+        public static void ResetSession()
+        {
+            ClearAvatars();
+            _knownPeers.Clear();
+            _peerNames.Clear();
+            _seenAt.Clear();
         }
 
         // The soldier's native "Humanoid" controller drives its locomotion blend tree from a single
@@ -124,6 +248,10 @@ namespace IronBlightMP.Sync
         /// <summary>Smoothly move avatars toward their latest targets and drive locomotion animations.</summary>
         public static void UpdateAvatars()
         {
+            // Pump deferred join announcements (fires the grace fallback if a name never arrived).
+            if (_seenAt.Count > _knownPeers.Count)
+                foreach (int key in _seenAt.Keys) TryAnnounceJoin(key);
+
             float dt = Time.deltaTime;
             if (dt <= 0f) return;
 
@@ -233,7 +361,14 @@ namespace IronBlightMP.Sync
                 _eventsNeutralized = true;
                 MelonLogger.Msg($"[sync] neutralized {totalEvents} animation event(s) across {clipsCleared} clip(s)");
             }
-            catch (Exception e) { MelonLogger.Warning("[sync] neutralize events: " + e.Message); }
+            catch (Exception)
+            {
+                // AnimationClip.events can't be unstripped on this IL2CPP build, so this best-effort
+                // pass is inert here. That's OK: remote-move crashes are actually prevented by the
+                // per-avatar try/catch in UpdateAvatars. Mark done so we don't retry/spam every spawn.
+                _eventsNeutralized = true;
+                MelonLogger.Msg("[sync] animation-event neutralize unavailable on this build (harmless; UpdateAvatars guard covers it)");
+            }
         }
 
         /// <summary>Destroy all avatars — call on scene load so they respawn in the new scene.</summary>

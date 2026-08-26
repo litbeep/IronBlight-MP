@@ -138,21 +138,40 @@ namespace IronBlightMP.Net
             {
                 for (int i = _connectedClients.Count - 1; i >= 0; i--)
                 {
-                    PumpConnection(_connectedClients[i]);
+                    Connection c = _connectedClients[i];
+                    if (!PumpConnection(c))
+                    {
+                        // Steam invalidated the handle (peer closed/dropped). Close + forget it so we
+                        // stop pumping/sending to a zombie; a reconnect gets a fresh handle + re-accept.
+                        uint cid = c;   // implicit Connection->uint32
+                        MelonLogger.Msg($"[steam] connection {cid} dropped — pruning");
+                        try { SteamNetworkingSockets.Internal.CloseConnection(c, 0, "dropped", false); } catch { }
+                        _connectedClients.RemoveAt(i);
+                        _acceptedConns.Remove(cid);
+                        IronBlightMP.Sync.PlayerSync.RemovePeer(0); // single remote peer → avatar key 0
+                    }
                 }
             }
             else
             {
-                PumpConnection(_clientConn);
+                if (!PumpConnection(_clientConn))
+                {
+                    MelonLogger.Msg("[steam] host connection lost");
+                    IronBlightMP.Sync.PlayerSync.RemovePeer(0);
+                    _running = false;
+                }
             }
         }
 
-        private static void PumpConnection(Connection conn)
+        // Returns false if the connection handle is no longer valid (Steam returns a negative count),
+        // signalling the caller to prune it.
+        private static bool PumpConnection(Connection conn)
         {
             GCHandle pinnedPtrs = GCHandle.Alloc(_msgPtrs, GCHandleType.Pinned);
             try
             {
                 int count = SteamNetworkingSockets.Internal.ReceiveMessagesOnConnection(conn, pinnedPtrs.AddrOfPinnedObject(), MaxMessages);
+                if (count < 0) return false;   // handle invalid → connection is gone
                 for (int i = 0; i < count; i++)
                 {
                     IntPtr pMsg = _msgPtrs[i];
@@ -181,25 +200,30 @@ namespace IronBlightMP.Net
             {
                 pinnedPtrs.Free();
             }
+            return true;
         }
 
         public static void Stop()
         {
             try
             {
+                // linger:true so Steam flushes the pending reliable PlayerLeave before tearing down.
+                // Use the static CloseConnection (not the value-type Connection.Close instance method,
+                // which hits the same il2cpp value-type-instance pitfall as Connection.Id's setter).
                 if (_isHost)
                 {
                     foreach (var c in _connectedClients)
                     {
-                        try { c.Close(false, 0, "Host stopped"); } catch { }
+                        try { SteamNetworkingSockets.Internal.CloseConnection(c, 0, "Host stopped", true); } catch { }
                     }
                     _connectedClients.Clear();
+                    _acceptedConns.Clear();
                     try { SteamNetworkingSockets.Internal.CloseListenSocket(_hostSocket); } catch { }
                     _hostSocket = default;
                 }
                 else
                 {
-                    try { _clientConn.Close(false, 0, "Client stopped"); } catch { }
+                    try { SteamNetworkingSockets.Internal.CloseConnection(_clientConn, 0, "Client stopped", true); } catch { }
                     _clientConn = default;
                 }
             }

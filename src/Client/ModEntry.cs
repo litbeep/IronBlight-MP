@@ -47,15 +47,17 @@ public class ModEntry : MelonMod
         }
         LoggerInstance.Msg($"Harmony sanity: {n} game method(s) patched by IronBlight-MP.");
 
-        // Networking mode is chosen by environment variables so we can launch two
-        // instances in different roles without any in-game UI (temporary — a real
-        // join flow / Steam invite replaces this later):
-        //   IBMP_MODE = host | client | loopback | off   (default: loopback)
-        //   IBMP_HOST = <address to connect to>          (client mode; default 127.0.0.1)
+        // Mode can be forced via IBMP_MODE env / cfg "mode=" (host|client|loopback|steamhost|steamclient|off)
+        // for dev, but by DEFAULT the mod is a live Steam host: it opens a friends-only lobby so friends can
+        // invite/join at any time with zero config. Accepting an invite switches us to a client (see
+        // SteamLobby). If Steam launched us specifically to join a friend (a cold-start connect arg), we
+        // default to a passive client instead of hosting.
+        //   IBMP_HOST = <address to connect to>          (LiteNet client mode; default 127.0.0.1)
         //   IBMP_PORT = <port>                           (default 47600)
-        string mode = (System.Environment.GetEnvironmentVariable("IBMP_MODE") ?? "loopback").ToLowerInvariant();
-        string host = System.Environment.GetEnvironmentVariable("IBMP_HOST") ?? "127.0.0.1";
-        int port = int.TryParse(System.Environment.GetEnvironmentVariable("IBMP_PORT"), out int p) ? p : NetProtocol.DefaultPort;
+        string defaultMode = Net.SteamLobby.WantsColdStartJoin() ? "off" : "steamhost";
+        string mode = Cfg("MODE", defaultMode).ToLowerInvariant();
+        string host = Cfg("HOST", "127.0.0.1");
+        int port = int.TryParse(Cfg("PORT", ""), out int p) ? p : NetProtocol.DefaultPort;
         LoggerInstance.Msg($"[net] startup mode='{mode}' host={host} port={port}");
 
         switch (mode)
@@ -63,12 +65,12 @@ public class ModEntry : MelonMod
             case "host": CoopNet.StartHost(port); break;
             case "client": CoopNet.Connect(host, port); break;
             case "loopback": CoopNet.StartLoopbackSelfTest(port); break;
-            case "steamhost": CoopNet.StartSteamHost(); break;
+            case "steamhost": CoopNet.StartSteamHost(); Net.SteamLobby.CreateHostLobby(); break;
             case "steamclient":
             {
-                string sid = System.Environment.GetEnvironmentVariable("IBMP_STEAM_HOST");
+                string sid = Cfg("STEAM_HOST", "");
                 if (ulong.TryParse(sid, out ulong hostId)) CoopNet.ConnectSteam(hostId);
-                else LoggerInstance.Warning("[net] IBMP_MODE=steamclient needs IBMP_STEAM_HOST=<steamid64>");
+                else LoggerInstance.Warning("[net] steamclient needs steam_host=<steamid64> (IBMP_STEAM_HOST or cfg)");
                 break;
             }
             case "off": LoggerInstance.Msg("[net] networking disabled (IBMP_MODE=off)"); break;
@@ -77,8 +79,53 @@ public class ModEntry : MelonMod
 
         Net.SteamProbe.Log(); // confirm we can call the game's Facepunch Steam from interop
 
-        _autoLoad = System.Environment.GetEnvironmentVariable("IBMP_AUTOLOAD") == "1";
+        // Steam invite / "Join Game" hooks: register in every mode so this process can receive an
+        // invite even if it didn't start as a Steam client (the zero-config join path). Host lobby
+        // creation happens above in the steamhost case.
+        Net.SteamLobby.Init();
+
+        _autoLoad = Cfg("AUTOLOAD", "0") == "1";
         if (_autoLoad) LoggerInstance.Msg("[autoload] enabled — will Continue into the latest save.");
+    }
+
+    // Config resolution: an IBMP_<KEY> environment variable wins (used by the dev launcher scripts);
+    // otherwise fall back to a UserData/IronBlightMP.cfg file of `key = value` lines. The file path lets
+    // the game be launched STRAIGHT FROM STEAM (no cmd-wrapper launch options), which is required for the
+    // Steam overlay to inject — a wrapper makes Steam track the wrong process and skip the overlay.
+    private static System.Collections.Generic.Dictionary<string, string> _fileCfg;
+    private static string Cfg(string key, string def)
+    {
+        string env = System.Environment.GetEnvironmentVariable("IBMP_" + key);
+        if (!string.IsNullOrEmpty(env)) return env;
+        if (_fileCfg == null) _fileCfg = LoadFileCfg();
+        return _fileCfg.TryGetValue(key.ToLowerInvariant(), out string v) ? v : def;
+    }
+
+    private static System.Collections.Generic.Dictionary<string, string> LoadFileCfg()
+    {
+        var d = new System.Collections.Generic.Dictionary<string, string>();
+        try
+        {
+            string path = System.IO.Path.Combine(MelonLoader.Utils.MelonEnvironment.UserDataDirectory, "IronBlightMP.cfg");
+            if (System.IO.File.Exists(path))
+            {
+                foreach (string raw in System.IO.File.ReadAllLines(path))
+                {
+                    string line = raw.Trim();
+                    if (line.Length == 0 || line[0] == '#' || line[0] == ';') continue;
+                    int eq = line.IndexOf('=');
+                    if (eq <= 0) continue;
+                    d[line.Substring(0, eq).Trim().ToLowerInvariant()] = line.Substring(eq + 1).Trim();
+                }
+                MelonLogger.Msg($"[cfg] loaded {d.Count} setting(s) from {path}");
+            }
+            else
+            {
+                MelonLogger.Msg($"[cfg] no config file at {path} (using env vars / defaults)");
+            }
+        }
+        catch (System.Exception e) { MelonLogger.Warning("[cfg] read failed: " + e.Message); }
+        return d;
     }
 
     // LiteNetLib must be pumped on the main thread every frame; its events (and thus our
@@ -86,8 +133,9 @@ public class ModEntry : MelonMod
     public override void OnUpdate()
     {
         CoopNet.Poll();
-        PlayerSync.Tick();          // broadcast our transform
-        PlayerSync.UpdateAvatars(); // interpolate remote avatars
+        PlayerSync.Tick();            // broadcast our transform
+        PlayerSync.UpdateAvatars();   // interpolate remote avatars
+        PlayerSync.PruneDisconnected(); // drop avatars of peers who left/crashed (+ "left" notice)
         EnemySync.HostTick();       // host: broadcast enemy transforms
         EnemySync.UpdateMirrors();  // client: interpolate mirrored enemies
         Sync.ReviveSystem.Tick();   // hold-to-revive a downed teammate
@@ -130,6 +178,7 @@ public class ModEntry : MelonMod
 
     public override void OnGUI()
     {
+        Sync.CoopMessages.OnGUI();  // join/leave notices (top-center, self-expiring)
         Sync.ReviveSystem.OnGUI();  // filling-circle revive indicator
         Sync.DownedState.OnGUI();   // both-down fade-to-black (drawn on top)
         Debugging.DebugMenu.OnGUI(); // F1 in-game debug menu (drawn on top)

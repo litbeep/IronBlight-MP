@@ -109,13 +109,28 @@ namespace IronBlightMP.Net
             _client?.Poll();
         }
 
+        /// <summary>Best-effort "I'm leaving" so peers drop us instantly instead of waiting for the
+        /// heartbeat timeout. Sent reliably right before we tear the connection down; if it doesn't flush
+        /// in time (e.g. a crash never calls this), the peer's heartbeat timeout is the backstop.</summary>
+        public static void SendLeave()
+        {
+            if (!_running) return;
+            var w = new NetDataWriter();
+            w.Put((byte)PacketType.PlayerLeave);
+            Either(w, true);
+        }
+
         public static void Stop()
         {
             if (!_running) return;
+            SendLeave();                 // notify peers before we close…
+            _host?.Flush();              // …and force the reliable leave out before the socket tears down
+            _client?.Flush();            // (Steam side flushes via CloseConnection linger=true in Stop)
             if (_steam) SteamTransport.Stop();
             _client?.Stop();
             _host?.Stop();
             _running = false;
+            IronBlightMP.Sync.PlayerSync.ResetSession(); // drop avatars + re-arm join notices next session
         }
 
         // ---- sends (route through the active transport) ----

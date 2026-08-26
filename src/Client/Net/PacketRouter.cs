@@ -30,6 +30,7 @@ namespace IronBlightMP.Net
                     w.Put((byte)PacketType.HandshakeAck);
                     w.Put("hello from client");
                     reply(w, true);
+                    SendMyName(reply);            // tell the host our display name
                     Sync.SceneSync.OnConnected();
                     break;
                 }
@@ -37,7 +38,19 @@ namespace IronBlightMP.Net
                 {
                     string msg = reader.GetString();
                     log($"got HandshakeAck ('{msg}') — HANDSHAKE COMPLETE");
+                    SendMyName(reply);            // tell the client our display name
                     Sync.SceneSync.OnConnected();
+                    break;
+                }
+                case PacketType.PlayerName:
+                {
+                    string name = reader.GetString();
+                    Sync.PlayerSync.SetPeerName(peerId, name);
+                    break;
+                }
+                case PacketType.PlayerLeave:
+                {
+                    Sync.PlayerSync.RemovePeer(peerId);   // instant, no heartbeat-timeout wait
                     break;
                 }
                 case PacketType.Ping:
@@ -151,6 +164,14 @@ namespace IronBlightMP.Net
                     log($"unknown packet type {(byte)type}");
                     break;
             }
+        }
+
+        private static void SendMyName(Action<NetDataWriter, bool> reply)
+        {
+            var w = new NetDataWriter();
+            w.Put((byte)PacketType.PlayerName);
+            w.Put(Sync.PlayerSync.LocalPlayerName());
+            reply(w, true);   // reliable — must arrive so join/leave notices can name the peer
         }
     }
 }
