@@ -209,7 +209,15 @@ namespace IronBlightMP.Debugging
                     float d = (s.npcInstance.transform.position - pp).sqrMagnitude;
                     if (d < bestDist) { bestDist = d; best = s.npcInstance; }
                 }
-            if (best == null) { MelonLogger.Warning("[dbg] no live NPC nearby"); return; }
+            if (best == null)
+            {
+                MelonLogger.Warning("[dbg] no live NPC nearby — dumping player & movement only:");
+                Sync.PlayerModelProbe.DumpLocalPlayerAndMovement();
+                return;
+            }
+
+            Sync.PlayerModelProbe.DumpLocalPlayerAndMovement();
+            Sync.PlayerModelProbe.DumpSoldierNpc(best.gameObject, "F9 Hotkey Dump");
 
             var anim = best.animator != null ? best.animator : best.GetComponentInChildren<Animator>(true);
             if (anim == null) { MelonLogger.Warning($"[dbg] NPC '{best.name}' has no animator (field or child)"); return; }

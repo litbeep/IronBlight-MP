@@ -67,7 +67,8 @@ namespace IronBlightMP.Net
                 {
                     float x = reader.GetFloat(), y = reader.GetFloat(), z = reader.GetFloat();
                     float yaw = reader.GetFloat();
-                    Sync.PlayerSync.ApplyRemoteTransform(peerId, x, y, z, yaw);
+                    byte stance = reader.AvailableBytes >= 1 ? reader.GetByte() : (byte)0;
+                    Sync.PlayerSync.ApplyRemoteTransform(peerId, x, y, z, yaw, stance);
                     break;
                 }
                 case PacketType.ObjectState:

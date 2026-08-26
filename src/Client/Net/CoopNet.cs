@@ -128,11 +128,11 @@ namespace IronBlightMP.Net
             ToServer(w, true);
         }
 
-        public static void SendLocalTransform(float x, float y, float z, float yaw)
+        public static void SendLocalTransform(float x, float y, float z, float yaw, byte stance = 0)
         {
             if (!_running) return;
             var w = new NetDataWriter();
-            w.Put((byte)PacketType.PlayerTransform); w.Put(x); w.Put(y); w.Put(z); w.Put(yaw);
+            w.Put((byte)PacketType.PlayerTransform); w.Put(x); w.Put(y); w.Put(z); w.Put(yaw); w.Put(stance);
             Either(w, false); // frequent position update — unreliable
         }
 

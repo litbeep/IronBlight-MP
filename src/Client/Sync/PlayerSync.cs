@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using UnityEngine;
 using Il2Cpp;
@@ -6,8 +7,8 @@ using IronBlightMP.Net;
 
 // Remote-player presence (docs/coop-sync-design.md §1). The local player stays the real
 // game singleton; each *remote* player is a lightweight network-driven avatar ("doll") —
-// never a second Player. For now the doll is a red capsule placeholder; a real character
-// model comes later.
+// never a second Player. Extracted from the game's rigged 3D character models and driven
+// via humanoid animations and stance synchronization.
 
 namespace IronBlightMP.Sync
 {
@@ -18,19 +19,24 @@ namespace IronBlightMP.Sync
             public GameObject Go;
             public Vector3 TargetPos;
             public float TargetYaw;
+            public byte Stance;
+            public Animator Animator;
+            public float SmoothSpeed;
         }
 
         private static readonly Dictionary<int, Avatar> _avatars = new Dictionary<int, Avatar>();
         private static float _lastSend;
         private const float SendInterval = 0.05f; // ~20 Hz
 
-        // Debug: broadcast a synthetic orbiting position instead of the real one, so the
-        // remote capsule moves on its own and smoothness can be judged in a *focused* window
-        // (a single-machine test can only focus one window at a time). IBMP_DEMO_WALK=1.
-        private static readonly bool DemoWalk =
-            System.Environment.GetEnvironmentVariable("IBMP_DEMO_WALK") == "1";
+        // Stance bit flags
+        public const byte StanceCrouch = 1 << 0;
+        public const byte StanceSprint = 1 << 1;
+        public const byte StanceMoving = 1 << 2;
 
-        /// <summary>Broadcast the local player's transform (throttled). Call every frame.</summary>
+        private static readonly bool DemoWalk =
+            Environment.GetEnvironmentVariable("IBMP_DEMO_WALK") == "1";
+
+        /// <summary>Broadcast the local player's transform and stance flags (throttled). Call every frame.</summary>
         public static void Tick()
         {
             var p = Player.instance;
@@ -40,63 +46,113 @@ namespace IronBlightMP.Sync
             _lastSend = Time.time;
 
             var t = p.transform;
-            // Send FEET position, not the transform origin: the player's transform sits at the
-            // CharacterController centre (~1 m up), which would leave the doll (feet at its root)
-            // floating. Drop to the bottom of the controller so remote avatars stand on the ground.
             Vector3 pos = t.position;
             var cc = p.GetComponent<CharacterController>();
             if (cc != null)
                 pos.y += (cc.center.y - cc.height * 0.5f) * t.lossyScale.y;
+
+            // In FPS mode, the player GameObject transform doesn't rotate with the mouse;
+            // Camera.main / p.mainCam tracks the player's true horizontal aim heading (yaw).
             float yaw = t.eulerAngles.y;
+            if (Camera.main != null)
+                yaw = Camera.main.transform.eulerAngles.y;
+            else
+            {
+                var cam = p.GetComponentInChildren<Camera>();
+                if (cam != null) yaw = cam.transform.eulerAngles.y;
+            }
 
             if (DemoWalk)
             {
-                float ang = Time.time; // ~1 rad/s
+                float ang = Time.time;
                 pos = t.position + new Vector3(Mathf.Cos(ang) * 3f, 0f, Mathf.Sin(ang) * 3f);
                 yaw = ang * Mathf.Rad2Deg;
             }
 
-            CoopNet.SendLocalTransform(pos.x, pos.y, pos.z, yaw);
+            byte stance = 0;
+            var pm = PlayerMovement.instance;
+            if (pm != null)
+            {
+                if (pm.isCrouch) stance |= StanceCrouch;
+                if (pm.isSprinting) stance |= StanceSprint;
+                if (pm.isMoving) stance |= StanceMoving;
+            }
+
+            CoopNet.SendLocalTransform(pos.x, pos.y, pos.z, yaw, stance);
         }
 
         /// <summary>Apply a received remote transform, spawning the avatar on first sight.</summary>
-        public static void ApplyRemoteTransform(int key, float x, float y, float z, float yaw)
+        public static void ApplyRemoteTransform(int key, float x, float y, float z, float yaw, byte stance = 0)
         {
-            // Only track/spawn avatars while in-game; a doll made at the menu would be
-            // destroyed by the next scene load and never come back.
             if (Player.instance == null) return;
-
-            // Hide the teammate only when we KNOW they're in a different scene (their avatar
-            // respawns when we're co-located again). "Unknown" during the connect window counts as
-            // together, so we don't wrongly clear the avatar before the scene exchange completes.
             if (SceneSync.Apart) { ClearAvatars(); return; }
 
             var pos = new Vector3(x, y, z);
             Avatar a;
             if (!_avatars.TryGetValue(key, out a))
             {
-                a = new Avatar { Go = CreateDoll(key) };
+                a = new Avatar();
+                a.Go = CreateDoll(key, out a.Animator);
                 _avatars[key] = a;
-                // Snap to the first known position so it doesn't slide in from the world origin.
                 a.Go.transform.position = pos;
                 a.Go.transform.rotation = Quaternion.Euler(0f, yaw, 0f);
-                MelonLogger.Msg($"[sync] spawned remote avatar for peer {key}");
+                MelonLogger.Msg($"[sync] spawned remote avatar for peer {key} (hasAnimator={a.Animator != null})");
             }
             a.TargetPos = pos;
             a.TargetYaw = yaw;
+            a.Stance = stance;
         }
 
-        /// <summary>Smoothly move avatars toward their latest targets. Call every frame.</summary>
+        // The soldier's native "Humanoid" controller drives its locomotion blend tree from a single
+        // float, MoveSpeed (thresholds ~1.0 walk / ~3.0 run). That's the only parameter we feed.
+        private static readonly int HashMoveSpeed = Animator.StringToHash("MoveSpeed");
+
+        private static GameObject _cachedTemplate;
+
+        /// <summary>Smoothly move avatars toward their latest targets and drive locomotion animations.</summary>
         public static void UpdateAvatars()
         {
             float dt = Time.deltaTime;
+            if (dt <= 0f) return;
+
             foreach (var a in _avatars.Values)
             {
                 if (a.Go == null) continue;
                 var tr = a.Go.transform;
+
+                Vector3 prevPos = tr.position;
                 tr.position = Vector3.Lerp(tr.position, a.TargetPos, dt * 12f);
                 tr.rotation = Quaternion.Slerp(tr.rotation, Quaternion.Euler(0f, a.TargetYaw, 0f), dt * 12f);
+
+                float moveDist = (tr.position - prevPos).magnitude;
+                float curSpeed = moveDist / dt;
+                a.SmoothSpeed = Mathf.Lerp(a.SmoothSpeed, curSpeed, dt * 8f);
+
+                bool isCrouch = (a.Stance & StanceCrouch) != 0;
+                bool isSprinting = (a.Stance & StanceSprint) != 0;
+                bool isMovingExplicit = (a.Stance & StanceMoving) != 0;
+                bool isMoving = isMovingExplicit || a.SmoothSpeed > 0.2f;
+
+                if (a.Animator != null && a.Animator.runtimeAnimatorController != null)
+                {
+                    // Humanoid blend tree: MoveSpeed 0 -> idle, ~1.8 -> walk, ~3.5 -> run.
+                    float animMoveSpeed = 0f;
+                    if (isMoving)
+                    {
+                        animMoveSpeed = isSprinting ? 3.5f : (isCrouch ? 1.0f : 1.8f);
+                    }
+
+                    DriveAnimatorLocomotion(a.Animator, animMoveSpeed);
+                }
             }
+        }
+
+        private static void DriveAnimatorLocomotion(Animator anim, float animSpeed)
+        {
+            if (anim == null) return;
+            anim.enabled = true;
+            anim.speed = 1f;
+            anim.SetFloat(HashMoveSpeed, animSpeed);
         }
 
         /// <summary>Destroy all avatars — call on scene load so they respawn in the new scene.</summary>
@@ -107,7 +163,6 @@ namespace IronBlightMP.Sync
             _avatars.Clear();
         }
 
-        /// <summary>Collects all potential player targets (local player + remote avatar dolls).</summary>
         /// <summary>Nearest remote-avatar position to <paramref name="from"/>. False if no avatars.</summary>
         public static bool TryGetNearestAvatarPos(Vector3 from, out Vector3 pos)
         {
@@ -125,17 +180,21 @@ namespace IronBlightMP.Sync
         /// <summary>Tint all remote avatars to signal a downed teammate (or restore their color).</summary>
         public static void SetAvatarsDowned(bool downed)
         {
-            Color c = downed ? new Color(0.5f, 0.5f, 0.5f) : Color.clear; // clear = restore per-peer hue
+            Color c = downed ? new Color(0.5f, 0.5f, 0.5f) : Color.clear;
             foreach (var kv in _avatars)
             {
-                var go = kv.Value.Go;
-                if (go == null) continue;
+                var a = kv.Value;
+                if (a.Go == null) continue;
                 Color tint = downed ? c : ColorForPeer(kv.Key);
-                foreach (var r in go.GetComponentsInChildren<Renderer>(true))
+                foreach (var r in a.Go.GetComponentsInChildren<Renderer>(true))
                 {
                     if (r.material == null) continue;
                     r.material.SetColor("_BaseColor", tint);
                     r.material.color = tint;
+                }
+                if (downed && a.Animator != null)
+                {
+                    try { a.Animator.SetBool("IsCrouch", true); } catch {}
                 }
             }
         }
@@ -143,9 +202,6 @@ namespace IronBlightMP.Sync
         public static void PopulatePlayerTargets(List<Transform> targets)
         {
             targets.Clear();
-            // A DOWNED player is incapacitated and shouldn't draw aggro — enemies should retarget
-            // to the standing teammate. Skip the local player if we're down, and skip the remote
-            // avatar(s) if that teammate is down.
             if (Player.instance != null && !DownedState.IsDowned)
             {
                 targets.Add(Player.instance.transform);
@@ -163,68 +219,249 @@ namespace IronBlightMP.Sync
             }
         }
 
-        // The remote avatar is a primitive humanoid (body capsule + head sphere), not a clone of
-        // the game's own body. Iron Blight is first-person and has NO usable third-person body to
-        // borrow: "oldBody" is a gutted stub (null mesh & material) and "Death Anim" is the real
-        // rigged model but it's coupled to the game's death sequence (cloning it snapped the view
-        // and faded the screen to black). A real character model belongs in a custom AssetBundle
-        // (as SkyCoop does); until then this primitive silhouette is robust, always-visible, and
-        // unblocks position/animation/other sync work.
-
-        private static GameObject CreateDoll(int key)
+        private static GameObject CreateDoll(int key, out Animator animator)
         {
-            // Root we drive over the network; the visible parts hang beneath it.
+            animator = null;
             var root = new GameObject("IBMP_RemotePlayer_" + key);
             root.tag = "Player";
-            if (Player.instance != null) root.layer = Player.instance.gameObject.layer;
+            int playerLayer = Player.instance != null ? Player.instance.gameObject.layer : 0;
+            root.layer = playerLayer;
 
-            var color = ColorForPeer(key);
-            // Body: a capsule ~1.8 m tall, centered ~0.9 m up so its feet sit at the root origin
-            // (the received transform is the remote player's feet position).
-            var body = MakePart(PrimitiveType.Capsule, root.transform,
-                                 localPos: new Vector3(0f, 0.9f, 0f),
-                                 localScale: new Vector3(0.5f, 0.9f, 0.5f), color: color, isTrigger: true);
-            body.name = "Body";
+            // 1. Perception trigger collider (Body node for NPC targeting & combat)
+            var body = new GameObject("Body");
+            body.transform.SetParent(root.transform, false);
+            body.transform.localPosition = new Vector3(0f, 0.9f, 0f);
             body.tag = "Player";
-            if (Player.instance != null) body.layer = Player.instance.gameObject.layer;
+            body.layer = playerLayer;
 
-            // Head: a sphere on top.
-            var head = MakePart(PrimitiveType.Sphere, root.transform,
-                                 localPos: new Vector3(0f, 1.9f, 0f),
-                                 localScale: new Vector3(0.45f, 0.45f, 0.45f), color: color, isTrigger: true);
-            head.name = "Head";
+            var col = body.AddComponent<CapsuleCollider>();
+            col.center = Vector3.zero;
+            col.height = 1.8f;
+            col.radius = 0.35f;
+            col.isTrigger = true;
+
+            var head = new GameObject("Head");
+            head.transform.SetParent(root.transform, false);
+            head.transform.localPosition = new Vector3(0f, 1.7f, 0f);
             head.tag = "Player";
-            if (Player.instance != null) head.layer = Player.instance.gameObject.layer;
+            head.layer = playerLayer;
+
+            // 2. Opt-in visual model extraction: find rigged visual mesh in memory
+            var visualTemplate = FindVisualModelTemplate();
+            if (visualTemplate != null)
+            {
+                try
+                {
+                    var visual = UnityEngine.Object.Instantiate(visualTemplate, root.transform);
+                    visual.name = "VisualModel";
+                    visual.transform.localPosition = Vector3.zero;
+                    visual.transform.localRotation = Quaternion.identity;
+                    visual.transform.localScale = Vector3.one;
+
+                    // Strip the game's AI/logic components while the clone is still INACTIVE, so their
+                    // Awake/OnEnable never runs (a live NavMeshAgent/NPC would register this doll as a
+                    // real enemy for a frame). The Animator + mixamorig skeleton + SkinnedMeshRenderer
+                    // are left untouched.
+                    visual.SetActive(false);
+                    StripNpcLogic(visual);
+
+                    // The NPC_Soldier prefab BUNDLES multiple body variants as sibling rigs — a Mutant_3
+                    // body (ctrl "Ranged Mutant") and the Soldier_Pistol_Rigged body (its own animator,
+                    // ctrl "Soldier_Pistol"). Pick the soldier's animator, then destroy every other variant
+                    // rig so we don't render/animate a mutant stacked on the soldier.
+                    animator = null;
+                    var allAnims = visual.GetComponentsInChildren<Animator>(true);
+                    foreach (var an in allAnims)
+                    {
+                        string ctrlName = an.runtimeAnimatorController != null ? an.runtimeAnimatorController.name : "";
+                        if (an.gameObject.name.Contains("Soldier", StringComparison.OrdinalIgnoreCase) ||
+                            ctrlName.Contains("Soldier", StringComparison.OrdinalIgnoreCase))
+                        {
+                            animator = an;
+                            break;
+                        }
+                    }
+                    if (animator == null && allAnims.Length > 0) animator = allAnims[0];
+                    // Destroy the other variant rigs (e.g. Mutant_3) — but not an ancestor of the soldier rig.
+                    if (animator != null)
+                    {
+                        foreach (var an in allAnims)
+                        {
+                            if (an == animator) continue;
+                            if (animator.transform.IsChildOf(an.transform)) continue; // shared parent, keep
+                            UnityEngine.Object.Destroy(an.gameObject);
+                        }
+                    }
+                    if (animator == null)
+                    {
+                        animator = visual.AddComponent<Animator>();
+                    }
+
+                    // Keep the soldier's OWN controller and avatar: those clips already animate this exact
+                    // generic mixamorig rig when the NPC is alive in-game. Do NOT null the avatar and do NOT
+                    // swap in the first-person "Player" controller (its clips are humanoid-muscle, authored
+                    // against ViewModelRiggedAvatar — playing them on this generic rig leaves it in bind pose).
+                    // Only fall back to the Player controller if the clone somehow shipped without one.
+                    if (animator.runtimeAnimatorController == null &&
+                        PlayerMovement.instance != null && PlayerMovement.instance.animator != null &&
+                        PlayerMovement.instance.animator.runtimeAnimatorController != null)
+                    {
+                        animator.runtimeAnimatorController = PlayerMovement.instance.animator.runtimeAnimatorController;
+                        MelonLogger.Warning($"[sync] clone had no controller — fell back to '{animator.runtimeAnimatorController.name}'");
+                    }
+
+                    animator.applyRootMotion = false;
+                    animator.cullingMode = AnimatorCullingMode.AlwaysAnimate;
+
+                    // Prevent mesh culling when the camera turns.
+                    foreach (var smr in visual.GetComponentsInChildren<SkinnedMeshRenderer>(true))
+                    {
+                        smr.updateWhenOffscreen = true;
+                    }
+
+                    // Apply peer tint to materials.
+                    var peerColor = ColorForPeer(key);
+                    foreach (var rend in visual.GetComponentsInChildren<Renderer>(true))
+                    {
+                        if (rend.material != null)
+                        {
+                            rend.material.SetColor("_BaseColor", peerColor);
+                        }
+                    }
+
+                    // Activate BEFORE initializing the Animator — Rebind()/parameter init are no-ops on an
+                    // inactive Animator (the tell was parameterCount==0, active==False). The soldier prefab
+                    // ships with its rigged body child DISABLED, so activating only `visual` leaves the
+                    // Animator's own GameObject inactive-in-hierarchy. Walk the Animator's ancestor chain and
+                    // activate every link so anim.gameObject.activeInHierarchy becomes true and it initializes.
+                    visual.SetActive(true);
+                    for (var t = animator.transform; t != null; t = t.parent)
+                        t.gameObject.SetActive(true);
+                    try
+                    {
+                        animator.Rebind();
+                        animator.Update(0f);
+                    }
+                    catch (Exception) {}
+
+                    MelonLogger.Msg($"[sync] Avatar Animator: ctrl={(animator.runtimeAnimatorController != null ? animator.runtimeAnimatorController.name : "<null>")} params={animator.parameterCount}");
+                    MelonLogger.Msg($"[sync] successfully instantiated 3D character model '{visualTemplate.name}' for peer {key}");
+                    return root;
+                }
+                catch (Exception e)
+                {
+                    MelonLogger.Warning($"[sync] failed to instantiate visual model template '{visualTemplate.name}': {e.Message} — falling back to silhouette");
+                }
+            }
+
+            // 3. Fallback: lightweight colored silhouette if no 3D template available
+            var color = ColorForPeer(key);
+            var capsulePart = MakeSilhouettePart(PrimitiveType.Capsule, root.transform,
+                                                 localPos: new Vector3(0f, 0.9f, 0f),
+                                                 localScale: new Vector3(0.5f, 0.9f, 0.5f), color: color);
+            capsulePart.name = "SilhouetteBody";
+
+            var headPart = MakeSilhouettePart(PrimitiveType.Sphere, root.transform,
+                                              localPos: new Vector3(0f, 1.9f, 0f),
+                                              localScale: new Vector3(0.45f, 0.45f, 0.45f), color: color);
+            headPart.name = "SilhouetteHead";
 
             return root;
         }
 
-        // Distinct-but-stable color per peer so multiple remote players are tellable apart.
+        private static GameObject FindVisualModelTemplate()
+        {
+            if (_cachedTemplate != null) return _cachedTemplate;
+
+            // 1. Preload all GameObject prefabs from resources into memory so soldier models are available in the tutorial room!
+            try
+            {
+                Resources.LoadAll("", Il2CppInterop.Runtime.Il2CppType.Of<GameObject>());
+            }
+            catch (Exception) {}
+
+            // 2. Search GameObjects in memory for soldier / rigged character prefabs
+            var allGos = Resources.FindObjectsOfTypeAll(Il2CppInterop.Runtime.Il2CppType.Of<GameObject>());
+            if (allGos != null)
+            {
+                MelonLogger.Msg($"[sync] Searching {allGos.Length} GameObjects for visual character template...");
+                GameObject fallbackChar = null;
+                for (int i = 0; i < allGos.Length; i++)
+                {
+                    var go = allGos[i].TryCast<GameObject>();
+                    if (go == null) continue;
+                    string name = go.name;
+
+                    if (name.Contains("Death", StringComparison.OrdinalIgnoreCase) ||
+                        name.Contains("Alpha_", StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    if (name == "Soldier_Pistol_Rigged" || name == "Soldier_Shotgun_Rigged" ||
+                        name == "Soldier_Sniper_Rigged" || name == "NPC_Soldier_Pistol" ||
+                        name == "NPC_Soldier_Rifle" || name.StartsWith("Soldier_") ||
+                        name.StartsWith("NPC_Soldier") || name == "NPC_Police" ||
+                        name == "NPC_Goon" || name == "NPC_Goon_B" || name == "NPC_Fast" ||
+                        name == "Mutant_3")
+                    {
+                        var smr = go.GetComponentInChildren<SkinnedMeshRenderer>(true);
+                        if (smr != null)
+                        {
+                            MelonLogger.Msg($"[sync] Found candidate character prefab: '{name}'");
+                            if (name.Contains("Soldier", StringComparison.OrdinalIgnoreCase))
+                            {
+                                _cachedTemplate = go;
+                                MelonLogger.Msg($"[sync] Selected Soldier character template: '{go.name}'");
+                                return go;
+                            }
+                            if (fallbackChar == null) fallbackChar = go;
+                        }
+                    }
+                }
+                if (fallbackChar != null)
+                {
+                    _cachedTemplate = fallbackChar;
+                    MelonLogger.Msg($"[sync] Selected fallback character template: '{fallbackChar.name}'");
+                    return fallbackChar;
+                }
+            }
+
+            return null;
+        }
+
+        private static void StripNpcLogic(GameObject go)
+        {
+            if (go == null) return;
+            foreach (var comp in go.GetComponentsInChildren<Component>(true))
+            {
+                if (comp == null) continue;
+                string typeName = comp.GetIl2CppType().Name;
+                if (typeName == "NPC" || typeName == "NavMeshAgent" || typeName == "CharacterController" ||
+                    typeName == "NPCProjectile" || typeName == "AudioSource" || typeName == "NPCProjectilePool" ||
+                    typeName == "Camera" || typeName == "AudioListener" || typeName == "Light" ||
+                    typeName == "PlayableDirector")
+                {
+                    UnityEngine.Object.Destroy(comp);
+                }
+            }
+        }
+
         private static Color ColorForPeer(int key)
         {
-            float hue = (key * 0.61803398875f) % 1f; // golden-ratio hue spacing
+            float hue = (key * 0.61803398875f) % 1f;
             return Color.HSVToRGB(hue, 0.6f, 1f);
         }
 
-        private static GameObject MakePart(PrimitiveType type, Transform parent,
-                                           Vector3 localPos, Vector3 localScale, Color color, bool isTrigger = false)
+        private static GameObject MakeSilhouettePart(PrimitiveType type, Transform parent,
+                                                   Vector3 localPos, Vector3 localScale, Color color)
         {
             var go = GameObject.CreatePrimitive(type);
             go.transform.SetParent(parent, false);
             go.transform.localPosition = localPos;
             go.transform.localScale = localScale;
 
-            // Trigger collider: doesn't block local player or shove anything, but triggers NPC perception.
             var col = go.GetComponent<Collider>();
-            if (col != null)
-            {
-                if (isTrigger) col.isTrigger = true;
-                else UnityEngine.Object.Destroy(col);
-            }
+            if (col != null) UnityEngine.Object.Destroy(col);
 
-            // Primitives ship with the built-in Standard shader, which this game's URP pipeline
-            // can't render (mesh casts a shadow but the surface is invisible). Use URP Unlit so the
-            // avatar is always visible regardless of the dark scene lighting.
             var rend = go.GetComponent<Renderer>();
             if (rend != null)
             {
@@ -233,13 +470,9 @@ namespace IronBlightMP.Sync
                 if (shader != null)
                 {
                     var mat = new Material(shader);
-                    mat.SetColor("_BaseColor", color); // URP color property
-                    mat.color = color;                 // fallback (_Color)
+                    mat.SetColor("_BaseColor", color);
+                    mat.color = color;
                     rend.material = mat;
-                }
-                else
-                {
-                    MelonLogger.Warning("[sync] no URP shader found for avatar — it may be invisible");
                 }
             }
 

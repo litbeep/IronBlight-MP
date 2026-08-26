@@ -92,6 +92,7 @@ public class ModEntry : MelonMod
         EnemySync.UpdateMirrors();  // client: interpolate mirrored enemies
         Sync.ReviveSystem.Tick();   // hold-to-revive a downed teammate
         Sync.DownedState.Tick();    // both-down: fade + reload last autosave
+        Sync.PlayerModelProbe.Tick(); // live hierarchy & model probe (IBMP_PROBE=1)
         Debugging.DebugHotkeys.Tick(); // dev hotkeys (IBMP_DEBUG=1)
         Debugging.DebugMenu.Tick();    // F1 in-game debug menu
         TryAutoLoad();
@@ -103,11 +104,20 @@ public class ModEntry : MelonMod
         try
         {
             var menu = Il2Cpp.MainMenu.instance;
-            if (menu != null && Il2Cpp.SaveSystem.IsThereSave())
+            if (menu != null)
             {
-                LoggerInstance.Msg("[autoload] MainMenu ready + save present — triggering Continue…");
-                menu.OnContinue(false); // false = keep latest save slot (resume most recent)
-                _autoLoadDone = true;
+                if (Il2Cpp.SaveSystem.IsThereSave())
+                {
+                    LoggerInstance.Msg("[autoload] MainMenu ready + save present — triggering Continue…");
+                    menu.OnContinue(false); // false = keep latest save slot (resume most recent)
+                    _autoLoadDone = true;
+                }
+                else
+                {
+                    LoggerInstance.Msg("[autoload] MainMenu ready, no save found — triggering NewGame…");
+                    menu.OnNewGame();
+                    _autoLoadDone = true;
+                }
             }
         }
         catch (System.Exception e)
