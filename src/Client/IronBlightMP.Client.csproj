@@ -3,6 +3,8 @@
   <PropertyGroup>
     <TargetFramework>net6.0</TargetFramework>
     <LangVersion>latest</LangVersion>
+    <!-- SteamTransport uses unsafe (NetMsg* release in the Steam P2P receive pump). -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <!-- Off: raw IL2CPP interop assemblies (Il2Cppmscorlib) collide with the nullable
          attribute types the compiler emits, and with implicit global usings. -->
     <Nullable>disable</Nullable>

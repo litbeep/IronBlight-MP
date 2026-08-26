@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using UnityEngine;
 using Il2Cpp;
+using Il2CppInterop.Runtime.InteropTypes.Arrays;
 using MelonLoader;
 using IronBlightMP.Net;
 
@@ -128,6 +129,8 @@ namespace IronBlightMP.Sync
 
             foreach (var a in _avatars.Values)
             {
+              try
+              {
                 if (a.Go == null) continue;
                 var tr = a.Go.transform;
 
@@ -186,6 +189,8 @@ namespace IronBlightMP.Sync
                         }
                     }
                 }
+              }
+              catch (Exception e) { MelonLogger.Warning("[sync] UpdateAvatars: " + e.Message); }
             }
         }
 
@@ -195,6 +200,40 @@ namespace IronBlightMP.Sync
             anim.enabled = true;
             anim.speed = 1f;
             anim.SetFloat(HashMoveSpeed, animSpeed);
+        }
+
+        // Strip AnimationEvents from every clip the doll's controller can play. The game's NPC clips
+        // fire footstep/attack events at methods on the (stripped) NPC component; on this rig those
+        // events hard-crash IL2CPP once a non-idle state plays. Clearing them is the standard fix.
+        // NB: clips are shared assets, so this also silences those events on live NPCs using the same
+        // clips — an acceptable tradeoff (footstep-event audio) vs. crashing on every remote move.
+        private static bool _eventsNeutralized;
+        private static void NeutralizeAnimationEvents(Animator anim)
+        {
+            if (_eventsNeutralized) return; // clips are shared — clearing once covers every doll
+            try
+            {
+                var rac = anim != null ? anim.runtimeAnimatorController : null;
+                if (rac == null) return;
+                var clips = rac.animationClips;
+                if (clips == null) return;
+                int totalEvents = 0, clipsCleared = 0;
+                foreach (var clip in clips)
+                {
+                    if (clip == null) continue;
+                    var ev = clip.events;
+                    int n = ev != null ? ev.Length : 0;
+                    if (n > 0)
+                    {
+                        totalEvents += n;
+                        clipsCleared++;
+                        clip.events = new Il2CppReferenceArray<AnimationEvent>(0);
+                    }
+                }
+                _eventsNeutralized = true;
+                MelonLogger.Msg($"[sync] neutralized {totalEvents} animation event(s) across {clipsCleared} clip(s)");
+            }
+            catch (Exception e) { MelonLogger.Warning("[sync] neutralize events: " + e.Message); }
         }
 
         /// <summary>Destroy all avatars — call on scene load so they respawn in the new scene.</summary>
@@ -714,6 +753,12 @@ namespace IronBlightMP.Sync
 
                     animator.applyRootMotion = false;
                     animator.cullingMode = AnimatorCullingMode.AlwaysAnimate;
+
+                    // The game's NPC locomotion clips carry AnimationEvents (footsteps, etc.) that call
+                    // methods on the NPC script we strip off the doll. Idle has none, but the walk/run
+                    // states do — so the moment a remote player MOVES, those events fire into a missing
+                    // receiver and hard-crash IL2CPP. Clear the events so the doll can safely animate.
+                    NeutralizeAnimationEvents(animator);
 
                     // Prevent mesh culling when the camera turns.
                     foreach (var smr in visual.GetComponentsInChildren<SkinnedMeshRenderer>(true))
