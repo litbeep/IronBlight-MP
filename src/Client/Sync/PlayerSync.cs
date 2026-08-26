@@ -431,26 +431,45 @@ namespace IronBlightMP.Sync
             return best < float.MaxValue;
         }
 
-        /// <summary>Tint all remote avatars to signal a downed teammate (or restore their color).</summary>
+        // Native _BaseColor of each avatar renderer, captured the first time it's tinted for a
+        // downed teammate so we can restore the real soldier textures when they're revived.
+        private static readonly Dictionary<Renderer, Color> _savedBaseColors = new Dictionary<Renderer, Color>();
+
+        /// <summary>Tint all remote avatars grey to signal a downed teammate; restore native
+        /// textures when they're back up. The doll is untinted at every other time.</summary>
         public static void SetAvatarsDowned(bool downed)
         {
-            Color c = downed ? new Color(0.5f, 0.5f, 0.5f) : Color.clear;
+            Color downTint = Color.red;
             foreach (var kv in _avatars)
             {
                 var a = kv.Value;
                 if (a.Go == null) continue;
-                Color tint = downed ? c : ColorForPeer(kv.Key);
                 foreach (var r in a.Go.GetComponentsInChildren<Renderer>(true))
                 {
                     if (r.material == null) continue;
-                    r.material.SetColor("_BaseColor", tint);
-                    r.material.color = tint;
+                    if (downed)
+                    {
+                        // Remember the native color once, then overwrite with the downed tint.
+                        if (!_savedBaseColors.ContainsKey(r))
+                        {
+                            _savedBaseColors[r] = r.material.HasProperty("_BaseColor")
+                                ? r.material.GetColor("_BaseColor") : r.material.color;
+                        }
+                        r.material.SetColor("_BaseColor", downTint);
+                        r.material.color = downTint;
+                    }
+                    else if (_savedBaseColors.TryGetValue(r, out var orig))
+                    {
+                        r.material.SetColor("_BaseColor", orig);
+                        r.material.color = orig;
+                    }
                 }
                 if (downed && a.Animator != null)
                 {
                     try { a.Animator.SetBool("IsCrouch", true); } catch {}
                 }
             }
+            if (!downed) _savedBaseColors.Clear();
         }
 
         public static void PopulatePlayerTargets(List<Transform> targets)
@@ -971,15 +990,8 @@ namespace IronBlightMP.Sync
                         smr.updateWhenOffscreen = true;
                     }
 
-                    // Apply peer tint to materials.
-                    var peerColor = ColorForPeer(key);
-                    foreach (var rend in visual.GetComponentsInChildren<Renderer>(true))
-                    {
-                        if (rend.material != null)
-                        {
-                            rend.material.SetColor("_BaseColor", peerColor);
-                        }
-                    }
+                    // Keep the soldier's native textures — no identity tint here. The doll is only
+                    // recolored while its player is DOWNED (see SetAvatarsDowned).
 
                     // Activate BEFORE initializing the Animator — Rebind()/parameter init are no-ops on an
                     // inactive Animator (the tell was parameterCount==0, active==False). The soldier prefab
