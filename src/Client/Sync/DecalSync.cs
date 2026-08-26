@@ -87,7 +87,7 @@ namespace IronBlightMP.Sync
         /// <summary>
         /// Proactively projects blood splatters on nearby walls and floor around an impact point.
         /// </summary>
-        public static void SpawnBloodSplatterDecals(Vector3 hitPos, Vector3 bulletDir, bool broadcast)
+        public static void SpawnBloodSplatterDecals(Vector3 hitPos, Vector3 bulletDir, bool broadcast, bool spawnLocal = true)
         {
             if (SceneSync.Apart) return;
 
@@ -108,7 +108,9 @@ namespace IronBlightMP.Sync
                 var dir = rayDirs[i];
                 if (Physics.Raycast(hitPos, dir, out RaycastHit wallHit, 4.0f, mask))
                 {
-                    SpawnSingleBloodDecal(wallHit.point, wallHit.normal);
+                    // spawnLocal is false when the game already drew local blood (real NPC hits) and we
+                    // only need to replicate it to peers; true for avatar hits, where nothing local exists.
+                    if (spawnLocal) SpawnSingleBloodDecal(wallHit.point, wallHit.normal);
                     if (broadcast && CoopNet.IsRunning)
                     {
                         CoopNet.SendWallBloodDecal(wallHit.point, wallHit.normal);
@@ -117,31 +119,67 @@ namespace IronBlightMP.Sync
             }
         }
 
+        // Blood decal prefab, cached once resolved. On a COLD client the game's singletons
+        // (PrefabHandler/GunHandler) aren't alive until the local player first draws/fires a weapon,
+        // so a player getting shot while idle would render no blood. We fall back to a Resources scan
+        // for a loaded blood-decal prefab, which works before any local weapon activity.
+        private static GameObject _bloodTemplate;
+        private static float _lastBloodScan;
+
+        private static GameObject ResolveBloodTemplate()
+        {
+            if (_bloodTemplate != null) return _bloodTemplate;
+
+            if (PrefabHandler.instance != null && PrefabHandler.instance.bloodDecalList != null && PrefabHandler.instance.bloodDecalList.Length > 0)
+            {
+                var t = PrefabHandler.instance.bloodDecalList[UnityEngine.Random.Range(0, PrefabHandler.instance.bloodDecalList.Length)];
+                if (t != null) return _bloodTemplate = t;
+            }
+            if (GunHandler.instance != null)
+            {
+                if (GunHandler.instance.wallBlooddDecals != null && GunHandler.instance.wallBlooddDecals.Count > 0)
+                {
+                    var t = GunHandler.instance.wallBlooddDecals[UnityEngine.Random.Range(0, GunHandler.instance.wallBlooddDecals.Count)];
+                    if (t != null) return _bloodTemplate = t;
+                }
+                if (GunHandler.instance.fleshDecal != null) return _bloodTemplate = GunHandler.instance.fleshDecal;
+            }
+
+            // Cold client: scan loaded assets for a blood-decal prefab (throttled; cached on success).
+            if (Time.time - _lastBloodScan < 2f) return null;
+            _lastBloodScan = Time.time;
+            try
+            {
+                var all = Resources.FindObjectsOfTypeAll(Il2CppInterop.Runtime.Il2CppType.Of<GameObject>());
+                if (all != null)
+                {
+                    for (int i = 0; i < all.Length; i++)
+                    {
+                        var go = all[i].TryCast<GameObject>();
+                        if (go == null) continue;
+                        string n = go.name;
+                        if (n.IndexOf("(Clone)", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+                        if (n.IndexOf("blood", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                        bool looksDecal = n.IndexOf("decal", StringComparison.OrdinalIgnoreCase) >= 0
+                                       || n.IndexOf("splat", StringComparison.OrdinalIgnoreCase) >= 0
+                                       || go.GetComponentInChildren<UnityEngine.Rendering.Universal.DecalProjector>(true) != null;
+                        if (looksDecal)
+                        {
+                            MelonLogger.Msg($"[decal] cached blood template from Resources scan: '{n}'");
+                            return _bloodTemplate = go;
+                        }
+                    }
+                }
+            }
+            catch (Exception e) { MelonLogger.Warning($"[decal] blood template scan failed: {e.Message}"); }
+            return null;
+        }
+
         public static void SpawnSingleBloodDecal(Vector3 pos, Vector3 normal)
         {
             try
             {
-                GameObject template = null;
-                // 1. Try PrefabHandler blood decals
-                if (PrefabHandler.instance != null && PrefabHandler.instance.bloodDecalList != null && PrefabHandler.instance.bloodDecalList.Length > 0)
-                {
-                    int idx = UnityEngine.Random.Range(0, PrefabHandler.instance.bloodDecalList.Length);
-                    template = PrefabHandler.instance.bloodDecalList[idx];
-                }
-
-                // 2. Try GunHandler blood decals
-                if (template == null && GunHandler.instance != null)
-                {
-                    if (GunHandler.instance.wallBlooddDecals != null && GunHandler.instance.wallBlooddDecals.Count > 0)
-                    {
-                        int idx = UnityEngine.Random.Range(0, GunHandler.instance.wallBlooddDecals.Count);
-                        template = GunHandler.instance.wallBlooddDecals[idx];
-                    }
-                    else if (GunHandler.instance.fleshDecal != null)
-                    {
-                        template = GunHandler.instance.fleshDecal;
-                    }
-                }
+                GameObject template = ResolveBloodTemplate();
 
                 if (template != null)
                 {

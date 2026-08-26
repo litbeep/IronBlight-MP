@@ -65,13 +65,24 @@ namespace IronBlightMP.Sync
                         }
                         else
                         {
-                            // Struck environment surface -> sync bullet hole decal
                             var surf = col.GetComponent<Surface>() ?? col.GetComponentInParent<Surface>();
                             byte surfType = surf != null ? (byte)surf.surfaceType : (byte)Surface.Type.concrete;
                             if (col.gameObject.layer == LayerMask.NameToLayer("Ground")) surfType = (byte)Surface.Type.dirt;
 
-                            MelonLogger.Msg($"[decal] synced shot surface decal: '{col.name}' (layer {col.gameObject.layer} '{LayerMask.LayerToName(col.gameObject.layer)}', surfType={surfType}, pos={hit.point})");
-                            CoopNet.SendSurfaceDecal(surfType, hit.point, hit.normal, Vector3.one);
+                            // A living target = an NPC (has a DamageableObject) or a flesh surface. The game
+                            // draws local blood via its own path (which never calls the SpawnWallBloodDecal we
+                            // patch), so replicate blood splatters to peers WITHOUT re-spawning locally.
+                            bool isFlesh = (surf != null && surf.surfaceType == Surface.Type.flesh) || dmg != null;
+                            if (isFlesh)
+                            {
+                                MelonLogger.Msg($"[decal] broadcast NPC blood splatter: '{col.name}' at {hit.point}");
+                                DecalSync.SpawnBloodSplatterDecals(hit.point, ray.direction, broadcast: true, spawnLocal: false);
+                            }
+                            else
+                            {
+                                MelonLogger.Msg($"[decal] synced shot surface decal: '{col.name}' (layer {col.gameObject.layer} '{LayerMask.LayerToName(col.gameObject.layer)}', surfType={surfType}, pos={hit.point})");
+                                CoopNet.SendSurfaceDecal(surfType, hit.point, hit.normal, Vector3.one);
+                            }
                         }
                     }
                 }
