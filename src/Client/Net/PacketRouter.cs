@@ -151,7 +151,7 @@ namespace IronBlightMP.Net
                     Sync.DecalSync.ApplyRemoteSurfaceDecal(surfaceType, pos, norm, size);
                     if (isHost)
                     {
-                        CoopNet.SendSurfaceDecal(surfaceType, pos, norm, size);
+                        CoopNet.SendSurfaceDecal(surfaceType, pos, norm, size, peerId);
                     }
                     break;
                 }
@@ -164,7 +164,7 @@ namespace IronBlightMP.Net
                     Sync.DecalSync.ApplyRemoteWallBloodDecal(pos, norm);
                     if (isHost)
                     {
-                        CoopNet.SendWallBloodDecal(pos, norm);
+                        CoopNet.SendWallBloodDecal(pos, norm, peerId);
                     }
                     break;
                 }
@@ -177,7 +177,7 @@ namespace IronBlightMP.Net
                     Sync.DecalSync.ApplyRemoteExplosionDecal(pos, rot);
                     if (isHost)
                     {
-                        CoopNet.SendExplosionDecal(pos, rot);
+                        CoopNet.SendExplosionDecal(pos, rot, peerId);
                     }
                     break;
                 }

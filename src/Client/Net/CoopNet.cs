@@ -211,7 +211,7 @@ namespace IronBlightMP.Net
             Either(w, true);
         }
 
-        public static void SendSurfaceDecal(byte surfaceType, UnityEngine.Vector3 pos, UnityEngine.Vector3 normal, UnityEngine.Vector3 holeSize)
+        public static void SendSurfaceDecal(byte surfaceType, UnityEngine.Vector3 pos, UnityEngine.Vector3 normal, UnityEngine.Vector3 holeSize, int exceptPeerId = -1)
         {
             if (!_running) return;
             var w = new NetDataWriter();
@@ -220,27 +220,27 @@ namespace IronBlightMP.Net
             w.Put(pos.x); w.Put(pos.y); w.Put(pos.z);
             w.Put(normal.x); w.Put(normal.y); w.Put(normal.z);
             w.Put(holeSize.x); w.Put(holeSize.y); w.Put(holeSize.z);
-            Either(w, true);
+            Deliver(w, true, exceptPeerId);
         }
 
-        public static void SendWallBloodDecal(UnityEngine.Vector3 position, UnityEngine.Vector3 normal)
+        public static void SendWallBloodDecal(UnityEngine.Vector3 position, UnityEngine.Vector3 normal, int exceptPeerId = -1)
         {
             if (!_running) return;
             var w = new NetDataWriter();
             w.Put((byte)PacketType.WallBloodDecal);
             w.Put(position.x); w.Put(position.y); w.Put(position.z);
             w.Put(normal.x); w.Put(normal.y); w.Put(normal.z);
-            Either(w, true);
+            Deliver(w, true, exceptPeerId);
         }
 
-        public static void SendExplosionDecal(UnityEngine.Vector3 pos, UnityEngine.Quaternion rot)
+        public static void SendExplosionDecal(UnityEngine.Vector3 pos, UnityEngine.Quaternion rot, int exceptPeerId = -1)
         {
             if (!_running) return;
             var w = new NetDataWriter();
             w.Put((byte)PacketType.ExplosionDecal);
             w.Put(pos.x); w.Put(pos.y); w.Put(pos.z);
             w.Put(rot.x); w.Put(rot.y); w.Put(rot.z); w.Put(rot.w);
-            Either(w, true);
+            Deliver(w, true, exceptPeerId);
         }
 
         // sourceKey identifies the shooter's avatar so >2 players can route the spawn to the
