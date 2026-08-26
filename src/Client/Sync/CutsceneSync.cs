@@ -32,14 +32,19 @@ namespace IronBlightMP.Sync
             }
         }
 
+        // StopCurrentCutscene is the canonical terminate — a real skip AND a natural end both route
+        // through it. We broadcast the stop from HERE only. We deliberately do NOT broadcast from
+        // StopCutscene(): that fires when a player opens the pause menu (Escape), which merely pauses
+        // the cutscene locally — treating it as a stop would hard-skip the other player while the
+        // pauser is only sitting in their menu.
         [HarmonyPatch(typeof(CutsceneManager), "StopCurrentCutscene")]
-        private static class StopCutscene_Broadcast
+        private static class StopCurrentCutscene_Broadcast
         {
             private static void Postfix()
             {
                 if (Suppress) return;
                 CoopNet.SendCutscene(1, 0);
-                MelonLogger.Msg("[cut] local cutscene STOP → broadcast");
+                MelonLogger.Msg("[cut] local cutscene StopCurrentCutscene → broadcast");
             }
         }
 
@@ -66,7 +71,13 @@ namespace IronBlightMP.Sync
                 }
                 else
                 {
-                    if (mgr.IsCutscenePlaying) { mgr.StopCutscene(); MelonLogger.Msg("[cut] stopped (teammate skipped/ended)"); }
+                    // Mirror the teammate's canonical terminate (skip or natural end). This is the
+                    // same call their StopCurrentCutscene made, so both sides end identically.
+                    if (mgr.IsCutscenePlaying)
+                    {
+                        MelonLogger.Msg("[cut] stopping/skipping cutscene (teammate skipped/ended)");
+                        try { mgr.StopCurrentCutscene(true); } catch (System.Exception e) { MelonLogger.Warning("[cut] StopCurrentCutscene threw: " + e.Message); }
+                    }
                 }
             }
             catch (System.Exception e) { MelonLogger.Warning("[cut] apply threw: " + e.Message); }
