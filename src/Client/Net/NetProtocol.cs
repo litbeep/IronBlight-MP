@@ -43,5 +43,6 @@ namespace IronBlightMP.Net
         ExplosionDecal = 22,    // either → other: explosion decal (pos, rot)
         CasingEjection = 23,    // either → other: weapon casing ejected (casingType, pos, rot, vel, angVel)
         MagazineEjection = 24,  // either → other: weapon magazine dropped (isExtended, pos, rot, vel)
+        FlashlightState = 25,   // either → other: flashlight on/off + beam intensity (flicker) (on, intensity, sourceKey)
     }
 }

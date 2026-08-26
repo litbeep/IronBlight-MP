@@ -20,6 +20,8 @@ namespace IronBlightMP.Sync
             public GameObject Go;
             public Vector3 TargetPos;
             public float TargetYaw;
+            public float TargetPitch;   // look pitch (deg) for aiming the flashlight beam
+            public float Pitch;         // smoothed current pitch
             public byte Stance;
             public Animator Animator;
             public float SmoothSpeed;
@@ -120,12 +122,27 @@ namespace IronBlightMP.Sync
             // In FPS mode, the player GameObject transform doesn't rotate with the mouse;
             // Camera.main / p.mainCam tracks the player's true horizontal aim heading (yaw).
             float yaw = t.eulerAngles.y;
+            float pitch = 0f;
             if (Camera.main != null)
                 yaw = Camera.main.transform.eulerAngles.y;
             else
             {
                 var cam = p.GetComponentInChildren<Camera>();
                 if (cam != null) yaw = cam.transform.eulerAngles.y;
+            }
+
+            // Beam pitch comes from the flashlight's ACTUAL forward, not the camera: the game damps the
+            // flashlight so it barely tilts even at full look-up. Fall back to camera pitch if unequipped.
+            var fl = Flashlight.instance;
+            if (fl != null && fl.flashlight != null)
+            {
+                Vector3 fwd = fl.flashlight.transform.forward;
+                pitch = -Mathf.Asin(Mathf.Clamp(fwd.y, -1f, 1f)) * Mathf.Rad2Deg;
+            }
+            else if (Camera.main != null)
+            {
+                Vector3 fwd = Camera.main.transform.forward;
+                pitch = -Mathf.Asin(Mathf.Clamp(fwd.y, -1f, 1f)) * Mathf.Rad2Deg;
             }
 
             if (DemoWalk)
@@ -144,11 +161,11 @@ namespace IronBlightMP.Sync
                 if (pm.isMoving) stance |= StanceMoving;
             }
 
-            CoopNet.SendLocalTransform(pos.x, pos.y, pos.z, yaw, stance);
+            CoopNet.SendLocalTransform(pos.x, pos.y, pos.z, yaw, stance, pitch);
         }
 
         /// <summary>Apply a received remote transform, spawning the avatar on first sight.</summary>
-        public static void ApplyRemoteTransform(int key, float x, float y, float z, float yaw, byte stance = 0)
+        public static void ApplyRemoteTransform(int key, float x, float y, float z, float yaw, byte stance = 0, float pitch = 0f)
         {
             if (Player.instance == null) return;
             if (SceneSync.Apart) { ClearAvatars(); return; }
@@ -168,6 +185,7 @@ namespace IronBlightMP.Sync
             a.LastSeen = Time.time;
             a.TargetPos = pos;
             a.TargetYaw = yaw;
+            a.TargetPitch = pitch;
             a.Stance = stance;
         }
 
@@ -302,6 +320,10 @@ namespace IronBlightMP.Sync
                 Vector3 prevPos = tr.position;
                 tr.position = Vector3.Lerp(tr.position, a.TargetPos, dt * 12f);
                 tr.rotation = Quaternion.Slerp(tr.rotation, Quaternion.Euler(0f, a.TargetYaw, 0f), dt * 12f);
+
+                // Smooth look pitch and aim the flashlight beam (the body stays upright).
+                a.Pitch = Mathf.LerpAngle(a.Pitch, a.TargetPitch, dt * 12f);
+                FlashlightSync.OrientBeam(a.Go, a.Pitch);
 
                 float moveDist = (tr.position - prevPos).magnitude;
                 float curSpeed = moveDist / dt;

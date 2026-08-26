@@ -159,11 +159,11 @@ namespace IronBlightMP.Net
             Either(w, true);
         }
 
-        public static void SendLocalTransform(float x, float y, float z, float yaw, byte stance = 0)
+        public static void SendLocalTransform(float x, float y, float z, float yaw, byte stance = 0, float pitch = 0f)
         {
             if (!_running) return;
             var w = new NetDataWriter();
-            w.Put((byte)PacketType.PlayerTransform); w.Put(x); w.Put(y); w.Put(z); w.Put(yaw); w.Put(stance);
+            w.Put((byte)PacketType.PlayerTransform); w.Put(x); w.Put(y); w.Put(z); w.Put(yaw); w.Put(stance); w.Put(pitch);
             Either(w, false); // frequent position update — unreliable
         }
 
@@ -260,6 +260,17 @@ namespace IronBlightMP.Net
             w.Put(angVel.x); w.Put(angVel.y); w.Put(angVel.z);
             w.Put(sourceKey);
             Deliver(w, false, exceptPeerId); // Unreliable sequenced or fast UDP
+        }
+
+        public static void SendFlashlight(bool on, float intensity, int sourceKey = 0, int exceptPeerId = -1, bool reliable = false)
+        {
+            if (!_running) return;
+            var w = new NetDataWriter();
+            w.Put((byte)PacketType.FlashlightState);
+            w.Put(on);
+            w.Put(intensity);
+            w.Put(sourceKey);
+            Deliver(w, reliable, exceptPeerId);
         }
 
         public static void SendMagazineEjection(bool isExtended, UnityEngine.Vector3 pos, UnityEngine.Quaternion rot, UnityEngine.Vector3 vel, int sourceKey = 0, int exceptPeerId = -1)

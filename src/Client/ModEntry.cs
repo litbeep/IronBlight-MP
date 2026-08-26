@@ -141,6 +141,7 @@ public class ModEntry : MelonMod
         PlayerSync.Tick();            // broadcast our transform
         PlayerSync.UpdateAvatars();   // interpolate remote avatars
         PlayerSync.PruneDisconnected(); // drop avatars of peers who left/crashed (+ "left" notice)
+        Sync.FlashlightSync.Tick();   // broadcast local flashlight on/off + flicker; drive remote doll beams
         EnemySync.HostTick();       // host: broadcast enemy transforms
         EnemySync.UpdateMirrors();  // client: interpolate mirrored enemies
         Sync.ReviveSystem.Tick();   // hold-to-revive a downed teammate

@@ -82,7 +82,8 @@ namespace IronBlightMP.Net
                     float x = reader.GetFloat(), y = reader.GetFloat(), z = reader.GetFloat();
                     float yaw = reader.GetFloat();
                     byte stance = reader.AvailableBytes >= 1 ? reader.GetByte() : (byte)0;
-                    Sync.PlayerSync.ApplyRemoteTransform(peerId, x, y, z, yaw, stance);
+                    float pitch = reader.AvailableBytes >= 4 ? reader.GetFloat() : 0f;
+                    Sync.PlayerSync.ApplyRemoteTransform(peerId, x, y, z, yaw, stance, pitch);
                     break;
                 }
                 case PacketType.ObjectState:
@@ -220,6 +221,19 @@ namespace IronBlightMP.Net
                     if (isHost)
                     {
                         CoopNet.SendMagazineEjection(isExtended, pos, rot, vel, magRouteKey, peerId);
+                    }
+                    break;
+                }
+                case PacketType.FlashlightState:
+                {
+                    bool on = reader.GetBool();
+                    float intensity = reader.GetFloat();
+                    int flSrcKey = reader.AvailableBytes >= 4 ? reader.GetInt() : 0;
+                    int flRouteKey = flSrcKey != 0 ? flSrcKey : peerId;
+                    Sync.FlashlightSync.ApplyRemote(flRouteKey, on, intensity);
+                    if (isHost)
+                    {
+                        CoopNet.SendFlashlight(on, intensity, flRouteKey, peerId);
                     }
                     break;
                 }
