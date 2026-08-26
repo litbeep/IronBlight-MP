@@ -44,7 +44,8 @@ namespace IronBlightMP.Debugging
             "Tools / Keys",
             "Enemies / AI",
             "Teleport / Scenes",
-            "Network / Co-op"
+            "Network / Co-op",
+            "Spawn Items"
         };
 
         // GUI textures & styles
@@ -352,6 +353,7 @@ namespace IronBlightMP.Debugging
                 case 3: DrawEnemiesTab(cx, cy, cw); break;
                 case 4: DrawTeleportTab(cx, cy, cw); break;
                 case 5: DrawNetworkTab(cx, cy, cw); break;
+                case 6: DrawSpawnTab(cx, cy, cw); break;
             }
 
             // 7. Draw Bottom Status Bar
@@ -581,7 +583,11 @@ namespace IronBlightMP.Debugging
         private static void DrawWeaponCard(float cx, float cy, float cw, float ch, string displayName, Gun gun, string weaponId)
         {
             GUI.Box(new Rect(cx, cy, cw, ch), GUIContent.none, _boxStyle);
-            string info = gun != null ? $"{displayName} ({gun.ammoCount}/{gun.baseAmmoCount})" : displayName;
+            // NOTE: do NOT read gun.ammoCount/baseAmmoCount here. Those are IL2CPP property getters and
+            // OnGUI runs them every layout+repaint pass; on Unity 6000.3 that intermittently trips the
+            // Il2CppInterop runtime_invoke CLR fault (0x80131506) which hard-crashes the process (not a
+            // catchable exception). The cheap reference null-check is safe; show ownership only.
+            string info = gun != null ? displayName : $"{displayName} (—)";
             GUI.Label(new Rect(cx + 6, cy + 4, cw - 12, 18), $"<b>{info}</b>", _labelStyle);
 
             float half = (cw - 16) / 2f;
@@ -612,6 +618,163 @@ namespace IronBlightMP.Debugging
                 setVal(maxVal);
                 SetStatus($"Filled {title} to max ({maxVal}).");
             }
+        }
+
+        // ---- Spawn Items on the ground ----------------------------------------------------------
+        // The catalog is enumerated ONCE and cached as plain managed strings; OnGUI then reads only those
+        // strings (never per-frame IL2CPP property getters), so this tab can't reintroduce the
+        // runtime_invoke CLR crash. Actual spawning happens on click (rare) via ItemSpawnManager.
+        private static readonly List<KeyValuePair<string, string>> _spawnCatalog = new List<KeyValuePair<string, string>>(); // id → label
+        private static bool _catalogBuilt;
+        private static int _spawnPage;
+        private static int _spawnAmmo = 30;
+
+        private static void AddCatalogItem(AbstractInventoryItem it, HashSet<string> seen)
+        {
+            if (it == null) return;
+            string id = null, label = null;
+            try { id = it.itemNameID; } catch { }
+            try { label = it.itemName; } catch { }
+            if (string.IsNullOrEmpty(id)) id = label;
+            if (string.IsNullOrEmpty(id) || !seen.Add(id)) return;
+            _spawnCatalog.Add(new KeyValuePair<string, string>(id, string.IsNullOrEmpty(label) ? id : label));
+        }
+
+        private static void BuildSpawnCatalog()
+        {
+            _spawnCatalog.Clear();
+            var seen = new HashSet<string>();
+            _catalogBuilt = true;   // set first so a throw can't cause an every-frame retry loop
+
+            // 1. The player's known weapons — template objects the Weapons tab already uses.
+            try
+            {
+                var inv = PlayerInventory.instance;
+                MelonLogger.Msg($"[spawn] PlayerInventory.instance={(inv == null ? "NULL" : "ok")}");
+                if (inv != null)
+                {
+                    void Try(string n, System.Func<Gun> g)
+                    {
+                        try { var gun = g(); MelonLogger.Msg($"[spawn]   {n}: {(gun == null ? "null" : (gun.itemNameID ?? gun.itemName ?? gun.name))}"); AddCatalogItem(gun, seen); }
+                        catch (Exception e) { MelonLogger.Msg($"[spawn]   {n}: THREW {e.Message}"); }
+                    }
+                    Try("pistol", () => inv.pistol); Try("revolver", () => inv.revolver);
+                    Try("doubleBarrel", () => inv.doubleBarrel); Try("pumpAction", () => inv.pumpAction);
+                    Try("smg", () => inv.smg); Try("pp91", () => inv.pp91);
+                    Try("sr3m", () => inv.sr3m); Try("boltAction", () => inv.boltAction);
+                    Try("pipe", () => inv.pipe); Try("spade", () => inv.spade); Try("club", () => inv.club);
+                }
+            }
+            catch (Exception e) { MelonLogger.Warning("[spawn] inventory source failed: " + e); }
+
+            // 2. Anything else currently loaded in memory.
+            try { var arr = Resources.FindObjectsOfTypeAll<AbstractInventoryItem>(); int n = arr?.Length ?? 0; MelonLogger.Msg($"[spawn] FindObjectsOfTypeAll<AbstractInventoryItem> = {n}"); if (arr != null) foreach (var it in arr) AddCatalogItem(it, seen); }
+            catch (Exception e) { MelonLogger.Msg("[spawn] FindObjectsOfTypeAll threw: " + e.Message); }
+
+            // 3. Item assets in any Resources folders.
+            try { var arr = Resources.LoadAll<AbstractInventoryItem>(""); int n = arr?.Length ?? 0; MelonLogger.Msg($"[spawn] Resources.LoadAll<AbstractInventoryItem> = {n}"); if (arr != null) foreach (var it in arr) AddCatalogItem(it, seen); }
+            catch (Exception e) { MelonLogger.Msg("[spawn] LoadAll threw: " + e.Message); }
+
+            _spawnCatalog.Sort((a, b) => string.Compare(a.Value, b.Value, StringComparison.OrdinalIgnoreCase));
+            MelonLogger.Msg($"[spawn] catalog built: {_spawnCatalog.Count} item(s)");
+            SetStatus($"Item catalog: {_spawnCatalog.Count} spawnable item(s).");
+        }
+
+        private static void DrawSpawnTab(float x, float y, float w)
+        {
+            if (!_catalogBuilt) BuildSpawnCatalog();
+
+            GUI.Label(new Rect(x, y, w, 22), "Spawn Items on the Ground (drops at your feet)", _sectionStyle);
+            y += 24;
+
+            if (CustomButton(new Rect(x, y, 150, 26), "↻ Rebuild Catalog", _buttonStyle)) BuildSpawnCatalog();
+            GUI.Label(new Rect(x + 164, y + 3, 90, 20), $"Ammo: <b>{_spawnAmmo}</b>", _labelStyle);
+            if (CustomButton(new Rect(x + 258, y, 30, 26), "-", _buttonStyle)) _spawnAmmo = Mathf.Max(0, _spawnAmmo - 10);
+            if (CustomButton(new Rect(x + 292, y, 30, 26), "+", _buttonStyle)) _spawnAmmo += 10;
+            y += 32;
+
+            if (ItemSpawnManager.instance == null)
+            {
+                GUI.Label(new Rect(x, y, w, 20), "<i>ItemSpawnManager not ready — enter a gameplay scene.</i>", _labelStyle);
+                return;
+            }
+            y += 4;
+
+            if (_spawnCatalog.Count == 0)
+            {
+                GUI.Label(new Rect(x, y, w, 20), "<i>No items found — try Rebuild after loading into gameplay.</i>", _labelStyle);
+                return;
+            }
+
+            // Paginated grid — GUI.BeginScrollView is unavailable in this Il2CppInterop build (unstrippable),
+            // so we page through the catalog instead of scrolling.
+            const float rowH = 32f;
+            int cols = 3;
+            float colW = (w - (cols - 1) * 6) / cols;
+            float availH = _windowRect.height - (y - _windowRect.y) - 60f; // leave room for the pager row
+            int rowsPerPage = Mathf.Max(1, (int)(availH / rowH));
+            int perPage = rowsPerPage * cols;
+            int pages = Mathf.Max(1, (_spawnCatalog.Count + perPage - 1) / perPage);
+            _spawnPage = Mathf.Clamp(_spawnPage, 0, pages - 1);
+
+            int start = _spawnPage * perPage;
+            int end = Mathf.Min(start + perPage, _spawnCatalog.Count);
+            for (int i = start; i < end; i++)
+            {
+                int idx = i - start, r = idx / cols, c = idx % cols;
+                var br = new Rect(x + c * (colW + 6), y + r * rowH, colW, 28);
+                if (CustomButton(br, _spawnCatalog[i].Value, _buttonStyle)) SpawnItemOnGround(_spawnCatalog[i].Key, _spawnCatalog[i].Value);
+            }
+
+            float py = y + rowsPerPage * rowH + 4f;
+            if (CustomButton(new Rect(x, py, 80, 26), "◀ Prev", _buttonStyle)) _spawnPage = Mathf.Max(0, _spawnPage - 1);
+            GUI.Label(new Rect(x + 90, py + 3, w - 90, 20), $"Page {_spawnPage + 1}/{pages}  —  {_spawnCatalog.Count} items", _labelStyle);
+            if (CustomButton(new Rect(x + w - 84, py, 80, 26), "Next ▶", _buttonStyle)) _spawnPage = Mathf.Min(pages - 1, _spawnPage + 1);
+        }
+
+        private static int CountSceneItems()
+        {
+            try { var a = UnityEngine.Object.FindObjectsOfType<AbstractInventoryItem>(); return a?.Length ?? -1; }
+            catch { return -1; }
+        }
+
+        private static void SpawnItemOnGround(string itemId, string itemName)
+        {
+            var mgr = ItemSpawnManager.instance;
+            var p = Player.instance;
+            if (mgr == null || p == null) { SetStatus("Cannot spawn — no ItemSpawnManager / Player."); return; }
+
+            // Place the item ON the ground: raycast down from above a point in front of the player
+            // (the spawned pickups have no gravity, so they'd otherwise float where they appear).
+            Vector3 ahead = p.transform.position + p.transform.forward * 1.2f;
+            Vector3 pos = ahead;
+            try
+            {
+                if (Physics.Raycast(ahead + Vector3.up * 1.5f, Vector3.down, out RaycastHit hit, 15f, ~0, QueryTriggerInteraction.Ignore))
+                    pos = hit.point + Vector3.up * 0.05f;
+            }
+            catch (Exception e) { MelonLogger.Msg("[spawn] ground raycast failed, using feet pos: " + e.Message); }
+
+            int before = CountSceneItems();
+
+            // Try candidate name strings and see which (if any) actually produces a new world item.
+            int afterId = TrySpawn(mgr, pos, itemId, before);
+            if (afterId > before) { SetStatus($"Spawned '{itemId}' (by itemNameID) — items {before}→{afterId}"); return; }
+
+            int afterName = (!string.IsNullOrEmpty(itemName) && itemName != itemId) ? TrySpawn(mgr, pos, itemName, afterId) : afterId;
+            if (afterName > before) { SetStatus($"Spawned '{itemName}' (by itemName) — items {before}→{afterName}"); return; }
+
+            MelonLogger.Warning($"[spawn] neither name produced an item (id='{itemId}' name='{itemName}', count stayed {before}); the spawn name convention is something else.");
+            SetStatus($"'{itemId}'/'{itemName}' produced no item (count {before}). Check log — name convention differs.");
+        }
+
+        private static int TrySpawn(ItemSpawnManager mgr, Vector3 pos, string name, int prevCount)
+        {
+            try { mgr.SpawnItemInventoryDrop(pos, name, _spawnAmmo); }
+            catch (Exception e) { MelonLogger.Warning($"[spawn] SpawnItemInventoryDrop('{name}') threw: {e.Message}"); }
+            int after = CountSceneItems();
+            MelonLogger.Msg($"[spawn] tried '{name}' at {pos} — scene items {prevCount}→{after}");
+            return after;
         }
 
         private static void GrantWeapon(Gun gun)
