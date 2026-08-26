@@ -18,17 +18,28 @@ namespace IronBlightMP.Sync
     [HarmonyPatch(typeof(GunHandler), "TryShoot")]
     internal static class GunHandler_TryShoot_Sync
     {
-        private static bool Prefix(GunHandler __instance)
+        private static bool Prefix(GunHandler __instance, out int __state)
         {
+            // Snapshot the shot counter so the postfix can tell whether a round actually
+            // discharged. TryShoot runs on every left-click, but only fires (and increments
+            // shotCount) when the gun is loaded, raised, not reloading, and no menu is up.
+            __state = __instance != null ? __instance.shotCount : 0;
+
             // Suppress shooting when clicking inside the debug menu
             if (Debugging.DebugMenu.IsOpen) return false;
             return true;
         }
 
-        private static void Postfix(GunHandler __instance)
+        private static void Postfix(GunHandler __instance, int __state)
         {
+            if (__instance == null) return;
+
+            // No real shot happened (empty gun, menu/inventory open, mid-reload, click while
+            // stowed, …) — TryShoot returned without firing, so don't fake a shot to peers.
+            if (__instance.shotCount == __state) return;
+
             MelonLogger.Msg($"[sync] local shot (shotCount={__instance.shotCount}, aiming={__instance.isAiming}, shootLayersMask={__instance.shootLayers.value})");
-            
+
             // Broadcast the shot event (for muzzle flash & remote audio)
             CoopNet.ReportLocalShot(__instance.shotCount, __instance.isAiming);
 
