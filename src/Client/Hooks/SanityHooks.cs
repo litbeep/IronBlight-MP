@@ -23,23 +23,63 @@ namespace IronBlightMP.Hooks
     }
 
     // Player.TakeDamage(float) CANNOT be Harmony-patched on Iron Blight 1.01: the Il2CppInterop
-    // detour for this method access-violates while boxing its by-value float argument — independent
-    // of what our own patch declares (verified: omitting/ref-ing the param, and even an __instance-only
-    // prefix, all still crash; only NOT patching it is stable). So we do NOT patch it. Its former
-    // responsibilities are re-homed:
-    //   * God mode — handled by GodModeTick() below (tops health back up each frame instead of
-    //     suppressing the damage call).
-    //   * Enemy → remote-client damage routing (the host suppressed its own hit and forwarded the
-    //     damage to the targeted client) — DROPPED for now. Impact: when an enemy attacks a REMOTE
-    //     client's avatar, the host also takes that hit and the exact amount isn't forwarded. Projectile
-    //     hits are still detected in EnemySync's NPCProjectile prefixes (which forward damage to the
-    //     client); only the host's duplicate vanilla hit can no longer be suppressed here.
-    //   TODO(coop-combat): re-home routing onto a patchable method (or have the NPCProjectile prefix
-    //   skip the vanilla collision on avatar hits so the host never takes the duplicate hit).
+    // detour access-violates while boxing its by-value float argument (bad class pointer on Unity
+    // 6000.3), independent of what our patch declares. So instead of a Harmony patch we hook it with a
+    // RAW NATIVE DETOUR — see Hooks/PlayerDamageDetour.cs (§5 #1 of docs/handoff-native-detours.md).
+    // The detour is a thin shim; the co-op decision logic lives here (§6) in a plain method.
     internal static class Player_DamageHelpers
     {
-        // Debug god mode: keep health topped up (TakeDamage can't be intercepted; this is the
-        // patch-free equivalent for a dev toggle).
+        // Called from PlayerDamageDetour.Detour with the real incoming `amount`. Returns whether the
+        // original TakeDamage should run (true) or be suppressed (false). Mirrors the old
+        // Player_TakeDamage_Patch.Prefix, now with `amount` available for exact routing.
+        public static bool HandleIncomingDamage(float amount)
+        {
+            // God Mode: suppress all incoming damage to the local player.
+            if (Debugging.DebugMenu.GodMode) return false;
+
+            // A projectile that hit a remote avatar already routed its damage explicitly (EnemySync's
+            // NPCProjectile prefixes). The avatar is tagged "Player", so vanilla also calls
+            // Player.instance.TakeDamage here — suppress that duplicate host hit without re-routing.
+            if (Net.CoopNet.SuppressPlayerDamageRoute)
+            {
+                Net.CoopNet.SuppressPlayerDamageRoute = false;
+                return false;
+            }
+
+            // Host: if an enemy is attacking the REMOTE client (not the host), forward the exact damage
+            // to the targeted client and suppress the host's own hit.
+            if (Net.CoopNet.IsHost)
+            {
+                var self = Player.instance;
+                var mgr = NPCManager.instance;
+                if (self != null && mgr != null)
+                {
+                    var spawners = mgr.npcSpawnersWithInactive ?? mgr.npcSpawners;
+                    if (spawners != null)
+                    {
+                        for (int i = 0; i < spawners.Count; i++)
+                        {
+                            var s = spawners[i];
+                            if (s == null || s.npcInstance == null) continue;
+                            var npc = s.npcInstance;
+                            if (!npc.GetIsDead() && npc.IsAlert && npc.npcTarget != null &&
+                                npc.npcTarget != self.transform)
+                            {
+                                Net.CoopNet.SendPlayerDamage(amount);
+                                MelonLogger.Msg($"[combat] routed {amount} damage from {npc.name} to remote client");
+                                return false; // suppress the host's duplicate hit
+                            }
+                        }
+                    }
+                }
+            }
+
+            return true;
+        }
+
+        // Debug god mode fallback: if the native detour failed to install, keep health topped up so the
+        // dev toggle still works. (When the detour is active, HandleIncomingDamage suppresses the hit
+        // outright and this is a harmless no-op.)
         public static void GodModeTick()
         {
             if (!Debugging.DebugMenu.GodMode) return;

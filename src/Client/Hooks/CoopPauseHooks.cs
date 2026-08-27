@@ -1,6 +1,9 @@
+using System;
+using System.Runtime.InteropServices;
 using HarmonyLib;
 using Il2Cpp;
 using MelonLoader;
+using MelonLoader.NativeUtils;
 using UnityEngine;
 using IronBlightMP.Net;
 
@@ -116,12 +119,57 @@ namespace IronBlightMP.Hooks
     }
 
     // Swallows gameplay input while the co-op pause menu is open. The game's input handlers are all
-    // void Method(CallbackContext); we prefix the gameplay ones with a shared guard that skips the
-    // original when the personal pause is active. MainMenu.TogglePauseMenu is deliberately NOT in the
-    // list so Escape can still close the menu. Patched manually (not via attributes) from ModEntry so
-    // one prefix can cover the whole curated list.
-    internal static class CoopPauseInputBlock
+    // void Method(CallbackContext); when the personal pause is active we skip the original.
+    // MainMenu.TogglePauseMenu is deliberately NOT in the list so Escape can still close the menu.
+    //
+    // These CANNOT be Harmony-patched on Iron Blight 1.01: CallbackContext is a large by-value struct,
+    // and the Il2CppInterop trampoline access-violates boxing it (verified — the last two-instance
+    // crasher). We hook each handler with a RAW NATIVE DETOUR instead. Every handler shares the same
+    // ABI — void(self, CallbackContext* [by hidden pointer], MethodInfo*) — and we only need to DECIDE
+    // whether to run the original (ignoring the struct's contents), so one delegate type + one suppress
+    // predicate covers the whole list; each handler gets its own InputBlockHook (to hold its trampoline).
+    internal static unsafe class CoopPauseInputBlock
     {
+        // All handlers are instance void Method(CallbackContext). CallbackContext (>8 bytes) is passed
+        // by hidden pointer; we never read it, so IntPtr suffices.
+        [UnmanagedFunctionPointer(System.Runtime.InteropServices.CallingConvention.Cdecl)]
+        public delegate void CtxHandlerDel(IntPtr self, IntPtr ctx, IntPtr methodInfo);
+
+        // One installed native detour over a single input handler.
+        private sealed class InputBlockHook
+        {
+            private NativeHook<CtxHandlerDel> _hook;
+            private CtxHandlerDel _detour, _orig;   // keep managed refs alive (GC)
+            private readonly string _label;
+            public bool Installed { get; private set; }
+
+            public InputBlockHook(string label) { _label = label; }
+
+            public bool Install(IntPtr nativePtr)
+            {
+                _detour = Detour;
+                _orig = Net.NativeHooks.Attach(nativePtr, _detour, out _hook);
+                Installed = true;
+                return _orig != null;
+            }
+
+            private void Detour(IntPtr self, IntPtr ctx, IntPtr mi)
+            {
+                bool suppress = false;
+                try { suppress = MainMenu_Update_NoPauseFreeze.PersonalPauseActive; }
+                catch { }
+                if (suppress) return;               // swallow the input while paused
+                if (_orig != null) _orig(self, ctx, mi);
+            }
+        }
+
+        private static readonly System.Collections.Generic.List<InputBlockHook> _hooks =
+            new System.Collections.Generic.List<InputBlockHook>();
+        private static readonly System.Collections.Generic.HashSet<string> _done =
+            new System.Collections.Generic.HashSet<string>();
+        private static bool _disabled;
+        private static int _installedCount;
+
         // (declaring type, method name) of every gameplay input handler to swallow while paused.
         private static readonly (System.Type type, string method)[] Handlers = new (System.Type, string)[]
         {
@@ -151,34 +199,47 @@ namespace IronBlightMP.Hooks
             (typeof(ReadableSwapper), "OnCloseJournal"),
         };
 
-        // Shared prefix: return false to swallow the input while the co-op pause menu is open.
-        private static bool BlockPrefix()
+        // Called each frame from ModEntry.OnUpdate. Installs a native detour over each handler once its
+        // declaring class is initialized (the interop methodinfo pointer is 0 until then), retrying the
+        // stragglers on later frames. Honors the same opt-out flags ModEntry used for the old Apply().
+        internal static void TryInstall()
         {
-            return !MainMenu_Update_NoPauseFreeze.PersonalPauseActive;
-        }
+            if (_disabled) return;
+            if (_done.Count >= Handlers.Length) return; // all handled
 
-        // Called once from ModEntry after Harmony PatchAll. Patches every handler with BlockPrefix.
-        internal static void Apply(HarmonyLib.Harmony harmony)
-        {
-            var prefix = new HarmonyMethod(typeof(CoopPauseInputBlock).GetMethod(
-                nameof(BlockPrefix), System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static));
+            if (!string.IsNullOrEmpty(System.Environment.GetEnvironmentVariable("IBMP_UNPATCH"))
+                || System.Environment.GetEnvironmentVariable("IBMP_NO_INPUTBLOCK") == "1"
+                || System.Environment.GetEnvironmentVariable("IBMP_NO_DAMAGE_DETOUR") == "1")
+            { _disabled = true; return; }
+            if (Player.instance == null) return; // gameplay not live yet
 
-            int n = 0;
             foreach (var (type, method) in Handlers)
             {
+                string key = $"{type.Name}.{method}";
+                if (_done.Contains(key)) continue;
                 try
                 {
                     var mi = AccessTools.Method(type, method);
-                    if (mi == null) { MelonLogger.Warning($"[coop] pause-block: {type.Name}.{method} not found"); continue; }
-                    harmony.Patch(mi, prefix: prefix);
-                    n++;
+                    if (mi == null) { MelonLogger.Warning($"[coop] pause-block: {key} not found"); _done.Add(key); continue; }
+
+                    IntPtr ptr = Net.NativeHooks.ResolveNative(mi, key);
+                    if (ptr == IntPtr.Zero) continue; // class not initialized yet — retry next frame
+
+                    var hook = new InputBlockHook(key);
+                    hook.Install(ptr);
+                    _hooks.Add(hook);
+                    _done.Add(key);
+                    _installedCount++;
                 }
                 catch (System.Exception e)
                 {
-                    MelonLogger.Warning($"[coop] pause-block: failed to patch {type.Name}.{method}: {e.Message}");
+                    MelonLogger.Warning($"[coop] pause-block: failed to hook {key}: {e.Message}");
+                    _done.Add(key);
                 }
             }
-            MelonLogger.Msg($"[coop] pause-block: guarded {n} gameplay input handler(s).");
+
+            if (_done.Count >= Handlers.Length)
+                MelonLogger.Msg($"[coop] pause-block: native-detoured {_installedCount}/{Handlers.Length} gameplay input handler(s).");
         }
     }
 }

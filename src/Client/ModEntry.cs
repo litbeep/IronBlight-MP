@@ -82,10 +82,9 @@ public class ModEntry : MelonMod
             }
         }
 
-        // Manually patch the curated gameplay input handlers that must be swallowed while the co-op
-        // pause menu is open (one shared prefix over the whole list — see CoopPauseInputBlock).
-        if (string.IsNullOrEmpty(System.Environment.GetEnvironmentVariable("IBMP_UNPATCH")))
-            Hooks.CoopPauseInputBlock.Apply(HarmonyInstance);
+        // The curated gameplay input handlers that must be swallowed while the co-op pause menu is open
+        // are hooked with native detours (CallbackContext can't be Harmony-patched on 1.01); installed
+        // lazily from OnUpdate — see CoopPauseInputBlock.TryInstall.
 
         // Mode can be forced via IBMP_MODE env / cfg "mode=" (host|client|loopback|steamhost|steamclient|off)
         // for dev, but by DEFAULT the mod is a live Steam host: it opens a friends-only lobby so friends can
@@ -193,7 +192,12 @@ public class ModEntry : MelonMod
         Sync.DownedState.Tick();    // both-down: fade + reload last autosave
         Sync.GunHandler_TryShoot_Sync.LocalShotTick();  // detect local shots by polling shotCount (was a TryShoot postfix)
         Sync.WorldSync.Tick();            // broadcast puzzle-lock unlocks (was a TryUnlock postfix)
-        Hooks.Player_DamageHelpers.GodModeTick(); // god mode via health top-up (Player.TakeDamage is unpatchable on 1.01)
+        Hooks.PlayerDamageDetour.TryInstall(); // native detour on Player.TakeDamage (unpatchable via Harmony on 1.01)
+        Hooks.CombatDamageDetours.TryInstall(); // native detours on NPC.TakeDamage + DamageableObject.TakeDamage (ditto)
+        Hooks.EnemyAiDetours.TryInstall(); // native detours on NPC.UpdateHeadlessTarget/ZombieRanged/CanSeeTarget (ditto)
+        Hooks.WorldStateDetours.TryInstall(); // native detours on InteractionObject.ToggleDoor/UnlockDoor/SetState (ditto)
+        Hooks.CoopPauseInputBlock.TryInstall(); // native detours on the CallbackContext input handlers (ditto)
+        Hooks.Player_DamageHelpers.GodModeTick(); // god-mode fallback if the detour didn't install
         Net.CoopNet.SuppressPlayerDamageRoute = false; // end-of-frame guard: clear any stale suppress flag (was an NPCProjectile postfix)
         Sync.PlayerModelProbe.Tick(); // live hierarchy & model probe (IBMP_PROBE=1)
         Sync.MuzzleProbe.Tick();      // muzzle VFX & audio probe (IBMP_MUZZLE_PROBE=1)

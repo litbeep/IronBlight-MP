@@ -85,33 +85,24 @@ namespace IronBlightMP.Sync
             MelonLogger.Msg($"[world] local {kind} on {guid} (state={state}) → broadcast");
         }
 
-        // Use a PREFIX and compute the TARGET state. ToggleDoor animates and only flips
-        // `isDoorOpen` at the end, so reading it in a Postfix gives the stale pre-toggle value —
-        // which broadcast the door's state one interaction behind and inverted it on the peer.
-        // Before the call: forceClose ⇒ target closed; otherwise it toggles ⇒ target = !current.
-        [HarmonyPatch(typeof(InteractionObject), nameof(InteractionObject.ToggleDoor))]
-        private static class ToggleDoorPatch
+        // ToggleDoor(float doorOpenSpeed), UnlockDoor(bool), SetState(int) carry value-type params that
+        // crash Il2CppInterop's Harmony trampoline on Iron Blight 1.01 (and the game re-calls them during
+        // save-restore at scene load — a deterministic crash). They're hooked with RAW NATIVE DETOURS
+        // (Hooks/WorldStateDetours.cs); these plain handlers hold the logic the detour shims call (§6).
+        //
+        // ToggleDoor: compute the TARGET state in the handler (it runs BEFORE the original). ToggleDoor
+        // animates and only flips `isDoorOpen` at the end, so reading it afterward gives the stale
+        // pre-toggle value. Before the call: forceClose ⇒ target closed; otherwise it toggles.
+        public static void HandleToggleDoor(InteractionObject io, bool forceClose)
         {
-            private static void Prefix(InteractionObject __instance, bool forceClose)
-            {
-                int target = forceClose ? 0 : (__instance.isDoorOpen ? 0 : 1);
-                Broadcast(__instance, Kind.Door, target);
-            }
+            if (io == null) return;
+            int target = forceClose ? 0 : (io.isDoorOpen ? 0 : 1);
+            Broadcast(io, Kind.Door, target);
         }
 
-        [HarmonyPatch(typeof(InteractionObject), nameof(InteractionObject.UnlockDoor))]
-        private static class UnlockDoorPatch
-        {
-            private static void Prefix(InteractionObject __instance) =>
-                Broadcast(__instance, Kind.Unlock, 0);
-        }
+        public static void HandleUnlockDoor(InteractionObject io) => Broadcast(io, Kind.Unlock, 0);
 
-        [HarmonyPatch(typeof(InteractionObject), nameof(InteractionObject.SetState))]
-        private static class SetStatePatch
-        {
-            private static void Prefix(InteractionObject __instance, int state) =>
-                Broadcast(__instance, Kind.SetState, state);
-        }
+        public static void HandleSetState(InteractionObject io, int state) => Broadcast(io, Kind.SetState, state);
 
         [HarmonyPatch(typeof(InteractionObject), nameof(InteractionObject.ActivateGenerator))]
         private static class ActivateGeneratorPatch

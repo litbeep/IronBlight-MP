@@ -104,9 +104,10 @@ namespace IronBlightMP.Sync
     /// Intercepts damage applied to a remote player's avatar (friendly-fire).
     /// Emits blood/impact effects and forwards the damage over the network to the victim.
     /// </summary>
-    [HarmonyPatch(typeof(DamageableObject), nameof(DamageableObject.TakeDamage), new System.Type[] {
-        typeof(float), typeof(float), typeof(bool), typeof(bool), typeof(bool), typeof(bool), typeof(bool)
-    })]
+    // NOTE: DamageableObject.TakeDamage(float,float,bool×5) CANNOT be Harmony-patched on Iron Blight
+    // 1.01 — the Il2CppInterop trampoline access-violates boxing its by-value float/bool args. It's
+    // hooked with a RAW NATIVE DETOUR instead (Hooks/CombatDamageDetours.cs); this class now just holds
+    // the plain co-op logic the detour shim calls (§6 of docs/handoff-native-detours.md).
     internal static class DamageableObject_TakeDamage_FriendlyFire_Patch
     {
         private static float _lastHitTime;
@@ -162,7 +163,9 @@ namespace IronBlightMP.Sync
             CoopNet.SendPlayerDamage(effectiveDamage, targetPeerKey);
         }
 
-        private static bool Prefix(DamageableObject __instance, float damage, float penetrationFactor, bool isFirst, bool isPositionalShake, bool isNonRandom, bool isMelee, bool isSilenced)
+        // Called from the native detour shim. Returns whether the original TakeDamage should run.
+        // Only the first (`damage`) arg matters to us; the rest are passed through to the original.
+        public static bool HandleTakeDamage(DamageableObject __instance, float damage)
         {
             if (__instance == null || !CoopNet.IsRunning || SceneSync.Apart) return true;
 

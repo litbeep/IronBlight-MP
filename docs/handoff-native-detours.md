@@ -1,6 +1,6 @@
 # Hand-off: restoring 1.01 functionality with native detours
 
-**Branch:** `il2cpp-1.01-hardening` · **Status:** single-instance idle stable; two-instance still crashes in the combat path; native-detour technique proven and ready to roll out.
+**Branch:** `il2cpp-1.01-hardening` · **Status (2026-08-27):** native-detour rollout COMPLETE — a fully-unflagged two-instance run survives ~5 min (was seconds). All known value-type-param crashers are on native detours (see §5 update box). Remaining: a human combat soak, cutscene sync (§5.2), the projectile aim-redirect polish, and the upstream issue (§5.4).
 
 This doc is a self-contained guide to finish making the mod work on **Iron Blight 1.01**
 (Unity 6000.3.15f1). Read it top to bottom before touching code.
@@ -137,12 +137,36 @@ static void Detour(IntPtr self, float amount, IntPtr mi) {
 
 ## 5. Work to do (in priority order)
 
-1. **`Player.TakeDamage(float)` → native detour; restore enemy→client damage routing.**
-   Re-home the logic that was in `SanityHooks.Player_TakeDamage_Patch` (see git history of
-   that file): god-mode suppress (or keep `GodModeTick`), consume
-   `CoopNet.SuppressPlayerDamageRoute`, and on the host, if the attacker targets a remote
-   client, `CoopNet.SendPlayerDamage(amount)` and **suppress** (don't call `_orig`). We now
-   have `amount` for free.
+> **Update 2026-08-27 — items 1 & 3 DONE; two-instance is now stable.** A fully-unflagged
+> two-instance run survives ~5 min (was seconds). Reusable helper `src/Client/Net/NativeHooks.cs`
+> (`ResolveNative` / `Attach<T>`). The whole crasher set is now on native detours; each former
+> Harmony patch became a plain handler the shim calls (§6), installed lazily from `OnUpdate`.
+> Methods converted:
+> - `Player.TakeDamage(float)` — `Hooks/PlayerDamageDetour.cs`; enemy→remote-client routing restored.
+> - `NPC.TakeDamage(float)`, `DamageableObject.TakeDamage(float,float,bool×5)`,
+>   `PrefabHandler.GetRandomExplosionDecal(Vector3,Quaternion)`, `Surface.CreateBulletHole` (both
+>   overloads), `GunHandler.SpawnWallBloodDecal(Vector3,Vector3)` — `Hooks/CombatDamageDetours.cs`.
+> - `NPC.UpdateHeadlessTarget(float)`, `NPC.ZombieRanged(float×4,int)`,
+>   `NPC.CanSeeTarget(Vector3,bool,bool)→bool` — `Hooks/EnemyAiDetours.cs`.
+> - `InteractionObject.ToggleDoor/UnlockDoor/SetState` — `Hooks/WorldStateDetours.cs` (the game
+>   re-calls these during save-restore, so they were a **deterministic** load-time crash).
+> - The 24 `CallbackContext` gameplay input handlers — `CoopPauseInputBlock.TryInstall` (one shared
+>   suppress shim; the **last** crasher found).
+>
+> **ABI gotchas:** value structs >8 bytes (Vector3 12B, Quaternion 16B, CallbackContext) are passed
+> BY HIDDEN POINTER on x64 — declare the delegate param as `IntPtr` and read floats from it; il2cpp
+> `bool` is 1 byte → declare as `byte`. **Bisecting caveat:** `IBMP_UNPATCH` *also* disabled
+> `CoopPauseInputBlock` — a confound that masked the input handlers for many cycles; added
+> `IBMP_NO_INPUTBLOCK=1` to bisect it independently. The `<unknown>` JITted Harmony DynamicMethod
+> does not resolve in dumps (ip2md/dumpmd fail), so rely on deterministic (load-time) bisects and
+> beware enemy-timing false negatives.
+>
+> **Still open:** interactive combat still wants a human soak (players shooting each other + enemies
+> actively firing — idle soak was clean but didn't fully exercise it); item 2 (cutscene sync) and
+> the `NPCProjectilePool.Get` avatar aim-redirect (item 3's last bullet) are still deferred; item 4
+> (upstream issue) unchanged.
+
+1. ~~**`Player.TakeDamage(float)` → native detour; restore enemy→client damage routing.**~~ **DONE.**
 
 2. **Re-enable cutscene sync (`CutsceneSync.cs`).** Uncomment the two patches, but convert
    `PlayCutscene`/`StopCurrentCutscene` broadcasts to **prefixes** if that suffices (they
@@ -150,18 +174,10 @@ static void Detour(IntPtr self, float amount, IntPtr mi) {
    `ApplyRemote`, replace `mgr.PlayCutscene(false)` / `mgr.StopCurrentCutscene(true)` with
    **native-pointer calls** (§4). Test both directions in two-instance.
 
-3. **Sweep the two-instance combat path.** Launch `scripts/launch-coop.ps1`, actually fight
-   enemies, and for each crash: `dotnet-dump analyze <dmp>` → `setthread 0; clrstack -f`;
-   a `DynamicClass.(il2cpp -> managed) <Method>` frame names the culprit (dumps land in
-   `%LOCALAPPDATA%\CrashDumps`). Expect float/struct-param methods:
-   - `DamageableObject.TakeDamage(float, float, bool×5)` (CombatSync friendly-fire) — likely
-     needs a native detour.
-   - `NPCProjectilePool.Get(GameObject, Vector3, Quaternion) -> NPCProjectile` — restore the
-     avatar aim-redirect via a native detour that reads the returned projectile.
-   - `WorldMap.CloseMap/ToggleMap(InputAction.CallbackContext)` and other CoopPauseInputBlock
-     handlers — latent (fire on map/inventory use); for suppression a native detour that
-     ignores the struct arg works.
-   Convert each to a native detour; re-test.
+3. ~~**Sweep the two-instance combat path.**~~ **DONE** (see the update box above). Remaining
+   sub-item: restore the `NPCProjectilePool.Get(GameObject, Vector3, Quaternion) → NPCProjectile`
+   avatar aim-redirect via a native detour that reads the returned projectile (polish only — an
+   enemy firing at a remote avatar aims at the host's position; not a crash).
 
 4. **Post the upstream issue** (`scratchpad/il2cppinterop-issue.md`) so a real fix can land
    and make all of this optional.
