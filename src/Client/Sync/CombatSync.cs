@@ -18,25 +18,35 @@ namespace IronBlightMP.Sync
     [HarmonyPatch(typeof(GunHandler), "TryShoot")]
     internal static class GunHandler_TryShoot_Sync
     {
-        private static bool Prefix(GunHandler __instance, out int __state)
+        private static bool Prefix(GunHandler __instance)
         {
-            // Snapshot the shot counter so the postfix can tell whether a round actually
-            // discharged. TryShoot runs on every left-click, but only fires (and increments
-            // shotCount) when the gun is loaded, raised, not reloading, and no menu is up.
-            __state = __instance != null ? __instance.shotCount : 0;
-
             // Suppress shooting when clicking inside the debug menu
             if (Debugging.DebugMenu.IsOpen) return false;
             return true;
         }
 
-        private static void Postfix(GunHandler __instance, int __state)
+        // Detecting "a shot actually discharged" used to be a Postfix reading shotCount after
+        // TryShoot. Postfix trampolines AV on Iron Blight 1.01, so instead we POLL shotCount from
+        // ModEntry.OnUpdate: when it advances, a round fired. (Rapid fire in a single frame collapses
+        // to one broadcast — acceptable.)
+        private static int _lastShotCount = -1;
+
+        public static void LocalShotTick()
+        {
+            var gun = GunHandler.instance;
+            if (gun == null) { _lastShotCount = -1; return; }
+
+            int sc = gun.shotCount;
+            if (_lastShotCount < 0) { _lastShotCount = sc; return; } // first observation — no shot yet
+            if (sc == _lastShotCount) return;                        // no new shot this frame
+            _lastShotCount = sc;
+
+            OnLocalShot(gun);
+        }
+
+        private static void OnLocalShot(GunHandler __instance)
         {
             if (__instance == null) return;
-
-            // No real shot happened (empty gun, menu/inventory open, mid-reload, click while
-            // stowed, …) — TryShoot returned without firing, so don't fake a shot to peers.
-            if (__instance.shotCount == __state) return;
 
             MelonLogger.Msg($"[sync] local shot (shotCount={__instance.shotCount}, aiming={__instance.isAiming}, shootLayersMask={__instance.shootLayers.value})");
 

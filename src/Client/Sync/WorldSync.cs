@@ -102,35 +102,35 @@ namespace IronBlightMP.Sync
         [HarmonyPatch(typeof(InteractionObject), nameof(InteractionObject.UnlockDoor))]
         private static class UnlockDoorPatch
         {
-            private static void Postfix(InteractionObject __instance) =>
+            private static void Prefix(InteractionObject __instance) =>
                 Broadcast(__instance, Kind.Unlock, 0);
         }
 
         [HarmonyPatch(typeof(InteractionObject), nameof(InteractionObject.SetState))]
         private static class SetStatePatch
         {
-            private static void Postfix(InteractionObject __instance, int state) =>
+            private static void Prefix(InteractionObject __instance, int state) =>
                 Broadcast(__instance, Kind.SetState, state);
         }
 
         [HarmonyPatch(typeof(InteractionObject), nameof(InteractionObject.ActivateGenerator))]
         private static class ActivateGeneratorPatch
         {
-            private static void Postfix(InteractionObject __instance) =>
+            private static void Prefix(InteractionObject __instance) =>
                 Broadcast(__instance, Kind.Generator, 1);
         }
 
         [HarmonyPatch(typeof(InteractionObject), nameof(InteractionObject.DeactivateGenerator))]
         private static class DeactivateGeneratorPatch
         {
-            private static void Postfix(InteractionObject __instance) =>
+            private static void Prefix(InteractionObject __instance) =>
                 Broadcast(__instance, Kind.Generator, 0);
         }
 
         [HarmonyPatch(typeof(InteractionObject), nameof(InteractionObject.ActivatePump))]
         private static class ActivatePumpPatch
         {
-            private static void Postfix(InteractionObject __instance) =>
+            private static void Prefix(InteractionObject __instance) =>
                 Broadcast(__instance, Kind.Pump, 0);
         }
 
@@ -138,35 +138,55 @@ namespace IronBlightMP.Sync
         [HarmonyPatch(typeof(InteractionObject), nameof(InteractionObject.SetTargetAsTransform))]
         private static class SetTargetPatch
         {
-            private static void Postfix(InteractionObject __instance) =>
+            private static void Prefix(InteractionObject __instance) =>
                 Broadcast(__instance, Kind.Seal, 0);
         }
 
         [HarmonyPatch(typeof(InteractionObject), nameof(InteractionObject.MiscInteraction))]
         private static class MiscPatch
         {
-            private static void Postfix(InteractionObject __instance) =>
+            private static void Prefix(InteractionObject __instance) =>
                 Broadcast(__instance, Kind.Misc, 0);
         }
 
         [HarmonyPatch(typeof(InteractionObject), nameof(InteractionObject.NextPuzzleSwitchState))]
         private static class PuzzleSwitchPatch
         {
-            private static void Postfix(InteractionObject __instance) =>
+            private static void Prefix(InteractionObject __instance) =>
                 Broadcast(__instance, Kind.PuzzleSwitch, 0);
         }
 
         // A tool-gated puzzle lock (e.g. the blowtorch-cut sealed bar) succeeded. Its onUnlock
         // UnityEvent drives the bar-removal animation; UnlockByLoadGame() replays that on the peer
         // WITHOUT needing the tool. TryUnlock only runs on genuine key use, never at save-restore.
+        // Was a Postfix reading `bool __result`; postfix trampolines AV on Iron Blight 1.01. Instead
+        // a PREFIX records the lock, and Tick() (from OnUpdate) broadcasts once it actually flips to
+        // unlocked — which is strictly more correct than the old success-flag check (it only fires on
+        // a genuine locked→unlocked transition, never on a failed unlock attempt).
+        private static readonly List<PuzzleLock> _pendingUnlock = new List<PuzzleLock>();
+
         [HarmonyPatch(typeof(PuzzleLock), nameof(PuzzleLock.TryUnlock))]
         private static class PuzzleUnlockPatch
         {
-            private static void Postfix(PuzzleLock __instance, bool __result)
+            private static void Prefix(PuzzleLock __instance)
             {
-                if (!__result || Suppress || InGrace) return;
-                string guid = GuidOfPuzzle(__instance);
-                if (string.IsNullOrEmpty(guid)) return;
+                if (Suppress || __instance == null || __instance.isUnlocked) return;
+                if (!_pendingUnlock.Contains(__instance)) _pendingUnlock.Add(__instance);
+            }
+        }
+
+        // Per-frame check for puzzle locks that flipped to unlocked (see PuzzleUnlockPatch).
+        public static void Tick()
+        {
+            for (int i = _pendingUnlock.Count - 1; i >= 0; i--)
+            {
+                var pl = _pendingUnlock[i];
+                if (pl == null) { _pendingUnlock.RemoveAt(i); continue; }
+                if (!pl.isUnlocked) continue; // still locked (failed/incomplete attempt) — keep waiting
+                _pendingUnlock.RemoveAt(i);
+                if (Suppress || InGrace) continue;
+                string guid = GuidOfPuzzle(pl);
+                if (string.IsNullOrEmpty(guid)) continue;
                 CoopNet.SendObjectState(guid, (byte)Kind.PuzzleUnlock, 0);
                 MelonLogger.Msg($"[world] local PuzzleUnlock on {guid} → broadcast");
             }

@@ -20,11 +20,21 @@ namespace IronBlightMP.Sync
         // True while replaying a received play/stop, so our own patches don't rebroadcast it.
         internal static bool Suppress;
 
+        // DISABLED on Iron Blight 1.01. Cutscene sync crashes networked co-op: replaying a received
+        // cutscene calls `CutsceneManager.PlayCutscene(false)` from managed code, and invoking that
+        // bool-argument il2cpp method boxes the arg through il2cpp_runtime_invoke, which access-violates
+        // on 1.01 (the same detour/marshaling fragility that makes several methods unpatchable). Verified
+        // by env-unpatch: removing these two patches makes two-instance co-op stable.
+        // Impact while disabled: cutscenes are NOT shared — each player triggers their own; a teammate
+        // isn't pulled into a story cutscene the other started. SceneSync still keeps players co-located.
+        // TODO(coop-cutscene): re-home onto a marshaling-safe path (e.g. drive the peer's cutscene via a
+        // no-arg entrypoint, or set cutsceneIDX + call a parameterless play).
+        /*
         // action: 0 = play, 1 = stop.
         [HarmonyPatch(typeof(CutsceneManager), nameof(CutsceneManager.PlayCutscene))]
         private static class PlayCutscene_Broadcast
         {
-            private static void Postfix(CutsceneManager __instance)
+            private static void Prefix(CutsceneManager __instance)
             {
                 if (Suppress) return;
                 CoopNet.SendCutscene(0, __instance.cutsceneIDX); // which cutscene (index into the list)
@@ -40,13 +50,14 @@ namespace IronBlightMP.Sync
         [HarmonyPatch(typeof(CutsceneManager), "StopCurrentCutscene")]
         private static class StopCurrentCutscene_Broadcast
         {
-            private static void Postfix()
+            private static void Prefix()
             {
                 if (Suppress) return;
                 CoopNet.SendCutscene(1, 0);
                 MelonLogger.Msg("[cut] local cutscene StopCurrentCutscene → broadcast");
             }
         }
+        */
 
         public static void ApplyRemote(byte action, int idx)
         {

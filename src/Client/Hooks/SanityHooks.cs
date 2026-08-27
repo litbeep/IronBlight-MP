@@ -13,69 +13,38 @@ namespace IronBlightMP.Hooks
     [HarmonyPatch(typeof(Player), "Start")]
     internal static class Player_Start_Patch
     {
-        private static void Postfix(Player __instance)
+        // PREFIX (postfix trampolines AV on Iron Blight 1.01). Diagnostic only; field values are read
+        // as the player object begins initializing.
+        private static void Prefix(Player __instance)
         {
-            MelonLogger.Msg($"[hook] Player.Start — spawned. health={__instance.health}, " +
-                            $"hardcore={__instance.isHardcoreMode}, realisticReload={__instance.isRealisticReloadMode}");
+            MelonLogger.Msg($"[hook] Player.Start — initializing. hardcore={__instance.isHardcoreMode}, " +
+                            $"realisticReload={__instance.isRealisticReloadMode}");
         }
     }
 
-    /// <summary>Fires when the player takes damage. On host, routes damage to the targeted player.</summary>
-    [HarmonyPatch(typeof(Player), nameof(Player.TakeDamage))]
-    internal static class Player_TakeDamage_Patch
+    // Player.TakeDamage(float) CANNOT be Harmony-patched on Iron Blight 1.01: the Il2CppInterop
+    // detour for this method access-violates while boxing its by-value float argument — independent
+    // of what our own patch declares (verified: omitting/ref-ing the param, and even an __instance-only
+    // prefix, all still crash; only NOT patching it is stable). So we do NOT patch it. Its former
+    // responsibilities are re-homed:
+    //   * God mode — handled by GodModeTick() below (tops health back up each frame instead of
+    //     suppressing the damage call).
+    //   * Enemy → remote-client damage routing (the host suppressed its own hit and forwarded the
+    //     damage to the targeted client) — DROPPED for now. Impact: when an enemy attacks a REMOTE
+    //     client's avatar, the host also takes that hit and the exact amount isn't forwarded. Projectile
+    //     hits are still detected in EnemySync's NPCProjectile prefixes (which forward damage to the
+    //     client); only the host's duplicate vanilla hit can no longer be suppressed here.
+    //   TODO(coop-combat): re-home routing onto a patchable method (or have the NPCProjectile prefix
+    //   skip the vanilla collision on avatar hits so the host never takes the duplicate hit).
+    internal static class Player_DamageHelpers
     {
-        private static bool Prefix(Player __instance, float amount)
+        // Debug god mode: keep health topped up (TakeDamage can't be intercepted; this is the
+        // patch-free equivalent for a dev toggle).
+        public static void GodModeTick()
         {
-            // God Mode check: suppress incoming damage to local player
-            if (Debugging.DebugMenu.GodMode)
-            {
-                return false;
-            }
-
-            // A projectile that hit a remote avatar already routed its damage explicitly
-            // (EnemySync NPCProjectile patch). The avatar is tagged "Player", so vanilla also
-            // calls Player.instance.TakeDamage here — suppress that host hit without re-routing.
-            if (Net.CoopNet.SuppressPlayerDamageRoute)
-            {
-                Net.CoopNet.SuppressPlayerDamageRoute = false;
-                return false;
-            }
-
-
-            if (Net.CoopNet.IsHost && __instance != null)
-            {
-                var mgr = NPCManager.instance;
-                if (mgr != null)
-                {
-                    var spawners = mgr.npcSpawnersWithInactive ?? mgr.npcSpawners;
-                    if (spawners != null)
-                    {
-                        for (int i = 0; i < spawners.Count; i++)
-                        {
-                            var s = spawners[i];
-                            if (s == null || s.npcInstance == null) continue;
-                            var npc = s.npcInstance;
-                            if (!npc.GetIsDead() && npc.IsAlert && npc.npcTarget != null)
-                            {
-                                if (npc.npcTarget != __instance.transform)
-                                {
-                                    // Attacker is targeting the remote client player!
-                                    Net.CoopNet.SendPlayerDamage(amount);
-                                    MelonLogger.Msg($"[combat] routed {amount} damage from {npc.name} to remote client");
-                                    return false; // suppress damage on host player
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            return true;
-        }
-
-        private static void Postfix(Player __instance, float amount)
-        {
-            MelonLogger.Msg($"[hook] Player.TakeDamage({amount}) — health now {__instance.health}");
+            if (!Debugging.DebugMenu.GodMode) return;
+            var p = Player.instance;
+            if (p != null && p.health < 100f) p.health = 100f;
         }
     }
 

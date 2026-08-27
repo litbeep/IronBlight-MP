@@ -262,7 +262,7 @@ namespace IronBlightMP.Sync
     [HarmonyPatch(typeof(Surface), nameof(Surface.CreateBulletHole), new Type[] { typeof(Vector3), typeof(Vector3), typeof(Vector3) })]
     internal static class Surface_CreateBulletHole_3Param_Patch
     {
-        private static void Postfix(Surface __instance, Vector3 pos, Vector3 normal, Vector3 holeSize)
+        private static void Prefix(Surface __instance, Vector3 pos, Vector3 normal, Vector3 holeSize)
         {
             if (DecalSync.IsApplyingRemote || !CoopNet.IsRunning || SceneSync.Apart || __instance == null) return;
             MelonLogger.Msg($"[decal] broadcast 3p surface decal: type={__instance.surfaceType}, pos={pos}");
@@ -274,7 +274,7 @@ namespace IronBlightMP.Sync
     [HarmonyPatch(typeof(Surface), nameof(Surface.CreateBulletHole), new Type[] { typeof(Vector3), typeof(Vector3), typeof(Vector3), typeof(Transform) })]
     internal static class Surface_CreateBulletHole_4Param_Patch
     {
-        private static void Postfix(Surface __instance, Vector3 pos, Vector3 normal, Vector3 holeSize, Transform parent)
+        private static void Prefix(Surface __instance, Vector3 pos, Vector3 normal, Vector3 holeSize, Transform parent)
         {
             if (DecalSync.IsApplyingRemote || !CoopNet.IsRunning || SceneSync.Apart || __instance == null) return;
             MelonLogger.Msg($"[decal] broadcast 4p surface decal: type={__instance.surfaceType}, pos={pos}");
@@ -286,7 +286,7 @@ namespace IronBlightMP.Sync
     [HarmonyPatch(typeof(GunHandler), "SpawnWallBloodDecal")]
     internal static class GunHandler_SpawnWallBloodDecal_Patch
     {
-        private static void Postfix(Vector3 position, Vector3 normal)
+        private static void Prefix(Vector3 position, Vector3 normal)
         {
             if (DecalSync.IsApplyingRemote || !CoopNet.IsRunning || SceneSync.Apart) return;
             MelonLogger.Msg($"[decal] broadcast wall blood decal from NPC hit: pos={position}");
@@ -299,7 +299,7 @@ namespace IronBlightMP.Sync
     [HarmonyPatch(typeof(PrefabHandler), nameof(PrefabHandler.GetRandomExplosionDecal))]
     internal static class PrefabHandler_GetRandomExplosionDecal_Patch
     {
-        private static void Postfix(Vector3 pos, Quaternion rot)
+        private static void Prefix(Vector3 pos, Quaternion rot)
         {
             if (DecalSync.IsApplyingRemote || !CoopNet.IsRunning || SceneSync.Apart) return;
             MelonLogger.Msg($"[decal] broadcast explosion decal: pos={pos}");

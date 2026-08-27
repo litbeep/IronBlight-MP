@@ -25,6 +25,7 @@ namespace IronBlightMP.Hooks
         // Return false to skip the original method (suppress the pause); true to run it.
         private static bool Prefix(bool hasFocus)
         {
+            if (System.Environment.GetEnvironmentVariable("IBMP_FOCUS_SKIP") == "1") return false; // diag: skip original entirely
             if (hasFocus) return true; // regaining focus — let vanilla handle it
 
             if (!_loggedOnce)
@@ -61,7 +62,7 @@ namespace IronBlightMP.Hooks
         // True while the local pause menu is open during a co-op session. Read by CoopPauseInputBlock.
         internal static bool PersonalPauseActive => _personalPaused;
 
-        private static void Postfix(MainMenu __instance)
+        private static void Prefix(MainMenu __instance)
         {
             if (!CoopNet.IsRunning)            // singleplayer: leave vanilla pause fully intact
             {
