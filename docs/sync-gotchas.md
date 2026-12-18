@@ -146,7 +146,12 @@ Consolidated 2026-12-18 from older per-subsystem notes.
   the peer starts the same load at once (~10 ms apart on localhost). `PlayerScene` remains the fallback.
   Not announced during a coordinated save-load (it has LoadBegin) or while following (no echo). A side that's
   mid-load ignores follow triggers (`LoadingLocally`) — otherwise the faster loader's PlayerScene made the
-  slower one start a SECOND load of the same level; it re-checks on arrival. Follower lands at the
+  slower one start a SECOND load of the same level; it re-checks on arrival.
+- **Stale scene reports cause ping-pong.** On arrival the teammate's last `PlayerScene` still names the level
+  they were in BEFORE the transition; following it sent the first arriver straight back, forever. Reports
+  received before our own latest level-load start are ignored (`_remoteAt < _lastLocalLoadAt`), and a
+  circuit breaker pauses auto-follow after 3 follows in 30 s. Test both arrival orders
+  (`IBMP_DEBUG_CLIENT_LOAD_DELAY` makes the host arrive first). Follower lands at the
   level's default entry and skips the leader's cutscene.
 - Cutscene sync: native detours on `CutsceneManager.PlayCutscene(bool)` / `StopCurrentCutscene(bool)`
   (`Hooks/CutsceneDetours.cs`) broadcast play (with `cutsceneIDX`) / stop; the peer replays by index

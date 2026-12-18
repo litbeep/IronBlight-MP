@@ -61,6 +61,13 @@ namespace IronBlightMP.Sync
         // as the fallback (missed packet, late join).
         private static string _lastAnnounced; private static float _lastAnnouncedAt;
         private static string _loadingInto; private static float _loadingSince;
+        // A teammate scene report older than our own latest level-load start is STALE: it describes where
+        // they were before the transition. Acting on it after we arrive sent us straight back (ping-pong).
+        private static float _remoteAt = -1f, _lastLocalLoadAt = -1f;
+        // Circuit breaker: never follow more than MaxFollows times in FollowWindow seconds.
+        private const int MaxFollows = 3; private const float FollowWindow = 30f;
+        private static readonly System.Collections.Generic.Queue<float> _followTimes = new();
+        private static float _breakerUntil;
         private static bool LoadingLocally =>
             _loadingInto != null && UnityEngine.Time.realtimeSinceStartup - _loadingSince < 60f;
 
@@ -70,6 +77,7 @@ namespace IronBlightMP.Sync
             // Remember we're mid-load (for ANY reason: own, follow, save-load) so a teammate who finishes
             // first and reports the same scene doesn't make us start a second load of it.
             _loadingInto = scene; _loadingSince = UnityEngine.Time.realtimeSinceStartup;
+            _lastLocalLoadAt = _loadingSince;
             if (!IsGameplayScene(scene)) return;
             if (SaveSync.Loading) return;            // a coordinated save-load has its own protocol (LoadBegin)
             if (_following) return;                  // we're the follower: don't echo the leader's load back
@@ -90,6 +98,7 @@ namespace IronBlightMP.Sync
             // end-of-cutscene level load): then there's nothing to do.
             if (scene == _lastAnnounced && UnityEngine.Time.realtimeSinceStartup - _lastAnnouncedAt < 10f) return;
             RemoteScene = scene;
+            _remoteAt = UnityEngine.Time.realtimeSinceStartup;
             MaybeFollow();
         }
 
@@ -97,6 +106,7 @@ namespace IronBlightMP.Sync
         public static void ApplyRemoteScene(string sceneName)
         {
             RemoteScene = sceneName;
+            _remoteAt = UnityEngine.Time.realtimeSinceStartup;
             MelonLogger.Msg($"[scene] teammate is in '{sceneName}' (we're in '{LocalScene}') — " +
                             (SameScene ? "TOGETHER" : "apart"));
             MaybeFollow();
@@ -116,6 +126,21 @@ namespace IronBlightMP.Sync
             if (string.IsNullOrEmpty(RemoteScene) || RemoteScene == LocalScene) return;
             if (!IsGameplayScene(RemoteScene)) return;   // never follow into the menu
             if (!IsGameplayScene(LocalScene)) return;    // we're at menu/loading — don't yank us
+            if (_remoteAt < _lastLocalLoadAt)
+            {
+                MelonLogger.Msg($"[scene] ignoring stale teammate report '{RemoteScene}' (sent before our own load into '{LocalScene}')");
+                return;
+            }
+            float now = UnityEngine.Time.realtimeSinceStartup;
+            if (now < _breakerUntil) return;
+            while (_followTimes.Count > 0 && now - _followTimes.Peek() > FollowWindow) _followTimes.Dequeue();
+            if (_followTimes.Count >= MaxFollows)
+            {
+                _breakerUntil = now + FollowWindow;
+                MelonLogger.Warning($"[scene] follow loop detected ({MaxFollows} follows in {FollowWindow:F0}s) — auto-follow paused {FollowWindow:F0}s; we stay in '{LocalScene}', teammate reported '{RemoteScene}'");
+                return;
+            }
+            _followTimes.Enqueue(now);
 
             _following = true;
             // Dev: IBMP_DEBUG_CLIENT_LOAD_DELAY=<seconds> postpones the follow-load (repro for a late-loading client).
