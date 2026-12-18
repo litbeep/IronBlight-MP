@@ -33,7 +33,7 @@ lobby + `SteamNetworkingSockets` P2P/relay support, which suits our zero-config 
 
 ## System map → co-op hook points
 
-Mapping the §5 sync backlog in the project notes onto real classes/methods. These are candidate
+Mapping the §5 sync backlog in `docs/project-background.md` onto real classes/methods. These are candidate
 Harmony patch targets; confirm signatures in ILSpy before patching.
 
 ### Player (local state to replicate)

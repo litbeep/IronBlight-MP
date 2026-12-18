@@ -30,3 +30,6 @@ Thumbs.db
 *.local.props
 local.settings.json
 /scratchpad
+
+# Machine-specific paths (copy IronBlightMP.local.props.example)
+*.local.props

@@ -1,0 +1,19 @@
+<Project>
+  <!--
+    Machine-specific paths for IronBlight-MP. Copy this file to IronBlightMP.local.props
+    (same folder, gitignored) and edit the paths. Read by:
+      - src/Client/IronBlightMP.Client.csproj  (reference assemblies + post-build deploy)
+      - scripts/launch-coop.ps1                 (which game copies to launch)
+  -->
+  <PropertyGroup>
+    <!-- HOST test copy: a copy of the game with MelonLoader installed and launched once
+         (so MelonLoader/Il2CppAssemblies exists). Build references come from here and the
+         mod is deployed to its Mods/ + UserLibs/. Required. -->
+    <IronBlightDir>E:\IronBlight-loadertest</IronBlightDir>
+
+    <!-- CLIENT test copy for two-instance co-op. Optional: leave empty for single-instance
+         work. The build also deploys here unless -p:DeploySecondary=false; skipped
+         automatically if the folder has no MelonLoader install. -->
+    <IronBlightDir2>E:\IronBlight-loadertest2</IronBlightDir2>
+  </PropertyGroup>
+</Project>

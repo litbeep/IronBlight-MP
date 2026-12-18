@@ -3,7 +3,8 @@
   Launch the two-instance local co-op test: host (left half) + client (right half).
 
 .DESCRIPTION
-  Starts the host from IronBlight-loadertest and the client from IronBlight-loadertest2,
+  Starts the host from IronBlightDir and the client from IronBlightDir2 (both read from the
+  gitignored IronBlightMP.local.props at the repo root - see IronBlightMP.local.props.example),
   wired over localhost with the IBMP_* env vars, then positions each game window on its
   half of the primary screen so the two instances stay organized.
 
@@ -24,8 +25,19 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-$hostDir   = 'E:\IronBlight-loadertest'
-$clientDir = 'E:\IronBlight-loadertest2'
+# Game-copy paths come from the same local props file the build uses, so a drive move or a
+# fresh clone only has to edit one file.
+$propsPath = Join-Path $PSScriptRoot '..\IronBlightMP.local.props'
+if (-not (Test-Path $propsPath)) {
+    throw "Missing $propsPath - copy IronBlightMP.local.props.example to IronBlightMP.local.props and set IronBlightDir / IronBlightDir2."
+}
+$props     = ([xml](Get-Content -Raw $propsPath)).Project.PropertyGroup
+$hostDir   = "$($props.IronBlightDir)".Trim()
+$clientDir = "$($props.IronBlightDir2)".Trim()
+if (-not $hostDir -or -not $clientDir) { throw "IronBlightDir and IronBlightDir2 must both be set in $propsPath for a two-instance launch." }
+foreach ($d in @($hostDir, $clientDir)) {
+    if (-not (Test-Path (Join-Path $d 'MelonLoader'))) { throw "No MelonLoader install in $d" }
+}
 $exeName   = 'Iron Blight.exe'
 
 Add-Type -AssemblyName System.Windows.Forms

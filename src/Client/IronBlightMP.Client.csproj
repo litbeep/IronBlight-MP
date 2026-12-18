@@ -1,5 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
+  <!-- Machine-specific paths (IronBlightDir, IronBlightDir2) live in the gitignored
+       IronBlightMP.local.props at the repo root; see IronBlightMP.local.props.example.
+       Command-line -p: values still win over the file. -->
+  <Import Project="$(MSBuildThisFileDirectory)..\..\IronBlightMP.local.props"
+          Condition="Exists('$(MSBuildThisFileDirectory)..\..\IronBlightMP.local.props')" />
+
   <PropertyGroup>
     <TargetFramework>net6.0</TargetFramework>
     <LangVersion>latest</LangVersion>
@@ -18,11 +24,14 @@
          Game/loader references are <Private>false</Private>, so only real deps get copied. -->
     <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
 
-    <!-- Machine-specific: the game folder containing MelonLoader/ (with Il2CppAssemblies
-         generated on first launch). Override with -p:IronBlightDir=... or a local props.
-         Points at the loader test copy for now; game DLLs are never committed. -->
-    <IronBlightDir Condition="'$(IronBlightDir)' == ''">E:\IronBlight-loadertest</IronBlightDir>
+    <!-- IronBlightDir = HOST test copy (game + MelonLoader, launched once so
+         MelonLoader/Il2CppAssemblies exists). No committed default: set it in
+         IronBlightMP.local.props or pass -p:IronBlightDir=... . Game DLLs are never committed. -->
     <MLDir>$(IronBlightDir)\MelonLoader</MLDir>
+    <!-- Deploy switches: -p:DeployToGame=false skips all copying (e.g. while instances run);
+         -p:DeploySecondary=false skips only the client copy (IronBlightDir2). -->
+    <DeployToGame Condition="'$(DeployToGame)' == ''">true</DeployToGame>
+    <DeploySecondary Condition="'$(DeploySecondary)' == ''">true</DeploySecondary>
   </PropertyGroup>
 
   <ItemGroup>
@@ -60,14 +69,31 @@
     <PackageReference Include="LiteNetLib" Version="2.1.4" />
   </ItemGroup>
 
-  <!-- Fast iteration: after building, drop the mod into the game's Mods/ folder, and our
+  <Target Name="CheckIronBlightDir" BeforeTargets="ResolveAssemblyReferences;Build">
+    <Error Condition="'$(IronBlightDir)' == ''"
+           Text="IronBlightDir is not set. Copy IronBlightMP.local.props.example to IronBlightMP.local.props (repo root) and point it at your MelonLoader game copy, or pass -p:IronBlightDir=..." />
+    <Error Condition="!Exists('$(MLDir)\Il2CppAssemblies')"
+           Text="$(MLDir)\Il2CppAssemblies not found. Install MelonLoader into $(IronBlightDir) and launch the game once to generate the interop assemblies." />
+  </Target>
+
+  <!-- Fast iteration: after building, drop the mod into each test copy's Mods/ folder, and our
        runtime dependencies (LiteNetLib) into UserLibs/ where MelonLoader resolves them.
-       Relaunch the game to load changes (mods load at startup; close the game before
-       building or the DLL copy fails — the running instance locks it). -->
-  <Target Name="DeployToGame" AfterTargets="Build">
+       Relaunch the game to load changes (mods load at startup). A running instance LOCKS its
+       Mods/ DLL: close the game before building, or pass -p:DeployToGame=false.
+       The HOST copy failing to deploy is an error; the CLIENT copy (IronBlightDir2) only warns. -->
+  <Target Name="DeployToGame" AfterTargets="Build" Condition="'$(DeployToGame)' == 'true'">
     <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(IronBlightDir)\Mods" SkipUnchangedFiles="false" />
     <Copy SourceFiles="$(TargetDir)LiteNetLib.dll" DestinationFolder="$(IronBlightDir)\UserLibs" SkipUnchangedFiles="true" />
-    <Message Importance="high" Text="Deployed $(TargetFileName) -&gt; Mods, LiteNetLib.dll -&gt; UserLibs" />
+    <Message Importance="high" Text="Deployed $(TargetFileName) -&gt; $(IronBlightDir) (Mods + UserLibs)" />
+  </Target>
+
+  <Target Name="DeployToSecondary" AfterTargets="DeployToGame"
+          Condition="'$(DeployToGame)' == 'true' and '$(DeploySecondary)' == 'true' and '$(IronBlightDir2)' != ''">
+    <Warning Condition="!Exists('$(IronBlightDir2)\MelonLoader')"
+             Text="IronBlightDir2 ($(IronBlightDir2)) has no MelonLoader install; skipping the client-copy deploy." />
+    <Copy Condition="Exists('$(IronBlightDir2)\MelonLoader')" SourceFiles="$(TargetPath)" DestinationFolder="$(IronBlightDir2)\Mods" SkipUnchangedFiles="false" ContinueOnError="WarnAndContinue" />
+    <Copy Condition="Exists('$(IronBlightDir2)\MelonLoader')" SourceFiles="$(TargetDir)LiteNetLib.dll" DestinationFolder="$(IronBlightDir2)\UserLibs" SkipUnchangedFiles="true" ContinueOnError="WarnAndContinue" />
+    <Message Condition="Exists('$(IronBlightDir2)\MelonLoader')" Importance="high" Text="Deployed $(TargetFileName) -&gt; $(IronBlightDir2) (Mods + UserLibs)" />
   </Target>
 
 </Project>

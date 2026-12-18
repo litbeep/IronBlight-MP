@@ -2,7 +2,7 @@
 
 Turns the `docs/game-code-map.md` inventory into an actionable protocol + patch plan,
 using the decompiled fields/methods (Cpp2IL dump, 2026-08-24). Signatures below are real;
-re-verify in ILSpy before patching. Host-authoritative model (see the project notes §4).
+re-verify in ILSpy before patching. Host-authoritative model (see `docs/project-background.md` §4).
 
 ---
 
@@ -137,7 +137,7 @@ The game's save layer is a ready-made replication schema:
 ## 10. Scripted story / cutscenes / pacing (design decision, not just plumbing)
 - `Cutscene`, `CutsceneManager`, `PlayerTalk`, `Player.ToggleCutsceneLetterbox`,
   `dormEndCutscene`/`ElevatorShake`. Decide per-event: play for both (gate until both
-  present) vs. play locally. Horror pacing depends on this — see the project notes §2.
+  present) vs. play locally. Horror pacing depends on this — see `docs/project-background.md` §2.
 
 ## 11. Difficulty / game modifiers must match across players
 `Player` exposes many mode flags (`isHardcoreMode`, `isRealisticReloadMode`,

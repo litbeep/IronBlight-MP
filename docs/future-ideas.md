@@ -4,7 +4,7 @@
 > (Mono gives us far easier hooking/reflection than the current IL2CPP path); each entry is
 > tagged with whether it needs Mono or is **buildable now** on the current IL2CPP build.
 > These are intentionally rough — capture the idea and the *why*, flesh out design later.
-> Promote an item into the project notes §5/§11 (with a concrete class/patch plan) when we start it.
+> Promote an item into `docs/coop-sync-design.md` (with a concrete class/patch plan) when we start it.
 
 ## Ideas
 
@@ -24,7 +24,7 @@ Players who wander **off on their own** randomly encounter an enemy that **screa
 sprints at them — usually while their back is turned**. When the enemy reaches the player it
 **disappears into dust/ash** (a fake-out scare, not a real kill). Punishes splitting up and
 restores horror tension that co-op naturally erodes (you're not alone → less scary), so this
-deliberately targets the "preserve the fear" goal in the project notes §2.
+deliberately targets the "preserve the fear" goal in `docs/project-background.md` §2.
 
 - Trigger condition: player beyond some distance from every teammate for some time.
 - Host-authoritative spawn; the phantom is cosmetic (no damage) — despawn-on-reach with an
