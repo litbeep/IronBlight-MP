@@ -139,6 +139,9 @@ public class ModEntry : MelonMod
     /// <summary>IBMP_CUTSCENE_GATHER (default on): before replaying a teammate's story cutscene, teleport to them.</summary>
     internal static bool CutsceneGather => Cfg("CUTSCENE_GATHER", "1") != "0";
 
+    /// <summary>IBMP_DOLL_MODEL: `player` (default; clone of the first-person body) | `soldier` (enemy prefab).</summary>
+    internal static string DollModel => Cfg("DOLL_MODEL", "player").Trim().ToLowerInvariant();
+
     private static System.Collections.Generic.Dictionary<string, string> _fileCfg;
     private static string Cfg(string key, string def)
     {
@@ -177,6 +180,13 @@ public class ModEntry : MelonMod
 
     // LiteNetLib must be pumped on the main thread every frame; its events (and thus our
     // packet handlers) fire from here, so game interop from handlers is main-thread-safe.
+    public override void OnLateUpdate()
+    {
+        // After Animator evaluation: player-body dolls re-show the head/arms their clips scale to 0.
+        PlayerSync.LateUpdateAvatars();
+        Sync.LocalShadowSync.LateTick();
+    }
+
     public override void OnUpdate()
     {
         if (System.Environment.GetEnvironmentVariable("IBMP_NATIVE_TEST") == "1") { Hooks.NativeDetourTest.TryInstall(); Hooks.NativeDetourTest.Tick(); }

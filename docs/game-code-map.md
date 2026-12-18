@@ -42,8 +42,8 @@ Harmony patch targets; confirm signatures in ILSpy before patching.
   `LoseHealthFalling()`. → health/death/weapon-state sync.
 - `PlayerMovement` — `Movement()`, `FixedUpdate()`, crouch/sprint/ladder, `GroundCheck()`.
   → read local transform+stance each tick to broadcast; drive the remote avatar from it.
-- `PlayerBody`, `PlayerCamera`, `PlayerFootstepPlayer`, `PlayerTalk` — avatar/audio for
-  the remote player.
+- `PlayerCamera`, `PlayerFootstepPlayer`, `PlayerTalk` — camera / footstep audio / voice. The visible
+  body is the `ViewModelRigged` child (see sync-gotchas "Remote avatar"); the `PlayerBody` class is unused.
 - `PlayerActions` / `IPlayerActions` — Unity Input System bindings (local input only).
 
 ### Enemies = zombie-type NPCs (the "abominations") — host-authoritative

@@ -85,8 +85,21 @@ Consolidated 2026-12-18 from older per-subsystem notes.
 
 ## Remote avatar ("doll") — `Sync/PlayerSync.cs`
 
-- The player has no reusable third-person body (`oldBody` is a gutted stub; `Death Anim` is entangled with
-  camera/skeleton/death — **don't retry cloning it**). Enemy prefabs are clonable: template =
+- **Default doll = the player's own body** (`Sync/PlayerBodyModel.cs`, `IBMP_DOLL_MODEL=player`; the
+  soldier below is the fallback). Verified two-instance 2026-12-18: full figure, walk anims, 0 errors.
+  - Source: `Player/Body/Body Parent/Body Model/ViewModelRigged` (ctrl `Player`, avatar
+    `ViewModelRiggedAvatar`, Generic mixamo); SMR `ViewModel` = complete low-poly human (979 verts).
+    The `PlayerBody` class is dead code; `oldBody/Ch18` has no mesh; don't clone `Death Anim`.
+  - First person hides head/arms two ways: `Neck`/`Left|RightShoulder` inactive + scale 0, AND **every
+    Player clip has scale curves that re-zero them each frame**. Re-activate at clone time, then reset all
+    bones under `mixamorig:Hips` to scale 1 in **LateUpdate** (`Driver.RestoreBoneScale`); Update is too early.
+  - Clone under an inactive holder; strip `PlayerFootstepPlayer` + `KickTrigger` (RightLeg). Clips fire
+    `BobLeft/BobRight/PlaySFX` and are **shared with the local player**: `animator.fireEvents = false`,
+    never clear `clip.events`.
+  - Controller: Override layers 1 Walk / 2 Crouch / 3 Sprint (code sets weights 2/3) / 4 Kick. Any-state
+    transitions on the sign of `moveX`/`moveZ` (±0.1), `IsMoving`, `IsSprinting`; `half` blends diagonals;
+    `Rotation` > ±0.21 = turn in place. No attack/death/stagger anims (downed = crouch + tint).
+- Soldier fallback: template =
   `NPC_Soldier_Pistol`, found via `Resources.FindObjectsOfTypeAll` after `Resources.LoadAll("")`.
 - The prefab bundles two sibling rigs (`Mutant_3` and `Soldier_Pistol_Rigged`). Select the animator whose
   object/controller name contains "Soldier"; destroy the other variant.

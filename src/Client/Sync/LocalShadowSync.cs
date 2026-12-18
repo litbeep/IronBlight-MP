@@ -30,6 +30,9 @@ namespace IronBlightMP.Sync
         private static GameObject _shadow;
         private static Animator _anim;
         private static float _smoothSpeed;
+        private static PlayerBodyModel.Driver _driver;   // player-body model only
+        private static Vector3 _prevFeet;
+        private static bool _havePrev;
         private static readonly int HashMoveSpeed = Animator.StringToHash("MoveSpeed");
 
         private static int _shadowLayer = -1;    // dedicated free layer the LOCAL flashlight is told to ignore
@@ -71,6 +74,14 @@ namespace IronBlightMP.Sync
             if (cc != null)
                 pos.y += (cc.center.y - cc.height * 0.5f) * t.lossyScale.y;
             _shadow.transform.position = pos;
+            Vector3 feetVel = Vector3.zero;
+            float fdt = Time.deltaTime;
+            if (_havePrev && fdt > 0f)
+            {
+                feetVel = (pos - _prevFeet) / fdt;
+                if (feetVel.magnitude > 15f) feetVel = Vector3.zero; // teleport / scene snap
+            }
+            _prevFeet = pos; _havePrev = true;
 
             // Face the camera's horizontal heading (the Player transform doesn't yaw with the mouse in FPS).
             float yaw = t.eulerAngles.y;
@@ -78,7 +89,13 @@ namespace IronBlightMP.Sync
             _shadow.transform.rotation = Quaternion.Euler(0f, yaw, 0f);
 
             // Drive locomotion from the local movement state (same blend-tree thresholds as the doll).
-            if (_anim != null && _anim.runtimeAnimatorController != null)
+            if (_driver != null)
+            {
+                var pmd = PlayerMovement.instance;
+                bool mv = pmd != null && (pmd.isMoving || pmd.isSprinting);
+                _driver.Update(fdt, feetVel, yaw, mv, pmd != null && pmd.isSprinting, pmd != null && pmd.isCrouch);
+            }
+            else if (_anim != null && _anim.runtimeAnimatorController != null)
             {
                 float target = 0f;
                 var pm = PlayerMovement.instance;
@@ -94,7 +111,7 @@ namespace IronBlightMP.Sync
             try
             {
                 var root = new GameObject("IBMP_LocalShadow");
-                var visual = PlayerSync.BuildVisualModel(root.transform, out _anim);
+                var visual = PlayerSync.BuildVisualModel(root.transform, out _anim, out bool isPlayerModel);
                 if (visual == null)
                 {
                     // Template not loaded into memory yet — destroy and retry next frame.
@@ -111,9 +128,11 @@ namespace IronBlightMP.Sync
                 int layer = ResolveShadowLayer();
                 if (layer >= 0) SetLayerRecursively(root, layer);
 
+                _driver = (isPlayerModel && _anim != null) ? new PlayerBodyModel.Driver(_anim) : null;
+                _havePrev = false;
                 _shadow = root;
                 _flashlightExcluded = false; // re-apply the flashlight exclusion for this fresh body
-                MelonLogger.Msg($"[shadow] local self-shadow body spawned (ShadowsOnly, layer={layer})");
+                MelonLogger.Msg($"[shadow] local self-shadow body spawned (ShadowsOnly, layer={layer}, model={(isPlayerModel ? "player" : "soldier")})");
             }
             catch (Exception e)
             {
@@ -207,12 +226,20 @@ namespace IronBlightMP.Sync
             }
         }
 
+        /// <summary>After the Animator: undo the player-body clips' scale-0 head/arm keys.</summary>
+        public static void LateTick()
+        {
+            try { if (_shadow != null) _driver?.RestoreBoneScale(); } catch (Exception) { }
+        }
+
         /// <summary>Destroy the shadow body — call on scene load so it respawns from the new scene's prefabs.</summary>
         public static void Clear()
         {
             if (_shadow != null) UnityEngine.Object.Destroy(_shadow);
             _shadow = null;
             _anim = null;
+            _driver = null;
+            _havePrev = false;
             _smoothSpeed = 0f;
             _flashlightExcluded = false;
         }

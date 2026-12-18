@@ -25,6 +25,8 @@ namespace IronBlightMP.Sync
             public byte Stance;
             public Animator Animator;
             public float SmoothSpeed;
+            public bool IsPlayerModel;                 // first-person player-body clone (else soldier)
+            public PlayerBodyModel.Driver Driver;      // drives the `Player` controller (player model only)
 
             // Weapon & shot effects
             public Transform MuzzleTransform;
@@ -175,11 +177,12 @@ namespace IronBlightMP.Sync
             if (!_avatars.TryGetValue(key, out a))
             {
                 a = new Avatar();
-                a.Go = CreateDoll(key, out a.Animator);
+                a.Go = CreateDoll(key, out a.Animator, out a.IsPlayerModel);
+                if (a.IsPlayerModel && a.Animator != null) a.Driver = new PlayerBodyModel.Driver(a.Animator);
                 _avatars[key] = a;
                 a.Go.transform.position = pos;
                 a.Go.transform.rotation = Quaternion.Euler(0f, yaw, 0f);
-                MelonLogger.Msg($"[sync] spawned remote avatar for peer {key} (hasAnimator={a.Animator != null})");
+                MelonLogger.Msg($"[sync] spawned remote avatar for peer {key} (hasAnimator={a.Animator != null}, model={(a.IsPlayerModel ? "player" : "soldier")})");
                 MarkSeen(key);   // starts the deferred, name-aware join announcement
             }
             a.LastSeen = Time.time;
@@ -334,7 +337,12 @@ namespace IronBlightMP.Sync
                 bool isMovingExplicit = (a.Stance & StanceMoving) != 0;
                 bool isMoving = isMovingExplicit || a.SmoothSpeed > 0.2f;
 
-                if (a.Animator != null && a.Animator.runtimeAnimatorController != null)
+                if (a.Driver != null)
+                {
+                    Vector3 wv = (tr.position - prevPos) / dt;
+                    a.Driver.Update(dt, wv, tr.eulerAngles.y, isMovingExplicit, isSprinting, isCrouch);
+                }
+                else if (a.Animator != null && a.Animator.runtimeAnimatorController != null)
                 {
                     // Humanoid blend tree: MoveSpeed 0 -> idle, ~1.8 -> walk, ~3.5 -> run.
                     float animMoveSpeed = 0f;
@@ -356,7 +364,7 @@ namespace IronBlightMP.Sync
                     }
                 }
 
-                if (a.AttackAnimTimer > 0f)
+                if (a.AttackAnimTimer > 0f && !a.IsPlayerModel)
                 {
                     a.AttackAnimTimer -= dt;
                     if (a.AttackAnimTimer <= 0f)
@@ -430,6 +438,16 @@ namespace IronBlightMP.Sync
             }
         }
 
+        /// <summary>LateUpdate: undo the player-body clips' scale-0 head/arm keys after the Animator ran.</summary>
+        public static void LateUpdateAvatars()
+        {
+            foreach (var a in _avatars.Values)
+            {
+                if (a.Go == null || a.Driver == null) continue;
+                try { a.Driver.RestoreBoneScale(); } catch (Exception) { }
+            }
+        }
+
         /// <summary>Destroy all avatars — call on scene load so they respawn in the new scene.</summary>
         public static void ClearAvatars()
         {
@@ -486,9 +504,10 @@ namespace IronBlightMP.Sync
                         r.material.color = orig;
                     }
                 }
-                if (downed && a.Animator != null)
+                if (a.Driver != null) a.Driver.Downed = downed;
+                else if (downed && a.Animator != null)
                 {
-                    try { a.Animator.SetBool("IsCrouch", true); } catch {}
+                    try { a.Animator.SetBool(HashIsCrouch, true); } catch {}
                 }
             }
             if (!downed) _savedBaseColors.Clear();
@@ -516,6 +535,7 @@ namespace IronBlightMP.Sync
 
         private static readonly int HashIsAttack = Animator.StringToHash("IsAttack");
         private static readonly int HashIsAttacking = Animator.StringToHash("IsAttacking");
+        private static readonly int HashIsCrouch = Animator.StringToHash("IsCrouch");
 
         /// <summary>
         /// Trigger muzzle flash VFX, smoke, light flash, gunshot audio, and avatar firing
@@ -578,7 +598,9 @@ namespace IronBlightMP.Sync
             }
 
             // 5. Trigger firing animation on the avatar Animator
-            if (a.Animator != null && a.Animator.runtimeAnimatorController != null)
+            // (The first-person `Player` controller has no IsAttack/IsAttacking params and its layer 1 is Walk:
+            // skip entirely for the player-body model.)
+            if (!a.IsPlayerModel && a.Animator != null && a.Animator.runtimeAnimatorController != null)
             {
                 try
                 {
@@ -604,7 +626,7 @@ namespace IronBlightMP.Sync
             // 1. Locate / create dedicated weapon muzzle anchor on the avatar's right hand
             if (a.MuzzleTransform == null)
             {
-                a.MuzzleTransform = FindOrCreateMuzzleAnchor(a.Go);
+                a.MuzzleTransform = FindOrCreateMuzzleAnchor(a.Go, a.IsPlayerModel);
             }
 
             var parentAnchor = a.MuzzleTransform != null ? a.MuzzleTransform : a.Go.transform;
@@ -758,7 +780,7 @@ namespace IronBlightMP.Sync
             return null;
         }
 
-        private static Transform FindOrCreateMuzzleAnchor(GameObject dollRoot)
+        private static Transform FindOrCreateMuzzleAnchor(GameObject dollRoot, bool playerModel)
         {
             if (dollRoot == null) return null;
 
@@ -788,6 +810,20 @@ namespace IronBlightMP.Sync
             if (handBone != null)
             {
                 anchorGo.transform.SetParent(handBone, false);
+                if (playerModel)
+                {
+                    // Player rig bone scales are unknown/odd: place in WORLD units ~0.3 m ahead of the hand and
+                    // cancel the inherited scale so the flash/smoke clones keep their authored size.
+                    anchorGo.transform.localRotation = Quaternion.identity;
+                    anchorGo.transform.position = handBone.position + dollRoot.transform.forward * 0.3f;
+                    var ls = handBone.lossyScale;
+                    anchorGo.transform.localScale = new Vector3(
+                        Mathf.Abs(ls.x) > 1e-5f ? 1f / ls.x : 1f,
+                        Mathf.Abs(ls.y) > 1e-5f ? 1f / ls.y : 1f,
+                        Mathf.Abs(ls.z) > 1e-5f ? 1f / ls.z : 1f);
+                    MelonLogger.Msg($"[sync] Created IBMP_MuzzleAnchor (player model) on '{handBone.name}'");
+                    return anchorGo.transform;
+                }
                 // Offset along the gun barrel held in the soldier's right hand
                 anchorGo.transform.localPosition = new Vector3(-0.02f, 0.22f, 0.08f);
                 anchorGo.transform.localRotation = Quaternion.Euler(0f, 90f, 0f);
@@ -881,9 +917,10 @@ namespace IronBlightMP.Sync
             return 6; // Default NPC layer in Iron Blight
         }
 
-        private static GameObject CreateDoll(int key, out Animator animator)
+        private static GameObject CreateDoll(int key, out Animator animator, out bool isPlayerModel)
         {
             animator = null;
+            isPlayerModel = false;
             var root = new GameObject("IBMP_RemotePlayer_" + key);
             root.tag = "Player";
             int hitLayer = GetShootableLayer();
@@ -934,7 +971,7 @@ namespace IronBlightMP.Sync
             RegisterAvatarDamageable(headDmg, key);
 
             // 2. Opt-in visual model extraction: find rigged visual mesh in memory
-            var visual = BuildVisualModel(root.transform, out animator);
+            var visual = BuildVisualModel(root.transform, out animator, out isPlayerModel);
             if (visual != null)
             {
                 MelonLogger.Msg($"[sync] successfully instantiated 3D character model for peer {key}");
@@ -960,7 +997,41 @@ namespace IronBlightMP.Sync
         /// soldier animator (destroying sibling variant rigs), keep its native controller/avatar, and
         /// activate + initialize the Animator. Returns the instantiated visual (null if no template / on
         /// failure) and its Animator. Shared by the remote-player doll and the local shadow-caster body.</summary>
-        internal static GameObject BuildVisualModel(Transform parent, out Animator animator)
+        internal static GameObject BuildVisualModel(Transform parent, out Animator animator, out bool isPlayerModel)
+        {
+            isPlayerModel = false;
+            animator = null;
+            if (ModEntry.DollModel != "soldier")
+            {
+                var pv = PlayerBodyModel.TryBuild(parent, out animator, out string fail);
+                if (pv != null)
+                {
+                    isPlayerModel = true;
+                    LogModelOnce("player");
+                    return pv;
+                }
+                animator = null;
+                if (fail != _lastPlayerFail)
+                {
+                    _lastPlayerFail = fail;
+                    MelonLogger.Warning($"[doll] player-body model unavailable ({fail}); falling back to soldier");
+                }
+            }
+            var sv = BuildSoldierModel(parent, out animator);
+            if (sv != null) LogModelOnce("soldier");
+            return sv;
+        }
+
+        private static string _lastPlayerFail;
+        private static string _loggedModel;
+        private static void LogModelOnce(string m)
+        {
+            if (_loggedModel == m) return;
+            _loggedModel = m;
+            MelonLogger.Msg($"[doll] model chosen: {m} (IBMP_DOLL_MODEL={ModEntry.DollModel})");
+        }
+
+        private static GameObject BuildSoldierModel(Transform parent, out Animator animator)
         {
             animator = null;
             var visualTemplate = FindVisualModelTemplate();
