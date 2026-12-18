@@ -13,39 +13,46 @@ namespace IronBlightMP.Hooks
     [HarmonyPatch(typeof(Player), "Start")]
     internal static class Player_Start_Patch
     {
-        private static void Postfix(Player __instance)
+        // PREFIX (postfix trampolines AV on Iron Blight 1.01). Diagnostic only; field values are read
+        // as the player object begins initializing.
+        private static void Prefix(Player __instance)
         {
-            MelonLogger.Msg($"[hook] Player.Start — spawned. health={__instance.health}, " +
-                            $"hardcore={__instance.isHardcoreMode}, realisticReload={__instance.isRealisticReloadMode}");
+            MelonLogger.Msg($"[hook] Player.Start — initializing. hardcore={__instance.isHardcoreMode}, " +
+                            $"realisticReload={__instance.isRealisticReloadMode}");
         }
     }
 
-    /// <summary>Fires when the player takes damage. On host, routes damage to the targeted player.</summary>
-    [HarmonyPatch(typeof(Player), nameof(Player.TakeDamage))]
-    internal static class Player_TakeDamage_Patch
+    // Player.TakeDamage(float) CANNOT be Harmony-patched on Iron Blight 1.01: the Il2CppInterop
+    // detour access-violates while boxing its by-value float argument (bad class pointer on Unity
+    // 6000.3), independent of what our patch declares. So instead of a Harmony patch we hook it with a
+    // RAW NATIVE DETOUR — see Hooks/PlayerDamageDetour.cs (§5 #1 of docs/handoff-native-detours.md).
+    // The detour is a thin shim; the co-op decision logic lives here (§6) in a plain method.
+    internal static class Player_DamageHelpers
     {
-        private static bool Prefix(Player __instance, float amount)
+        // Called from PlayerDamageDetour.Detour with the real incoming `amount`. Returns whether the
+        // original TakeDamage should run (true) or be suppressed (false). Mirrors the old
+        // Player_TakeDamage_Patch.Prefix, now with `amount` available for exact routing.
+        public static bool HandleIncomingDamage(float amount)
         {
-            // God Mode check: suppress incoming damage to local player
-            if (Debugging.DebugMenu.GodMode)
-            {
-                return false;
-            }
+            // God Mode: suppress all incoming damage to the local player.
+            if (Debugging.DebugMenu.GodMode) return false;
 
-            // A projectile that hit a remote avatar already routed its damage explicitly
-            // (EnemySync NPCProjectile patch). The avatar is tagged "Player", so vanilla also
-            // calls Player.instance.TakeDamage here — suppress that host hit without re-routing.
+            // A projectile that hit a remote avatar already routed its damage explicitly (EnemySync's
+            // NPCProjectile prefixes). The avatar is tagged "Player", so vanilla also calls
+            // Player.instance.TakeDamage here — suppress that duplicate host hit without re-routing.
             if (Net.CoopNet.SuppressPlayerDamageRoute)
             {
                 Net.CoopNet.SuppressPlayerDamageRoute = false;
                 return false;
             }
 
-
-            if (Net.CoopNet.IsHost && __instance != null)
+            // Host: if an enemy is attacking the REMOTE client (not the host), forward the exact damage
+            // to the targeted client and suppress the host's own hit.
+            if (Net.CoopNet.IsHost)
             {
+                var self = Player.instance;
                 var mgr = NPCManager.instance;
-                if (mgr != null)
+                if (self != null && mgr != null)
                 {
                     var spawners = mgr.npcSpawnersWithInactive ?? mgr.npcSpawners;
                     if (spawners != null)
@@ -55,15 +62,12 @@ namespace IronBlightMP.Hooks
                             var s = spawners[i];
                             if (s == null || s.npcInstance == null) continue;
                             var npc = s.npcInstance;
-                            if (!npc.GetIsDead() && npc.IsAlert && npc.npcTarget != null)
+                            if (!npc.GetIsDead() && npc.IsAlert && npc.npcTarget != null &&
+                                npc.npcTarget != self.transform)
                             {
-                                if (npc.npcTarget != __instance.transform)
-                                {
-                                    // Attacker is targeting the remote client player!
-                                    Net.CoopNet.SendPlayerDamage(amount);
-                                    MelonLogger.Msg($"[combat] routed {amount} damage from {npc.name} to remote client");
-                                    return false; // suppress damage on host player
-                                }
+                                Net.CoopNet.SendPlayerDamage(amount);
+                                MelonLogger.Msg($"[combat] routed {amount} damage from {npc.name} to remote client");
+                                return false; // suppress the host's duplicate hit
                             }
                         }
                     }
@@ -73,9 +77,14 @@ namespace IronBlightMP.Hooks
             return true;
         }
 
-        private static void Postfix(Player __instance, float amount)
+        // Debug god mode fallback: if the native detour failed to install, keep health topped up so the
+        // dev toggle still works. (When the detour is active, HandleIncomingDamage suppresses the hit
+        // outright and this is a harmless no-op.)
+        public static void GodModeTick()
         {
-            MelonLogger.Msg($"[hook] Player.TakeDamage({amount}) — health now {__instance.health}");
+            if (!Debugging.DebugMenu.GodMode) return;
+            var p = Player.instance;
+            if (p != null && p.health < 100f) p.health = 100f;
         }
     }
 

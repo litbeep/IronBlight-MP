@@ -35,7 +35,9 @@ namespace IronBlightMP.Sync
         [HarmonyPatch(typeof(PlayerInventory), nameof(PlayerInventory.TryAddItem))]
         private static class TryAddItem_Broadcast
         {
-            private static void Postfix(GameObject obj, AbstractInventoryItem item, int ammoCount)
+            // PREFIX (postfix trampolines AV on Iron Blight 1.01). The item GameObject is the call
+            // argument, so it's available before the original runs; behavior is unchanged.
+            private static void Prefix(GameObject obj, AbstractInventoryItem item, int ammoCount)
             {
                 if (Suppress || obj == null) return;
                 string guid = GuidOf(obj);

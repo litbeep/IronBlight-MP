@@ -47,9 +47,44 @@ public class ModEntry : MelonMod
         }
         LoggerInstance.Msg($"Harmony sanity: {n} game method(s) patched by IronBlight-MP.");
 
-        // Manually patch the curated gameplay input handlers that must be swallowed while the co-op
-        // pause menu is open (one shared prefix over the whole list — see CoopPauseInputBlock).
-        Hooks.CoopPauseInputBlock.Apply(HarmonyInstance);
+        if (System.Environment.GetEnvironmentVariable("IBMP_NO_PATCH") == "1")
+        {
+            HarmonyInstance.UnpatchSelf();
+            LoggerInstance.Msg("IBMP_NO_PATCH=1 — all Harmony patches removed for diagnosis.");
+            return;
+        }
+
+        // Diagnostic: IBMP_UNPATCH="Type.Method,Type.Method" removes only our patches on those
+        // game methods, keeping the rest (incl. MainMenu focus so autoload still works). Bisect aid.
+        var unpatch = System.Environment.GetEnvironmentVariable("IBMP_UNPATCH");
+        if (!string.IsNullOrEmpty(unpatch))
+        {
+            bool exceptMainMenu = unpatch == "EXCEPT_MAINMENU";
+            bool onlyFocus = unpatch == "ONLY_FOCUS"; // keep only MainMenu.OnApplicationFocus, unpatch the rest
+            // KEEP:a.b,c.d  → keep only the listed methods (+ MainMenu.OnApplicationFocus for autoload), unpatch the rest.
+            bool keepMode = unpatch.StartsWith("KEEP:");
+            var keepSet = keepMode
+                ? new System.Collections.Generic.HashSet<string>((unpatch.Substring(5) + ",MainMenu.OnApplicationFocus").Split(','))
+                : null;
+            var targets = new System.Collections.Generic.HashSet<string>(unpatch.Split(','));
+            foreach (var m in new System.Collections.Generic.List<System.Reflection.MethodBase>(HarmonyInstance.GetPatchedMethods()))
+            {
+                var key = $"{m.DeclaringType?.Name}.{m.Name}";
+                bool hit = exceptMainMenu ? (m.DeclaringType?.Name != "MainMenu")
+                         : onlyFocus ? (key != "MainMenu.OnApplicationFocus")
+                         : keepMode ? !keepSet.Contains(key)
+                         : targets.Contains(key);
+                if (hit)
+                {
+                    HarmonyInstance.Unpatch(m, HarmonyLib.HarmonyPatchType.All, HarmonyInstance.Id);
+                    LoggerInstance.Msg($"IBMP_UNPATCH — removed our patch on {key}");
+                }
+            }
+        }
+
+        // The curated gameplay input handlers that must be swallowed while the co-op pause menu is open
+        // are hooked with native detours (CallbackContext can't be Harmony-patched on 1.01); installed
+        // lazily from OnUpdate — see CoopPauseInputBlock.TryInstall.
 
         // Mode can be forced via IBMP_MODE env / cfg "mode=" (host|client|loopback|steamhost|steamclient|off)
         // for dev, but by DEFAULT the mod is a live Steam host: it opens a friends-only lobby so friends can
@@ -141,16 +176,29 @@ public class ModEntry : MelonMod
     // packet handlers) fire from here, so game interop from handlers is main-thread-safe.
     public override void OnUpdate()
     {
+        if (System.Environment.GetEnvironmentVariable("IBMP_NATIVE_TEST") == "1") { Hooks.NativeDetourTest.TryInstall(); Hooks.NativeDetourTest.Tick(); }
+        if (System.Environment.GetEnvironmentVariable("IBMP_MINIMAL") == "1") { TryAutoLoad(); return; }
         CoopNet.Poll();
         PlayerSync.Tick();            // broadcast our transform
         PlayerSync.UpdateAvatars();   // interpolate remote avatars
         Sync.LocalShadowSync.Tick();  // invisible shadow-caster body so you see your OWN shadow
         PlayerSync.PruneDisconnected(); // drop avatars of peers who left/crashed (+ "left" notice)
-        Sync.FlashlightSync.Tick();   // broadcast local flashlight on/off + flicker; drive remote doll beams
+        if (System.Environment.GetEnvironmentVariable("IBMP_NO_FLASHLIGHT") != "1")
+            Sync.FlashlightSync.Tick();   // broadcast local flashlight on/off + flicker; drive remote doll beams
         EnemySync.HostTick();       // host: broadcast enemy transforms
+        Sync.NPC_Update_Patch.HostRetargetTick(); // host: re-assert co-op targets + force-fire (was an NPC.Update postfix)
         EnemySync.UpdateMirrors();  // client: interpolate mirrored enemies
         Sync.ReviveSystem.Tick();   // hold-to-revive a downed teammate
         Sync.DownedState.Tick();    // both-down: fade + reload last autosave
+        Sync.GunHandler_TryShoot_Sync.LocalShotTick();  // detect local shots by polling shotCount (was a TryShoot postfix)
+        Sync.WorldSync.Tick();            // broadcast puzzle-lock unlocks (was a TryUnlock postfix)
+        Hooks.PlayerDamageDetour.TryInstall(); // native detour on Player.TakeDamage (unpatchable via Harmony on 1.01)
+        Hooks.CombatDamageDetours.TryInstall(); // native detours on NPC.TakeDamage + DamageableObject.TakeDamage (ditto)
+        Hooks.EnemyAiDetours.TryInstall(); // native detours on NPC.UpdateHeadlessTarget/ZombieRanged/CanSeeTarget (ditto)
+        Hooks.WorldStateDetours.TryInstall(); // native detours on InteractionObject.ToggleDoor/UnlockDoor/SetState (ditto)
+        Hooks.CoopPauseInputBlock.TryInstall(); // native detours on the CallbackContext input handlers (ditto)
+        Hooks.Player_DamageHelpers.GodModeTick(); // god-mode fallback if the detour didn't install
+        Net.CoopNet.SuppressPlayerDamageRoute = false; // end-of-frame guard: clear any stale suppress flag (was an NPCProjectile postfix)
         Sync.PlayerModelProbe.Tick(); // live hierarchy & model probe (IBMP_PROBE=1)
         Sync.MuzzleProbe.Tick();      // muzzle VFX & audio probe (IBMP_MUZZLE_PROBE=1)
         Debugging.DebugHotkeys.Tick(); // dev hotkeys (IBMP_DEBUG=1)

@@ -344,7 +344,7 @@ namespace IronBlightMP.Sync
     [HarmonyPatch(typeof(GunHandler), "DoEjectBullet")]
     internal static class GunHandler_DoEjectBullet_Patch
     {
-        private static void Postfix(GunHandler __instance)
+        private static void Prefix(GunHandler __instance)
         {
             if (__instance == null || !CoopNet.IsRunning || SceneSync.Apart) return;
 
@@ -398,7 +398,7 @@ namespace IronBlightMP.Sync
     [HarmonyPatch(typeof(GunHandler), "EjectMagazine")]
     internal static class GunHandler_EjectMagazine_Patch
     {
-        private static void Postfix(GunHandler __instance)
+        private static void Prefix(GunHandler __instance)
         {
             if (__instance == null || !CoopNet.IsRunning || SceneSync.Apart) return;
 

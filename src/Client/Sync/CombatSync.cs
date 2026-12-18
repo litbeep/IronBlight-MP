@@ -18,25 +18,35 @@ namespace IronBlightMP.Sync
     [HarmonyPatch(typeof(GunHandler), "TryShoot")]
     internal static class GunHandler_TryShoot_Sync
     {
-        private static bool Prefix(GunHandler __instance, out int __state)
+        private static bool Prefix(GunHandler __instance)
         {
-            // Snapshot the shot counter so the postfix can tell whether a round actually
-            // discharged. TryShoot runs on every left-click, but only fires (and increments
-            // shotCount) when the gun is loaded, raised, not reloading, and no menu is up.
-            __state = __instance != null ? __instance.shotCount : 0;
-
             // Suppress shooting when clicking inside the debug menu
             if (Debugging.DebugMenu.IsOpen) return false;
             return true;
         }
 
-        private static void Postfix(GunHandler __instance, int __state)
+        // Detecting "a shot actually discharged" used to be a Postfix reading shotCount after
+        // TryShoot. Postfix trampolines AV on Iron Blight 1.01, so instead we POLL shotCount from
+        // ModEntry.OnUpdate: when it advances, a round fired. (Rapid fire in a single frame collapses
+        // to one broadcast — acceptable.)
+        private static int _lastShotCount = -1;
+
+        public static void LocalShotTick()
+        {
+            var gun = GunHandler.instance;
+            if (gun == null) { _lastShotCount = -1; return; }
+
+            int sc = gun.shotCount;
+            if (_lastShotCount < 0) { _lastShotCount = sc; return; } // first observation — no shot yet
+            if (sc == _lastShotCount) return;                        // no new shot this frame
+            _lastShotCount = sc;
+
+            OnLocalShot(gun);
+        }
+
+        private static void OnLocalShot(GunHandler __instance)
         {
             if (__instance == null) return;
-
-            // No real shot happened (empty gun, menu/inventory open, mid-reload, click while
-            // stowed, …) — TryShoot returned without firing, so don't fake a shot to peers.
-            if (__instance.shotCount == __state) return;
 
             MelonLogger.Msg($"[sync] local shot (shotCount={__instance.shotCount}, aiming={__instance.isAiming}, shootLayersMask={__instance.shootLayers.value})");
 
@@ -94,9 +104,10 @@ namespace IronBlightMP.Sync
     /// Intercepts damage applied to a remote player's avatar (friendly-fire).
     /// Emits blood/impact effects and forwards the damage over the network to the victim.
     /// </summary>
-    [HarmonyPatch(typeof(DamageableObject), nameof(DamageableObject.TakeDamage), new System.Type[] {
-        typeof(float), typeof(float), typeof(bool), typeof(bool), typeof(bool), typeof(bool), typeof(bool)
-    })]
+    // NOTE: DamageableObject.TakeDamage(float,float,bool×5) CANNOT be Harmony-patched on Iron Blight
+    // 1.01 — the Il2CppInterop trampoline access-violates boxing its by-value float/bool args. It's
+    // hooked with a RAW NATIVE DETOUR instead (Hooks/CombatDamageDetours.cs); this class now just holds
+    // the plain co-op logic the detour shim calls (§6 of docs/handoff-native-detours.md).
     internal static class DamageableObject_TakeDamage_FriendlyFire_Patch
     {
         private static float _lastHitTime;
@@ -152,7 +163,9 @@ namespace IronBlightMP.Sync
             CoopNet.SendPlayerDamage(effectiveDamage, targetPeerKey);
         }
 
-        private static bool Prefix(DamageableObject __instance, float damage, float penetrationFactor, bool isFirst, bool isPositionalShake, bool isNonRandom, bool isMelee, bool isSilenced)
+        // Called from the native detour shim. Returns whether the original TakeDamage should run.
+        // Only the first (`damage`) arg matters to us; the rest are passed through to the original.
+        public static bool HandleTakeDamage(DamageableObject __instance, float damage)
         {
             if (__instance == null || !CoopNet.IsRunning || SceneSync.Apart) return true;
 

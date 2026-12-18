@@ -271,10 +271,14 @@ namespace IronBlightMP.Sync
     // Enemies are host-authoritative, so a CLIENT's hit must not kill its local puppet directly —
     // it reports the damage to the host (keyed by the NPC's spawner GUID), the host applies it, and
     // any death mirrors back via NpcTransform. Host (and singleplayer) apply damage normally.
-    [HarmonyPatch(typeof(NPC), nameof(NPC.TakeDamage))]
+    // NOTE: NPC.TakeDamage(float) CANNOT be Harmony-patched on Iron Blight 1.01 — the Il2CppInterop
+    // trampoline access-violates boxing its by-value float arg. It's hooked with a RAW NATIVE DETOUR
+    // instead (Hooks/CombatDamageDetours.cs); this class now just holds the plain co-op logic the
+    // detour shim calls (§6 of docs/handoff-native-detours.md).
     internal static class NPC_TakeDamage_Patch
     {
-        private static bool Prefix(NPC __instance, float damage)
+        // Called from the native detour shim. Returns whether the original TakeDamage should run.
+        public static bool HandleTakeDamage(NPC __instance, float damage)
         {
             if (!CoopNet.IsClient) return true; // host / singleplayer: apply normally
             if (__instance == null || __instance.spawner == null) return true; // unidentifiable → local
@@ -369,11 +373,35 @@ namespace IronBlightMP.Sync
             }
         }
 
-        private static void Postfix(NPC __instance)
+        // Per-frame host pass, driven from ModEntry.OnUpdate (NOT a Harmony postfix). On Iron Blight
+        // 1.01 the MelonLoader/Il2CppInterop POSTFIX trampoline access-violates for some methods, so
+        // we do this post-vanilla work from OnUpdate instead. OnUpdate runs after the frame's NPC
+        // Updates, so re-asserting the target here still overrides vanilla's revert-to-local-player.
+        public static void HostRetargetTick()
+        {
+            if (!CoopNet.IsHost) return;
+            var mgr = NPCManager.instance;
+            if (mgr == null) return;
+
+            var spawners = mgr.npcSpawnersWithInactive ?? mgr.npcSpawners;
+            if (spawners != null)
+                for (int i = 0; i < spawners.Count; i++)
+                {
+                    var s = spawners[i];
+                    if (s != null && s.npcInstance != null) RetargetAndFire(s.npcInstance);
+                }
+
+            var list = mgr.npcs;
+            if (list != null)
+                for (int i = 0; i < list.Count; i++)
+                    if (list[i] != null) RetargetAndFire(list[i]);
+        }
+
+        private static void RetargetAndFire(NPC __instance)
         {
             if (!CoopNet.IsHost || __instance == null || __instance.GetIsDead()) return;
 
-            // Re-assert target in Postfix so vanilla NPC.Update doesn't revert to local player
+            // Re-assert target so vanilla NPC.Update doesn't revert to local player
             PlayerSync.PopulatePlayerTargets(_playerTargets);
             if (_playerTargets.Count > 0)
             {
@@ -438,14 +466,13 @@ namespace IronBlightMP.Sync
         }
     }
 
-    [HarmonyPatch(typeof(NPC), nameof(NPC.UpdateHeadlessTarget))]
+    // NATIVE DETOUR (float param — unpatchable via Harmony on 1.01); see Hooks/EnemyAiDetours.cs.
     internal static class NPC_UpdateHeadlessTarget_Patch
     {
-        private static bool Prefix(NPC __instance)
-        {
-            // Suppress vanilla from resetting npcTargetHeadless to local player
-            return !CoopNet.IsHost && !CoopNet.IsClient;
-        }
+        // Returns whether the original should run. Suppress vanilla from resetting npcTargetHeadless to
+        // the local player whenever we're in co-op (host or client).
+        public static bool HandleUpdateHeadlessTarget()
+            => !CoopNet.IsHost && !CoopNet.IsClient;
     }
 
     [HarmonyPatch(typeof(NPC), nameof(NPC.ClampDistanceWithPlayer))]
@@ -465,39 +492,43 @@ namespace IronBlightMP.Sync
         }
     }
 
-    [HarmonyPatch(typeof(NPC), nameof(NPC.CanSeeTarget), new System.Type[] { typeof(Vector3), typeof(bool), typeof(bool) })]
+    // NATIVE DETOUR (Vector3 by-value param + bool return — unpatchable via Harmony on 1.01); see
+    // Hooks/EnemyAiDetours.cs.
     internal static class NPC_CanSeeTarget_Patch
     {
-        private static void Postfix(NPC __instance, Vector3 targetPosition, bool isInfiniteFOV, bool onlyCheckBack, ref bool __result)
+        // Returns whether the original should run; when it returns false, `result` is the value to
+        // report. Our augmented line-of-sight check only UPGRADES a vanilla "false" to "true" for co-op
+        // targets — net result = (ours OR vanilla).
+        public static bool HandleCanSeeTarget(NPC __instance, Vector3 targetPosition, bool isInfiniteFOV, out bool result)
         {
-            if (!CoopNet.IsHost || __instance == null || __instance.eye == null) return;
+            result = false;
+            if (!CoopNet.IsHost || __instance == null || __instance.eye == null || __instance.npcTarget == null)
+                return true; // let vanilla run
 
-            // If vanilla didn't see the target, check if line of sight is clear
-            if (!__result && __instance.npcTarget != null)
+            Vector3 eyePos = __instance.eye.position;
+            Vector3 dir = targetPosition - eyePos;
+            float dist = dir.magnitude;
+            if (dist <= __instance.sightRange)
             {
-                Vector3 eyePos = __instance.eye.position;
-                Vector3 dir = targetPosition - eyePos;
-                float dist = dir.magnitude;
-                if (dist <= __instance.sightRange)
+                float angle = Vector3.Angle(__instance.eye.forward, dir);
+                if (isInfiniteFOV || angle < __instance.sightAngle * 0.5f)
                 {
-                    float angle = Vector3.Angle(__instance.eye.forward, dir);
-                    if (isInfiniteFOV || angle < __instance.sightAngle * 0.5f)
+                    RaycastHit hit;
+                    if (!Physics.Raycast(eyePos, dir.normalized, out hit, dist - 0.2f, __instance.obstacleMask))
                     {
-                        RaycastHit hit;
-                        if (!Physics.Raycast(eyePos, dir.normalized, out hit, dist - 0.2f, __instance.obstacleMask))
-                        {
-                            __result = true;
-                        }
+                        result = true;
+                        return false; // we can see it — skip vanilla
                     }
                 }
             }
+            return true; // fall through to vanilla's own check
         }
     }
 
     // ---- Enemy-vs-client combat: make host soldiers fire at remote player avatars ----
 
     // Capture ZombieRanged args per variant so we know what values to use when force-firing.
-    [HarmonyPatch(typeof(NPC), nameof(NPC.ZombieRanged))]
+    // NATIVE DETOUR (float params — unpatchable via Harmony on 1.01); see Hooks/EnemyAiDetours.cs.
     internal static class NPC_ZombieRanged_Patch
     {
         internal struct RangedArgs
@@ -516,7 +547,7 @@ namespace IronBlightMP.Sync
         // patch can redirect the projectile aim.
         internal static NPC FiringAtAvatar;
 
-        private static void Prefix(NPC __instance, float damage, float projectileSpeed, float delay,
+        public static void HandleZombieRanged(NPC __instance, float damage, float projectileSpeed, float delay,
                                    int projectilesPerShot, float timeBetweenProjectiles)
         {
             if (__instance == null) return;
@@ -543,7 +574,9 @@ namespace IronBlightMP.Sync
     [HarmonyPatch(typeof(NPC), nameof(NPC.EndRangedAttack))]
     internal static class NPC_EndRangedAttack_Patch
     {
-        private static void Postfix(NPC __instance)
+        // PREFIX (postfix trampolines AV on 1.01). Clearing the flag before the original runs is
+        // fine — the projectile was already spawned during the ranged-attack coroutine.
+        private static void Prefix(NPC __instance)
         {
             if (NPC_ZombieRanged_Patch.FiringAtAvatar == __instance)
                 NPC_ZombieRanged_Patch.FiringAtAvatar = null;
@@ -551,6 +584,15 @@ namespace IronBlightMP.Sync
     }
 
     // Redirect projectile aim toward the avatar when an NPC is firing at a remote player.
+    //
+    // DISABLED on Iron Blight 1.01: this read the pooled projectile via a Postfix `__result`, and
+    // postfix trampolines access-violate on 1.01 (MelonLoader/Il2CppInterop). A Prefix can't see the
+    // returned projectile, so this needs a redesign (e.g. hook the projectile's own launch/enable, or
+    // grab the just-spawned projectile from a per-frame tick) before it can be re-enabled.
+    // Impact while disabled: co-op-combat polish only — an enemy firing at a REMOTE client's avatar
+    // will aim its projectile at the host's position instead of the avatar. No effect in
+    // single-player, and not a crash. TODO(coop-combat): reimplement without a postfix __result.
+    /*
     [HarmonyPatch(typeof(NPCProjectilePool), nameof(NPCProjectilePool.Get))]
     internal static class NPCProjectilePool_Get_Patch
     {
@@ -560,14 +602,11 @@ namespace IronBlightMP.Sync
             if (npc == null || __result == null) return;
             if (npc.npcTarget == null || !AvatarUtil.IsRemoteAvatar(npc.npcTarget)) return;
 
-            // The vanilla coroutine aimed the projectile at Player.instance. Override the
-            // velocity to fly toward the actual target (the avatar doll).
             var rb = __result.rb;
             if (rb == null) return;
 
             Vector3 origin = __result.transform.position;
             Vector3 target = npc.npcTarget.position;
-            // Add the same dissipation the vanilla code applies
             target.x += Random.Range(-npc.rangedDissipationHor, npc.rangedDissipationHor);
             target.y += Random.Range(-npc.rangedDissipationVert, npc.rangedDissipationVert);
             target.z += Random.Range(-npc.rangedDissipationHor, npc.rangedDissipationHor);
@@ -579,6 +618,7 @@ namespace IronBlightMP.Sync
             __result.transform.forward = dir;
         }
     }
+    */
 
     // Detect projectile hits on the remote avatar doll and route damage to the client.
     // The avatar is tagged "Player" on the player layer, so vanilla OnTriggerEnter *also* calls
@@ -601,11 +641,8 @@ namespace IronBlightMP.Sync
             CoopNet.SuppressPlayerDamageRoute = true;
             MelonLogger.Msg($"[combat] projectile hit remote avatar — routed {__instance.damage} damage to client");
         }
-
-        private static void Postfix()
-        {
-            CoopNet.SuppressPlayerDamageRoute = false;
-        }
+        // (Flag-clearing Postfix removed — postfix trampolines AV on 1.01. SanityHooks clears the flag
+        // when it consumes it; ModEntry.OnUpdate clears it at end-of-frame as the stale-flag guard.)
     }
 
     [HarmonyPatch(typeof(NPCProjectile), nameof(NPCProjectile.OnCollisionEnter))]
@@ -622,11 +659,7 @@ namespace IronBlightMP.Sync
             CoopNet.SuppressPlayerDamageRoute = true;
             MelonLogger.Msg($"[combat] projectile collision hit remote avatar — routed {__instance.damage} damage to client");
         }
-
-        private static void Postfix()
-        {
-            CoopNet.SuppressPlayerDamageRoute = false;
-        }
+        // (Flag-clearing Postfix removed — see the OnTriggerEnter note above.)
     }
 
     // Projectiles are pooled + reused and pass through both the Body and Head avatar colliders,

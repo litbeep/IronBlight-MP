@@ -24,8 +24,8 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-$hostDir   = 'C:\dev\IronBlight-loadertest'
-$clientDir = 'C:\dev\IronBlight-loadertest2'
+$hostDir   = 'E:\IronBlight-loadertest'
+$clientDir = 'E:\IronBlight-loadertest2'
 $exeName   = 'Iron Blight.exe'
 
 Add-Type -AssemblyName System.Windows.Forms
