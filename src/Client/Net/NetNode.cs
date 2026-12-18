@@ -26,6 +26,9 @@ namespace IronBlightMP.Net
         /// <summary>Client side: true once connected to a host we can send to.</summary>
         public bool IsConnectedToServer => _serverPeer != null;
 
+        /// <summary>Host side: number of connected clients.</summary>
+        public int PeerCount => _mgr.ConnectedPeersCount;
+
         public NetNode(string tag, bool isHost)
         {
             _tag = tag;

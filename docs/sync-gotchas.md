@@ -139,13 +139,49 @@ Consolidated 2026-12-18 from older per-subsystem notes.
 ## Scenes & cutscenes — `Sync/SceneSync.cs`, `Sync/CutsceneSync.cs`
 
 - Each instance broadcasts its scene on load; a teammate in a different gameplay level is **followed** via
-  `MainMenu.instance.OnLoadLevel(scene)` (guards: `_following`, skip `MainMenu`). Follower lands at the
+  `MainMenu.instance.OnLoadLevel(scene)` (guards: `_following`, skip `MainMenu`).
+- **Follow at load START, not load end.** `PlayerScene` is sent only once a load finishes, so following on it
+  starts the teammate a whole load-time late. Harmony prefixes on `MainMenu.OnLoadLevel(string)` /
+  `LoadSceneAsync(string)` (`Hooks/LevelLoadHooks.cs`) send `LevelLoadBegin` (35) the moment a load starts;
+  the peer starts the same load at once (~10 ms apart on localhost). `PlayerScene` remains the fallback.
+  Not announced during a coordinated save-load (it has LoadBegin) or while following (no echo). A side that's
+  mid-load ignores follow triggers (`LoadingLocally`) — otherwise the faster loader's PlayerScene made the
+  slower one start a SECOND load of the same level; it re-checks on arrival. Follower lands at the
   level's default entry and skips the leader's cutscene.
-- Cutscene sync patched `CutsceneManager.PlayCutscene/StopCurrentCutscene` and replayed by index on the peer
-  (`CutsceneManager` found via `FindObjectOfType`; static `.instance` is not set). **Currently DISABLED** —
-  replaying `PlayCutscene(bool)` crashes (value-arg invoke); re-home via a native-pointer call.
+- Cutscene sync: native detours on `CutsceneManager.PlayCutscene(bool)` / `StopCurrentCutscene(bool)`
+  (`Hooks/CutsceneDetours.cs`) broadcast play (with `cutsceneIDX`) / stop; the peer replays by index
+  (`CutsceneManager` found via `FindObjectOfType`; static `.instance` is not set). Replays call the
+  detour's trampoline (`CallPlay/CallStop`), which skips our detour → no echo; never call these via
+  Il2CppInterop (bool arg → il2cpp_value_box crash). Hook `StopCurrentCutscene`, not `StopCutscene`
+  (that one fires on the pause menu). Kill-switch `IBMP_NO_CUTSCENE_SYNC=1`. F1 → Co-op State Actions
+  has Play/Stop buttons that go through the detour (so they broadcast).
   Interaction-spawned cutscenes (e.g. the dormitory car) can't replay: their manager only exists on the
   interacting peer.
+- **Gather (`IBMP_CUTSCENE_GATHER`, default on):** a mid-level story cutscene is a shared beat, so before replaying a
+  received PLAY the peer teleports to the trigger-er's avatar (same scene, > 5 m apart; CharacterController
+  disabled around the move), waits 2 frames, then re-finds the manager and plays. Reason: a client far from the
+  trigger saw the manager vanish right after we activated it (log: "Enter Car 1" activated, nothing else, 2 managers
+  left). Likely cause (unverified, interop has no method bodies): the manager GameObject is owned by a scene
+  `TriggerObjectActivator` (`objectsToActivate`; flags `triggerOnce`, `destroyOnExit`, `isDestroyObjectsTrigger`) whose
+  own logic removes it when the player is not in/near its volume. `DoPlay` logs the owner trigger's flags before
+  activating (`[cut]   diag:`) and the deferred-play tick logs when the manager was destroyed. Read those on a repro.
+- **Level-intro deferral:** during a coordinated load (`SaveSync.LoadInFlight`) `PlayDetour` holds `PlayCutscene` back
+  (skips the original, no broadcast; log `[cut] deferred '<name>' until load release`). At release the HOST plays held
+  cutscenes through the hooked entry (-> broadcast); the CLIENT drops its held copy when the host's PLAY arrives (normal
+  replay), or plays it locally (Suppress) 2.5 s after release if none came. Fixes intros starting at each machine's own
+  scene-load time.
+- **Timeline catch-up (`IBMP_NO_CUTSCENE_CATCHUP=1` disables):** `_PlayCutsceneRoutine_d__29.MoveNext` (decompiled): state 0 sets
+  `IsCutscenePlaying`, waits `startDelay`, activates `cutsceneObject` + plays sfx, waits `startAnimDelay`, enables the Animator, sorts
+  the 4 event lists, then (state 3, per frame) fires every event with `startTime <= elapsed`, `elapsed += Time.deltaTime`; ends via
+  `StopCurrentCutscene(false)` at `duration`. The timeline is ONE float (iterator +80; state +16, this +32, cutscene +40, talkList +56,
+  talkIdx +88). `PlayCutscene` allocates the iterator itself (never calls `PlayCutsceneRoutine`), so we native-detour **MoveNext**
+  (`CutsceneDetours`) to see it. Host sends `CutsceneTime` (id 34, ~1 Hz, unreliable: name, idx, elapsed, timeScale). Client keeps
+  `_host[name]`; a PLAY for a manager we don't have yet is flagged `Missed`. Whenever the client's iterator is in state 3 and
+  `hostElapsed + (now - recvAt) * rate - clientElapsed > 0.25 s` it seeks: writes elapsed (next MoveNext burst-applies past
+  material/object/fade events), skips past talk events (index), `Animator.Update(delta)` on cutscene animators, `AudioSource.time += delta`
+  for the clip matching `sfxName`. Forward-only (never rewinds). A `Missed` PLAY whose manager appears without auto-starting is replayed
+  after 1.5 s. A host STOP with nothing to stop is remembered 120 s (`_ended`): our own copy then starts and is skipped immediately.
+  Dev repro: `IBMP_CUTSCENE_SELFTEST=<scene|1=Prasnova>` on the host loads that level 12 s after both share a scene.
 
 ## Downed / revive — `Sync/DownedState.cs`, `Sync/ReviveSystem.cs`
 
@@ -192,6 +228,35 @@ Consolidated 2026-12-18 from older per-subsystem notes.
   disable local `PlayerCamera` + `PlayerMovement`, free the cursor, and swallow the 24 gameplay
   `CallbackContext` handlers (native-detoured). Vanilla pause logic lives on `MainMenu` (`PauseMenu` is a stub).
 - Opening the pause menu must not hard-skip the peer's cutscene.
+
+## Saves & loads - `Sync/SaveSync.cs`, `Hooks/SaveDetours.cs`
+- `SaveSystem.saveDirectory`, `saveIndexPath`, `modifiersSavePath`, ... are computed **get-only properties**, not static
+  fields: there is nothing to assign. Redirect by detouring the slot/index getters (`GetSlotPath(int)`,
+  `ResolveSavePath(int)`, `get_saveIndexPath`; the `get_` method is found via `typeof(SaveSystem).GetProperty(..).GetGetMethod(true)`)
+  and rewriting the string they return (`IL2CPP.Il2CppStringToManaged` / `ManagedStringToIl2Cpp`). Leave `saveDirectory` alone:
+  other files (modifiers, gameMode) may be derived from it. Verify at runtime from `GetAllSaveSlotInfos()` paths.
+- Both test instances share one save folder (`LocalLow\Ronesans Interactive\Iron Blight`). Without the redirect the client
+  clobbers the host's slots. A client `OnContinue` that fires BEFORE the handshake (autoload) would read and, under Iron Man,
+  DELETE the real slot: hold it (deferred) until the link is up, then turn it into a `LoadRequest`.
+- Iron Man deletes the slot file right after loading it (and `saveindex.json`). Keep the loaded bytes in memory (`_hostBlob`) for
+  join pushes; `GetLatestValidSavePath()` is empty after the first load until the next `SaveGame`.
+- `SaveGame(false)` works with Cassette + Iron Man on (trigger saves are the skipped ones); the file appears ~0.3 s later and
+  `isSaving` is false by then. The latest slot rotates (`saveindex.json` nextSlotIndex), so always ask the game for the path.
+- Save JSON is pretty-printed; re-serialising with `System.Text.Json` (`JsonNode`) drops the indentation (109 KB -> 53 KB) and the game
+  still loads it. .NET 6 has no `JsonNode.DeepClone`: re-parse `ToJsonString()`. Write the merged save as the ONLY slot
+  (`savegame_0.json` + `{"nextSlotIndex":1}`) so any "latest slot" rule finds it.
+- `NetDataWriter.PutBytesWithLength(arr, off, len)` takes `ushort` offset/length: slice into a new array. Il2Cpp `GUIStyle` has no
+  copy ctor: `new GUIStyle { ... }`.
+- Our own calls to `SaveGame`/`OnContinue` use the native pointer or the detour trampoline (bool arg). The client runs the ORIGINAL
+  `OnContinue` (trampoline) for a coordinated load so its own shim does not swallow it.
+- `itemSpawnTriggers` is keyed by Unity instanceID: may differ between processes (only the count is logged so far).
+- Dev test driver: `IBMP_SAVE_SELFTEST=1` makes the host SaveGame(false) 25 s after the first completed round, then reload.
+- **Own-player profile is tied to the host save it belongs to.** On every complete host blob the client captures a
+  profile (`SaveGame(false)` into the redirect folder, player keys only) stored as `IBMP_Coop\<host>\profiles\<sha12>.json`
+  (newest 10 kept; `player.json` = latest copy). `LoadBegin(sha)` merges THAT sha's profile; fallback = most recent stored
+  profile, last resort = capture now. No capture at LoadBegin / after load any more (that put the client at its
+  post-save position after a reload); a post-load capture only creates the very first profile. Captures retry for 90 s if
+  the client can't save yet (downed, loading, saving).
 
 ## Difficulty / modifiers (not implemented)
 

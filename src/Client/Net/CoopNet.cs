@@ -24,6 +24,18 @@ namespace IronBlightMP.Net
 
         public static bool IsRunning => _running;
 
+        /// <summary>Client side: identifies the host we connected to (steam_ID / lan_ADDR_PORT);
+        /// names the per-host save folder (SaveSync). Null when not a client.</summary>
+        public static string RemoteKey { get; private set; }
+
+        /// <summary>True when there is a connected remote peer (host: at least 1 client; client: linked to host).</summary>
+        public static bool HasPeer => !_running ? false
+            : _steam ? (_steamHost ? SteamTransport.ClientCount > 0 : SteamTransport.IsRunning)
+            : (_client != null ? _client.IsConnectedToServer : (_host != null && _host.PeerCount > 0));
+
+        /// <summary>Send a pre-built packet reliably to the peer(s) (client to host, host to clients).</summary>
+        public static void SendReliable(NetDataWriter w) { if (_running) Either(w, true); }
+
         /// <summary>This process is the authoritative host (runs enemy AI, etc.).</summary>
         public static bool IsHost => _steam ? _steamHost : (_host != null && _client == null);
 
@@ -84,6 +96,7 @@ namespace IronBlightMP.Net
             if (_running) return;
             MelonLogger.Msg($"[net] CLIENT mode — connecting to {address}:{port}");
             _client = new NetNode("client", isHost: false);
+            RemoteKey = $"lan_{address}_{port}";
             _client.StartClient(address, port);
             _running = true;
         }
@@ -113,6 +126,7 @@ namespace IronBlightMP.Net
         {
             if (_running) return;
             _steam = true; _steamHost = false;
+            RemoteKey = "steam_" + hostSteamId;
             SteamTransport.Connect(hostSteamId);
             _running = true;
         }
@@ -146,6 +160,8 @@ namespace IronBlightMP.Net
             _client?.Stop();
             _host?.Stop();
             _running = false;
+            IronBlightMP.Sync.SaveSync.OnNetStopped();   // restore the real save folder before RemoteKey clears
+            RemoteKey = null;
             IronBlightMP.Sync.PlayerSync.ResetSession(); // drop avatars + re-arm join notices next session
         }
 
@@ -302,11 +318,30 @@ namespace IronBlightMP.Net
             Either(w, true);
         }
 
-        public static void SendCutscene(byte action, int idx)
+        // name = the CutsceneManager's GameObject name: a scene has SEVERAL managers (e.g. Dormitory:
+        // "Cutscene - Intro", "Cutscene - Enter Car 1", "Cutscene - Leave Dormitory"), each idx 0.
+        public static void SendCutscene(byte action, int idx, string name)
         {
             if (!_running) return;
             var w = new NetDataWriter();
-            w.Put((byte)PacketType.Cutscene); w.Put(action); w.Put(idx);
+            w.Put((byte)PacketType.Cutscene); w.Put(action); w.Put(idx); w.Put(name ?? "");
+            Either(w, true);
+        }
+
+        // Host-only heartbeat of the playing cutscene's timeline (the iterator's elapsed), unreliable-sequenced.
+        public static void SendCutsceneTime(string name, int idx, float elapsed, float rate)
+        {
+            if (!_running || !IsHost) return;
+            var w = new NetDataWriter();
+            w.Put((byte)PacketType.CutsceneTime); w.Put(name ?? ""); w.Put(idx); w.Put(elapsed); w.Put(rate);
+            Either(w, false);
+        }
+
+        public static void SendLevelLoadBegin(string sceneName)
+        {
+            if (!_running || string.IsNullOrEmpty(sceneName)) return;
+            var w = new NetDataWriter();
+            w.Put((byte)PacketType.LevelLoadBegin); w.Put(sceneName);
             Either(w, true);
         }
 

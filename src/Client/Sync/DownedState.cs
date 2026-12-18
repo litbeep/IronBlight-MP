@@ -77,6 +77,19 @@ namespace IronBlightMP.Sync
             if (_fadeAlpha >= 1f && !_reloadTriggered)
             {
                 _reloadTriggered = true;
+                // Save sync: ONLY the host decides the outcome. A client just keeps its fade up until the
+                // host's LoadBegin (reload) or GameOver (Iron Man) arrives.
+                if (!SaveSync.Disabled && Net.CoopNet.IsClient)
+                {
+                    MelonLogger.Msg("[downed] [save-sync] both down — waiting for the HOST to decide (reload / game over)");
+                    return;
+                }
+                if (!SaveSync.Disabled && SaveSync.IsIronMan())
+                {
+                    MelonLogger.Msg("[downed] [save-sync] Iron Man — both down is final: GameOver, no reload");
+                    SaveSync.HostGameOver();
+                    return;
+                }
                 try
                 {
                     var menu = MainMenu.instance;

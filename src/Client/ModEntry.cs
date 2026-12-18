@@ -136,6 +136,9 @@ public class ModEntry : MelonMod
     // otherwise fall back to a UserData/IronBlightMP.cfg file of `key = value` lines. The file path lets
     // the game be launched STRAIGHT FROM STEAM (no cmd-wrapper launch options), which is required for the
     // Steam overlay to inject — a wrapper makes Steam track the wrong process and skip the overlay.
+    /// <summary>IBMP_CUTSCENE_GATHER (default on): before replaying a teammate's story cutscene, teleport to them.</summary>
+    internal static bool CutsceneGather => Cfg("CUTSCENE_GATHER", "1") != "0";
+
     private static System.Collections.Generic.Dictionary<string, string> _fileCfg;
     private static string Cfg(string key, string def)
     {
@@ -190,12 +193,16 @@ public class ModEntry : MelonMod
         EnemySync.UpdateMirrors();  // client: interpolate mirrored enemies
         Sync.ReviveSystem.Tick();   // hold-to-revive a downed teammate
         Sync.DownedState.Tick();    // both-down: fade + reload last autosave
+        Hooks.SaveDetours.TryInstall(); // native detours: SaveSystem.SaveGame/GetSlotPath/..., MainMenu.OnContinue (save sync)
+        Sync.SaveSync.Tick();       // co-op save mirroring + coordinated load state machine
         Sync.GunHandler_TryShoot_Sync.LocalShotTick();  // detect local shots by polling shotCount (was a TryShoot postfix)
+        Sync.CutsceneSync.Tick();         // finish a deferred cutscene PLAY on a just-activated manager
         Sync.WorldSync.Tick();            // broadcast puzzle-lock unlocks (was a TryUnlock postfix)
         Hooks.PlayerDamageDetour.TryInstall(); // native detour on Player.TakeDamage (unpatchable via Harmony on 1.01)
         Hooks.CombatDamageDetours.TryInstall(); // native detours on NPC.TakeDamage + DamageableObject.TakeDamage (ditto)
         Hooks.EnemyAiDetours.TryInstall(); // native detours on NPC.UpdateHeadlessTarget/ZombieRanged/CanSeeTarget (ditto)
         Hooks.WorldStateDetours.TryInstall(); // native detours on InteractionObject.ToggleDoor/UnlockDoor/SetState (ditto)
+        Hooks.CutsceneDetours.TryInstall(); // native detours on CutsceneManager.PlayCutscene/StopCurrentCutscene (bool args)
         Hooks.CoopPauseInputBlock.TryInstall(); // native detours on the CallbackContext input handlers (ditto)
         Hooks.Player_DamageHelpers.GodModeTick(); // god-mode fallback if the detour didn't install
         Net.CoopNet.SuppressPlayerDamageRoute = false; // end-of-frame guard: clear any stale suppress flag (was an NPCProjectile postfix)
@@ -209,6 +216,7 @@ public class ModEntry : MelonMod
     private void TryAutoLoad()
     {
         if (!_autoLoad || _autoLoadDone) return;
+        if (!Hooks.SaveDetours.Ready && !Sync.SaveSync.Disabled) return; // wait for the OnContinue detour (save sync)
         try
         {
             var menu = Il2Cpp.MainMenu.instance;
@@ -240,6 +248,7 @@ public class ModEntry : MelonMod
         Sync.CoopMessages.OnGUI();  // join/leave notices (top-center, self-expiring)
         Sync.ReviveSystem.OnGUI();  // filling-circle revive indicator
         Sync.DownedState.OnGUI();   // both-down fade-to-black (drawn on top)
+        Sync.SaveSync.OnGUI();      // coordinated-load fade overlay / game-over text
         Debugging.DebugMenu.OnGUI(); // F1 in-game debug menu (drawn on top)
     }
 
@@ -258,6 +267,7 @@ public class ModEntry : MelonMod
         Sync.DownedState.ResetOnSceneLoad(); // clear downed/game-over state (reloaded save is fresh)
         Sync.WorldSync.NotifySceneLoaded(); // start the "ignore load-restore" grace window
         Sync.EjectionSync.ClearOnSceneLoad(); // reset casing/magazine object pools
+        Sync.SaveSync.OnSceneInitialized(sceneName); // coordinated load: scene is up, start the settle timer
         Sync.SceneSync.NotifyLocalScene(sceneName); // tell the peer which scene we're now in
         LoggerInstance.Msg($"Scene initialized: '{sceneName}' (build {buildIndex})");
 

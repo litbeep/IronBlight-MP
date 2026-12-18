@@ -32,6 +32,7 @@ namespace IronBlightMP.Net
                     reply(w, true);
                     SendMyName(reply);            // tell the host our display name
                     Sync.SceneSync.OnConnected();
+                    Sync.SaveSync.OnWelcome();    // client: redirect saves into the per-host mod folder
                     break;
                 }
                 case PacketType.HandshakeAck:
@@ -40,6 +41,7 @@ namespace IronBlightMP.Net
                     log($"got HandshakeAck ('{msg}') — HANDSHAKE COMPLETE");
                     SendMyName(reply);            // tell the client our display name
                     Sync.SceneSync.OnConnected();
+                    Sync.SaveSync.HostOnPeerJoined(); // host: push our save + pull the client into our world
                     break;
                 }
                 case PacketType.PlayerName:
@@ -261,6 +263,12 @@ namespace IronBlightMP.Net
                     Sync.LootSync.ApplyRemotePickup(guid);
                     break;
                 }
+                case PacketType.LevelLoadBegin:
+                {
+                    string scene = reader.GetString();
+                    Sync.SceneSync.ApplyRemoteLevelLoad(scene);
+                    break;
+                }
                 case PacketType.PlayerScene:
                 {
                     string scene = reader.GetString();
@@ -271,7 +279,62 @@ namespace IronBlightMP.Net
                 {
                     byte action = reader.GetByte();
                     int idx = reader.GetInt();
-                    Sync.CutsceneSync.ApplyRemote(action, idx);
+                    string name = reader.GetString();
+                    Sync.CutsceneSync.ApplyRemote(action, idx, name);
+                    break;
+                }
+                case PacketType.CutsceneTime:
+                {
+                    string name = reader.GetString(); int idx = reader.GetInt(); float el = reader.GetFloat(); float rate = reader.GetFloat();
+                    if (!isHost) Sync.CutsceneSync.ApplyRemoteTime(name, idx, el, rate);
+                    break;
+                }
+                case PacketType.SaveBlobBegin:
+                {
+                    int id = reader.GetInt(); int total = reader.GetInt(); string hash = reader.GetString(); string scene = reader.GetString();
+                    if (!isHost) Sync.SaveSync.OnBlobBegin(id, total, hash, scene);
+                    break;
+                }
+                case PacketType.SaveBlobChunk:
+                {
+                    int id = reader.GetInt(); int index = reader.GetInt(); byte[] data = reader.GetBytesWithLength();
+                    if (!isHost) Sync.SaveSync.OnBlobChunk(id, index, data);
+                    break;
+                }
+                case PacketType.LoadBegin:
+                {
+                    int id = reader.GetInt(); string hash = reader.GetString(); string scene = reader.GetString(); bool catchUp = reader.GetBool();
+                    if (!isHost) Sync.SaveSync.OnLoadBegin(id, hash, scene, catchUp);
+                    break;
+                }
+                case PacketType.LoadRequest:
+                {
+                    byte reason = reader.GetByte();
+                    if (isHost) Sync.SaveSync.OnLoadRequest(reason);
+                    break;
+                }
+                case PacketType.LoadReady:
+                {
+                    int id = reader.GetInt();
+                    if (isHost) Sync.SaveSync.OnLoadReady(id);
+                    break;
+                }
+                case PacketType.LoadRelease:
+                {
+                    int id = reader.GetInt();
+                    if (!isHost) Sync.SaveSync.OnLoadRelease(id);
+                    break;
+                }
+                case PacketType.GameOver:
+                {
+                    string why = reader.GetString();
+                    if (!isHost) Sync.SaveSync.OnGameOver(why);
+                    break;
+                }
+                case PacketType.LoadDeny:
+                {
+                    string why = reader.GetString();
+                    if (!isHost) Sync.SaveSync.OnLoadDeny(why);
                     break;
                 }
                 default:

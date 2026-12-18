@@ -291,5 +291,6 @@ namespace IronBlightMP.Net
         }
 
         public static bool IsRunning => _running;
+        public static int ClientCount => _connectedClients.Count;
     }
 }

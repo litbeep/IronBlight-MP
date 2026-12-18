@@ -49,7 +49,48 @@ namespace IronBlightMP.Sync
         {
             LocalScene = sceneName;
             _following = false; // we've arrived somewhere; clear any in-flight follow
+            _loadingInto = null;
             Net.CoopNet.SendScene(sceneName);
+            MaybeFollow(); // teammate may have moved on while we were loading
+        }
+
+        // ---- Simultaneous level change -------------------------------------------------------------
+        // PlayerScene is only sent once a load FINISHES, so following on it starts the teammate's load a
+        // whole load-time late. Instead we announce the START of every level load (prefix on the game's
+        // load entry points below) and the teammate begins the same load immediately. PlayerScene stays
+        // as the fallback (missed packet, late join).
+        private static string _lastAnnounced; private static float _lastAnnouncedAt;
+        private static string _loadingInto; private static float _loadingSince;
+        private static bool LoadingLocally =>
+            _loadingInto != null && UnityEngine.Time.realtimeSinceStartup - _loadingSince < 60f;
+
+        /// <summary>The local game is starting to load <paramref name="scene"/> (called from the load prefixes).</summary>
+        internal static void OnLocalLevelLoadStart(string scene, string via)
+        {
+            // Remember we're mid-load (for ANY reason: own, follow, save-load) so a teammate who finishes
+            // first and reports the same scene doesn't make us start a second load of it.
+            _loadingInto = scene; _loadingSince = UnityEngine.Time.realtimeSinceStartup;
+            if (!IsGameplayScene(scene)) return;
+            if (SaveSync.Loading) return;            // a coordinated save-load has its own protocol (LoadBegin)
+            if (_following) return;                  // we're the follower: don't echo the leader's load back
+            float now = UnityEngine.Time.realtimeSinceStartup;
+            if (scene == _lastAnnounced && now - _lastAnnouncedAt < 3f) return; // OnLoadLevel → LoadSceneAsync dedupe
+            _lastAnnounced = scene; _lastAnnouncedAt = now;
+            MelonLogger.Msg($"[scene] local level load START '{scene}' (via {via}) → telling teammate");
+            Net.CoopNet.SendLevelLoadBegin(scene);
+        }
+
+        /// <summary>Teammate just STARTED loading a level — start the same load now.</summary>
+        public static void ApplyRemoteLevelLoad(string scene)
+        {
+            MelonLogger.Msg($"[scene] teammate STARTED loading '{scene}' (we're in '{LocalScene}')");
+            if (_following || SaveSync.Loading) return;
+            if (scene == LocalScene || !IsGameplayScene(scene) || !IsGameplayScene(LocalScene)) return;
+            // Our own load into the same scene may already be under way (e.g. both reached a cutscene's
+            // end-of-cutscene level load): then there's nothing to do.
+            if (scene == _lastAnnounced && UnityEngine.Time.realtimeSinceStartup - _lastAnnouncedAt < 10f) return;
+            RemoteScene = scene;
+            MaybeFollow();
         }
 
         /// <summary>Peer reported the scene they're in.</summary>
@@ -64,14 +105,39 @@ namespace IronBlightMP.Sync
         // Stay together: if the teammate moved to a DIFFERENT gameplay level (a cutscene advanced
         // them), follow them into it via the game's own load path so neither gets left behind.
         // The follower converges to the leader's scene, so this doesn't ping-pong in linear play.
+        /// <summary>Re-evaluate follow after a coordinated load finishes (scene reports were ignored meanwhile).</summary>
+        public static void Recheck() => MaybeFollow();
+
         private static void MaybeFollow()
         {
             if (_following) return;
+            if (LoadingLocally) return;                   // already loading a level; re-check once we arrive
+            if (SaveSync.Loading) return;                 // a coordinated save-load is in flight: it decides where we are
             if (string.IsNullOrEmpty(RemoteScene) || RemoteScene == LocalScene) return;
             if (!IsGameplayScene(RemoteScene)) return;   // never follow into the menu
             if (!IsGameplayScene(LocalScene)) return;    // we're at menu/loading — don't yank us
 
             _following = true;
+            // Dev: IBMP_DEBUG_CLIENT_LOAD_DELAY=<seconds> postpones the follow-load (repro for a late-loading client).
+            if (float.TryParse(System.Environment.GetEnvironmentVariable("IBMP_DEBUG_CLIENT_LOAD_DELAY"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float dly) && dly > 0f && !_delayedOnce)
+            {
+                _delayedOnce = true; _delayedAt = UnityEngine.Time.realtimeSinceStartup + dly; _delayedScene = RemoteScene;
+                MelonLogger.Msg($"[scene] DEBUG: delaying follow into '{RemoteScene}' by {dly:F1}s");
+                return;
+            }
+            DoFollow(RemoteScene, LocalScene);
+        }
+
+        private static bool _delayedOnce; private static float _delayedAt; private static string _delayedScene;
+        public static void TickDelayed()
+        {
+            if (_delayedAt <= 0f || UnityEngine.Time.realtimeSinceStartup < _delayedAt) return;
+            _delayedAt = 0f;
+            DoFollow(_delayedScene, LocalScene);
+        }
+
+        private static void DoFollow(string RemoteScene, string LocalScene)
+        {
             MelonLogger.Msg($"[scene] following teammate into '{RemoteScene}' (from '{LocalScene}')");
             try
             {

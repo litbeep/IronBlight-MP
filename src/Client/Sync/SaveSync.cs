@@ -1,0 +1,922 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Security.Cryptography;
+using System.Text.Json.Nodes;
+using LiteNetLib.Utils;
+using UnityEngine;
+using Il2Cpp;
+using MelonLoader;
+using IronBlightMP.Hooks;
+using IronBlightMP.Net;
+
+// Co-op SAVE / LOAD sync (docs/coop-sync-design.md section 7). The HOST's save file is the single source of
+// truth for the WORLD; each machine keeps its OWN player state on top. Pieces:
+//   * client save redirect   - slot files + saveindex.json live in <saveDir>\IBMP_Coop\<hostKey>\ while linked
+//   * host save mirroring    - every host SaveGame is hashed + sent to the client in 32 KB chunks
+//   * client player profile  - the client's own player keys (player.json), laid over the host's world on load
+//   * coordinated load       - LoadBegin / LoadReady / LoadRelease barrier with a shared fade + input freeze
+//   * join                   - on connect the host pushes its save and pulls the client into its world
+//   * both-down              - HOST decides: reload (coordinated) or GameOver in Iron Man
+// Every step logs with a [save-sync] prefix. Kill-switch: IBMP_NO_SAVE_SYNC=1.
+namespace IronBlightMP.Sync
+{
+    /// <summary>Which save keys are PLAYER state (the client keeps its own) vs WORLD (host's wins).
+    /// Everything not listed here is world. Edit here to move a key between the two.</summary>
+    internal static class SaveKeys
+    {
+        public static readonly HashSet<string> PlayerExact = new HashSet<string>
+        {
+            "health", "damageTaken", "damageDealt", "deathCount", "allowSmgAmmo", "intoxicationAmount",
+            "currentSicknessPercent", "collectedKeys", "position", "rotation", "itemNames", "playerAttachments",
+            "playerActiveAttachments", "backpackType", "quickSlotGunNames", "ownedPuzzleKeys", "ownedReadables",
+            "obtainedCureNames",
+        };
+        // every *AmmoCountInGun / *AmmoCount field
+        public static readonly string[] PlayerSuffixes = { "AmmoCountInGun", "AmmoCount" };
+        // Only laid over the host's save when the client's profile was taken in the SAME scene.
+        public static readonly HashSet<string> PositionKeys = new HashSet<string> { "position", "rotation" };
+
+        public static bool IsPlayerKey(string k)
+        {
+            if (PlayerExact.Contains(k)) return true;
+            foreach (var s in PlayerSuffixes) if (k.EndsWith(s, StringComparison.Ordinal)) return true;
+            return false;
+        }
+    }
+
+    internal static class SaveSync
+    {
+        public static bool Disabled => _disabled ??= Environment.GetEnvironmentVariable("IBMP_NO_SAVE_SYNC") == "1";
+        private static bool? _disabled;
+
+        private const int ChunkSize = 32 * 1024;
+        private const float LoadTimeout = 45f;     // overall per-round safety net
+        private const float SettleSeconds = 1f;    // after scene init, before saying Ready
+        private const float BlobWaitSeconds = 10f;
+
+        private static float Now => Time.realtimeSinceStartup;
+        private static void Log(string m) => MelonLogger.Msg("[save-sync] " + m);
+        private static void Warn(string m) => MelonLogger.Warning("[save-sync] " + m);
+
+        // ================= shared state =================
+        private static bool _localLoading;      // this machine is inside a coordinated load (overlay up)
+        private static bool _frozen;            // input freeze after OnContinue until release
+        private static float _overlay;          // 0..1 black overlay alpha
+        private static PlayerMovement _fPm;
+        private static PlayerCamera _fCam;
+        private static string _gameOverText;
+        private static float _gameOverAt;
+
+        /// <summary>True while a coordinated load is in flight on this machine (or the host round is open).
+        /// SceneSync does not "follow" the teammate meanwhile.</summary>
+        public static bool Loading => _localLoading || _hActive;
+
+        /// <summary>A coordinated load is between LoadBegin and release on THIS machine (scene may still be loading
+        /// or waiting for the teammate). The cutscene detour holds level intros back meanwhile.</summary>
+        public static bool LoadInFlight => !Disabled && CoopNet.IsRunning && (_localLoading || (_hActive && _hLocalLoading));
+
+        public static bool IsIronMan() { try { return SaveSystem.GetIronManMode(); } catch { return false; } }
+        private static bool IsSaving() { try { return SaveSystem.isSaving; } catch { return false; } }
+        private static bool InGameplay() => !string.IsNullOrEmpty(SceneSync.LocalScene) && SceneSync.LocalScene != "MainMenu";
+
+        // ================= client save redirect =================
+        private static string _origDir;
+        private static bool _handshaken;        // client: Welcome received
+        private static bool _redirectOk;        // verified: slot + index paths resolve under RedirectDir
+        private static int _redirectLogs;
+
+        public static bool RedirectActive =>
+            !Disabled && _handshaken && CoopNet.IsClient && CoopNet.HasPeer && CoopNet.RemoteKey != null;
+
+        public static string RedirectDir
+        {
+            get
+            {
+                if (_origDir == null) { try { _origDir = Path.GetFullPath(SaveSystem.saveDirectory); } catch { return null; } }
+                string key = CoopNet.RemoteKey ?? "unknown";
+                foreach (char c in Path.GetInvalidFileNameChars()) key = key.Replace(c, '_');
+                return Path.Combine(_origDir, "IBMP_Coop", key);
+            }
+        }
+
+        /// <summary>Called from the path-getter detours: move slot/index files of the real save folder into the
+        /// per-host mod folder. Anything outside the real save folder (or not directly inside it) is untouched.</summary>
+        public static string Redirect(string path)
+        {
+            if (string.IsNullOrEmpty(path) || !RedirectActive) return path;
+            try
+            {
+                string rd = RedirectDir;
+                if (rd == null) return path;
+                string full = Path.GetFullPath(path);
+                string dir = Path.GetDirectoryName(full);
+                if (!string.Equals(dir, _origDir, StringComparison.OrdinalIgnoreCase)) return path;
+                Directory.CreateDirectory(rd);
+                string res = Path.Combine(rd, Path.GetFileName(full));
+                if (_redirectLogs++ < 6) Log($"redirect '{path}' -> '{res}'");
+                return res;
+            }
+            catch { return path; }
+        }
+
+        private static void VerifyRedirect()
+        {
+            _redirectOk = false;
+            try
+            {
+                string rd = RedirectDir;
+                Directory.CreateDirectory(rd);
+                string idx = SaveSystem.saveIndexPath;
+                bool ok = idx != null && Path.GetFullPath(idx).StartsWith(rd, StringComparison.OrdinalIgnoreCase);
+                Log($"redirect verify: saveIndexPath='{idx}' ({(ok ? "ok" : "NOT redirected")})");
+                var infos = SaveSystem.GetAllSaveSlotInfos();
+                for (int i = 0; infos != null && i < infos.Count; i++)
+                {
+                    string fp = infos[i]?.filePath;
+                    bool o = fp != null && Path.GetFullPath(fp).StartsWith(rd, StringComparison.OrdinalIgnoreCase);
+                    Log($"redirect verify: slot {infos[i]?.slotIndex} path='{fp}' ({(o ? "ok" : "NOT redirected")})");
+                    ok &= o;
+                }
+                string latest = SaveSystem.GetLatestValidSavePath();
+                Log($"redirect verify: GetLatestValidSavePath='{latest}'");
+                _redirectOk = ok;
+                if (!ok) Warn("save redirect NOT verified - client saves will NOT be captured/merged (real slots must not be touched)");
+            }
+            catch (Exception e) { Warn("redirect verify threw: " + e.Message); }
+        }
+
+        // ================= lifecycle hooks =================
+        /// <summary>Client got the host's Welcome: redirect saves, load our profile for this host.</summary>
+        public static void OnWelcome()
+        {
+            if (Disabled || !CoopNet.IsClient) return;
+            _handshaken = true;
+            Log($"linked to host '{CoopNet.RemoteKey}' - save folder redirected to '{RedirectDir}'");
+            LoadProfileFromDisk();
+            VerifyRedirect();
+        }
+
+        public static void OnNetStopped()
+        {
+            if (Disabled) return;
+            if (_handshaken) Log("disconnected - save folder back to the real location");
+            _handshaken = false; _redirectOk = false;
+            _hActive = false; _joinPending = false; _mirrorPending = false;
+            _cStage = CStage.Idle; _capStage = 0; _capWantSha = null; _swallowed = false; _deferred = false;
+            if (_localLoading) EndLoading("net stopped");
+        }
+
+        // ================= host: blob mirroring =================
+        private static byte[] _hostBlob; private static string _hostHash, _hostScene; private static float _hostBlobAt;
+        private static string _lastSentHash;
+        private static bool _mirrorPending; private static float _mirrorSince;
+        private static int _xferId;
+
+        /// <summary>Host: a SaveGame just ran (detour) - mirror the finished file once the game is done writing.</summary>
+        public static void HostOnSaveGame(bool isTrigger)
+        {
+            if (Disabled || !CoopNet.IsHost) return;
+            _mirrorPending = true; _mirrorSince = Now;
+            Log($"host SaveGame(trigger={isTrigger}) -> will mirror the file once written");
+        }
+
+        private static byte[] ReadLatestSave(out string path)
+        {
+            path = null;
+            try
+            {
+                path = SaveSystem.GetLatestValidSavePath();
+                if (string.IsNullOrEmpty(path) || !File.Exists(path)) return null;
+                return File.ReadAllBytes(path);
+            }
+            catch (Exception e) { Warn("read latest save threw: " + e.Message); return null; }
+        }
+
+        private static string Sha(byte[] d) => Convert.ToHexString(SHA256.HashData(d)).ToLowerInvariant();
+
+        private static string SceneOf(byte[] data)
+        {
+            try { return JsonNode.Parse(data)?["sceneName"]?.GetValue<string>(); } catch { return null; }
+        }
+
+        private static bool SetHostBlob(byte[] data, string src)
+        {
+            string h = Sha(data);
+            if (h == _hostHash) return false;
+            _hostBlob = data; _hostHash = h; _hostScene = SceneOf(data); _hostBlobAt = Now;
+            Log($"host save ({src}): {data.Length} B sha={h.Substring(0, 12)} scene='{_hostScene}'");
+            return true;
+        }
+
+        private static void SendBlobIfNeeded(bool force = false)
+        {
+            if (_hostBlob == null || !CoopNet.HasPeer) return;
+            if (!force && _lastSentHash == _hostHash) return;
+            _lastSentHash = _hostHash;
+            int id = ++_xferId;
+            int total = _hostBlob.Length;
+            int chunks = (total + ChunkSize - 1) / ChunkSize;
+            var w = new NetDataWriter();
+            w.Put((byte)PacketType.SaveBlobBegin); w.Put(id); w.Put(total); w.Put(_hostHash); w.Put(_hostScene ?? "");
+            CoopNet.SendReliable(w);
+            for (int i = 0; i < chunks; i++)
+            {
+                int off = i * ChunkSize, len = Math.Min(ChunkSize, total - off);
+                var c = new NetDataWriter();
+                c.Put((byte)PacketType.SaveBlobChunk); c.Put(id); c.Put(i); var slice = new byte[len]; Buffer.BlockCopy(_hostBlob, off, slice, 0, len); c.PutBytesWithLength(slice);
+                CoopNet.SendReliable(c);
+            }
+            Log($"sent save blob #{id}: {total} B in {chunks} chunk(s), sha={_hostHash.Substring(0, 12)}");
+        }
+
+        // ================= host: coordinated load rounds =================
+        private static int _hId;
+        private static bool _hActive, _hLocalLoading, _hAwaitScene, _hHostReady, _hClientReady, _hExpectClient;
+        private static float _hSince, _hSceneAt;
+        private static bool _joinPending, _joinSavedOnce; private static float _joinSince, _pulledAt = -999f;
+
+        /// <summary>MainMenu.OnContinue detour. Returns false to swallow the call (client in co-op).</summary>
+        public static bool OnContinueIntercept()
+        {
+            if (Disabled || !CoopNet.IsRunning) return true;
+
+            if (CoopNet.IsClient)
+            {
+                if (!_handshaken || !CoopNet.HasPeer)
+                {
+                    // Configured as a client but the handshake isn't done yet (e.g. autoload fires before the
+                    // connection): a vanilla load would read - and under Iron Man DELETE - the player's REAL slot.
+                    // Hold the Continue for a while; Tick() turns it into a LoadRequest once linked.
+                    if (CoopNet.RemoteKey == null) return true;
+                    if (!_deferred) { _deferred = true; _deferAt = Now; Log("client OnContinue before the host link is up - deferring (max 20 s)"); }
+                    return false;
+                }
+                bool gameplay = InGameplay();
+                byte reason = (byte)(gameplay ? 1 : 0);
+                _swallowed = true; _swallowAt = Now;
+                Log($"client OnContinue swallowed -> LoadRequest(reason={reason}: {(gameplay ? "reload" : "catch-up")})");
+                CoopMessages.Push("Waiting for the host to load...");
+                SendLoadRequest(reason);
+                return false;
+            }
+
+            if (CoopNet.IsHost) HostBeginLoad();
+            return true;
+        }
+
+        private static void HostBeginLoad()
+        {
+            var data = ReadLatestSave(out string path);
+            if (data == null) { Log("host OnContinue: no valid save file - plain load, nothing to sync"); return; }
+            SetHostBlob(data, "load");
+            bool peer = CoopNet.HasPeer;
+            _hId++; _hSince = Now; _hActive = true; _hLocalLoading = true; _hAwaitScene = true; _hSceneAt = 0f;
+            _hHostReady = false; _hExpectClient = peer; _hClientReady = !peer;
+            if (peer) _pulledAt = Now;
+            CutsceneSync.OnLoadStarted();
+            BeginLocalLoading();
+            Log($"host LoadBegin #{_hId}: '{_hostScene}' sha={_hostHash.Substring(0, 12)} file='{Path.GetFileName(path)}' peer={peer}");
+            if (peer)
+            {
+                SendBlobIfNeeded();   // reliable + ordered: arrives before LoadBegin
+                SendLoadBegin(_hId, _hostHash, _hostScene ?? "", false);
+            }
+            _frozen = true;
+        }
+
+        private static void HostStartCatchUp()
+        {
+            if (_hostBlob == null) return;
+            _pulledAt = Now;
+            _hId++; _hSince = Now; _hActive = true; _hLocalLoading = false; _hAwaitScene = false;
+            _hHostReady = true; _hExpectClient = true; _hClientReady = false;
+            SendBlobIfNeeded(force: true);
+            SendLoadBegin(_hId, _hostHash, _hostScene ?? "", true);
+            Log($"host LoadBegin #{_hId} (catch-up, host stays in '{SceneSync.LocalScene}'): client pulled to '{_hostScene}' sha={_hostHash.Substring(0, 12)}");
+        }
+
+        /// <summary>Host: a client connected and handshook - push our save and pull it into our world.</summary>
+        public static void HostOnPeerJoined()
+        {
+            if (Disabled || !CoopNet.IsHost) return;
+            _joinPending = true; _joinSince = Now; _joinSavedOnce = false;
+            Log("client joined - will push the host save once the host is in a game");
+        }
+
+        private static void JoinTick()
+        {
+            if (!CoopNet.HasPeer) return;
+            if (_hActive || _localLoading) return;
+            string ls = SceneSync.LocalScene;
+            if (string.IsNullOrEmpty(ls)) { if (Now - _joinSince > 90f) _joinPending = false; return; }
+            if (ls == "MainMenu")
+            {
+                Log("host is at the main menu - the client will be pulled in when the host loads a game");
+                _joinPending = false; return;
+            }
+            if (Player.instance == null) return;
+            if (_mirrorPending) return;
+            if ((_hostBlob == null || _hostScene != ls) && !_joinSavedOnce)
+            {
+                _joinSavedOnce = true;
+                Log($"host world is '{ls}' but last save is '{_hostScene}' - taking a fresh SaveGame(false) first");
+                if (SaveDetours.CallSaveGame(false)) return;
+            }
+            if (_hostBlob == null) { Log("no host save available - client keeps its own world"); _joinPending = false; return; }
+            if (_hostScene != ls) Warn($"scene mismatch (host '{ls}', save '{_hostScene}') - pushing the save anyway");
+            _joinPending = false; _joinSavedOnce = false;
+            HostStartCatchUp();
+        }
+
+        public static void OnLoadRequest(byte reason)
+        {
+            if (Disabled || !CoopNet.IsHost) return;
+            Log($"LoadRequest from client (reason={reason})");
+            if (reason == 0)
+            {
+                if (Now - _pulledAt < 10f) { Log("catch-up request ignored: client was just pulled in"); return; }
+                _joinPending = true; _joinSince = Now; _joinSavedOnce = false; return;   // JoinTick waits out any open round
+            }
+            if (_hActive || _localLoading) { SendLoadDeny("host is busy loading"); return; }
+            var data = ReadLatestSave(out _);
+            if (data == null) { SendLoadDeny("host has no save file to load"); return; }
+            Log("honouring client reload request: host OnContinue");
+            SaveDetours.CallOnContinue(false, viaDetour: true);   // -> HostBeginLoad -> LoadBegin
+        }
+
+        public static void OnLoadReady(int id)
+        {
+            if (Disabled || !CoopNet.IsHost) return;
+            if (!_hActive || id != _hId) { Log($"stale LoadReady #{id} ignored (round #{_hId} active={_hActive})"); return; }
+            _hClientReady = true;
+            Log($"LoadReady #{id} from client");
+            HostTryRelease();
+        }
+
+        private static void HostTryRelease()
+        {
+            if (_hActive && _hHostReady && (_hClientReady || !_hExpectClient)) HostRelease(null);
+        }
+
+        private static void HostRelease(string timeoutReason)
+        {
+            if (!_hActive) return;
+            if (timeoutReason != null) Warn($"round #{_hId} released on {timeoutReason} (hostReady={_hHostReady} clientReady={_hClientReady})");
+            _hActive = false;
+            if (CoopNet.HasPeer)
+            {
+                var w = new NetDataWriter(); w.Put((byte)PacketType.LoadRelease); w.Put(_hId);
+                CoopNet.SendReliable(w);
+            }
+            Log($"LoadRelease #{_hId} sent");
+            if (_hLocalLoading) { _hLocalLoading = false; EndLoading("release"); }
+            else { WorldSync.NotifySceneLoaded(); SceneSync.Recheck(); }
+        }
+
+        // ================= client: receive blob =================
+        private class Rx { public int Id, Total, Got; public string Hash, Scene; public byte[] Buf; public HashSet<int> Seen = new HashSet<int>(); }
+        private static Rx _rx;
+        private static readonly Dictionary<string, byte[]> _blobs = new Dictionary<string, byte[]>();
+        private static readonly List<string> _blobOrder = new List<string>();
+        private static string _clientHash; private static int _clientBlobLen; private static float _clientBlobAt;
+
+        public static void OnBlobBegin(int id, int total, string hash, string scene)
+        {
+            if (Disabled) return;
+            _rx = new Rx { Id = id, Total = total, Hash = hash, Scene = scene, Buf = new byte[total] };
+            Log($"receiving save blob #{id}: {total} B sha={hash.Substring(0, Math.Min(12, hash.Length))} scene='{scene}'");
+        }
+
+        public static void OnBlobChunk(int id, int index, byte[] data)
+        {
+            if (Disabled || _rx == null || _rx.Id != id) return;
+            int off = index * ChunkSize;
+            if (off < 0 || off + data.Length > _rx.Total || !_rx.Seen.Add(index)) return;
+            Buffer.BlockCopy(data, 0, _rx.Buf, off, data.Length);
+            _rx.Got += data.Length;
+            if (_rx.Got < _rx.Total) return;
+
+            var rx = _rx; _rx = null;
+            string h = Sha(rx.Buf);
+            if (h != rx.Hash) { Warn($"blob #{rx.Id} hash MISMATCH (got {h.Substring(0, 12)}, want {rx.Hash.Substring(0, 12)}) - discarded"); return; }
+            _blobs[h] = rx.Buf; _blobOrder.Remove(h); _blobOrder.Add(h);
+            while (_blobOrder.Count > 3) { _blobs.Remove(_blobOrder[0]); _blobOrder.RemoveAt(0); }
+            _clientHash = h; _clientBlobLen = rx.Total; _clientBlobAt = Now;
+            Log($"blob #{rx.Id} complete + sha256 verified ({rx.Total} B, scene '{rx.Scene}')");
+            try
+            {
+                if (RedirectActive) { Directory.CreateDirectory(RedirectDir); File.WriteAllBytes(Path.Combine(RedirectDir, "host.json"), rx.Buf); }
+            }
+            catch (Exception e) { Warn("could not keep host.json copy: " + e.Message); }
+            // Every host save gets an own-player profile captured NOW, keyed by the blob's sha: a later reload of
+            // this save restores the client to where it was when the host saved (not where it is at reload time).
+            if (!HasProfile(h)) { _capWantSha = h; _capWantSince = Now; _capRetryAt = 0f; }
+        }
+
+        // ================= client: coordinated load =================
+        private enum CStage { Idle, Capture, WaitBlob, WaitScene, WaitRelease }
+        private static CStage _cStage;
+        private static int _cId; private static string _cHash, _cScene; private static float _cSince, _cBlobSince, _cSceneAt;
+        private static bool _cCapStarted, _cAwaitScene; private static float _cCapWaitSince;
+        private static bool _swallowed; private static float _swallowAt;
+        private static bool _deferred; private static float _deferAt;
+
+        public static void OnLoadBegin(int id, string hash, string scene, bool catchUp)
+        {
+            if (Disabled || !CoopNet.IsClient) return;
+            Log($"LoadBegin #{id}: scene='{scene}' sha={hash.Substring(0, Math.Min(12, hash.Length))} catchUp={catchUp}");
+            _swallowed = false;
+            if (!_handshaken || !_redirectOk)
+            {
+                Warn("LoadBegin ignored: save redirect not verified (would touch the real slots)");
+                SendLoadReady(id);
+                return;
+            }
+            _cId = id; _cHash = hash; _cScene = scene; _cSince = Now; _cStage = CStage.Capture; _cCapStarted = false;
+            _cAwaitScene = false; _cSceneAt = 0f; _cCapWaitSince = 0f;
+            CutsceneSync.OnLoadStarted();
+            BeginLocalLoading();
+        }
+
+        public static void OnLoadRelease(int id)
+        {
+            if (Disabled || !CoopNet.IsClient) return;
+            if (id != _cId || _cStage == CStage.Idle) { Log($"LoadRelease #{id} (no matching local round) ignored"); return; }
+            Log($"LoadRelease #{id} - unfreezing");
+            _cStage = CStage.Idle;
+            EndLoading("release");
+        }
+
+        public static void OnLoadDeny(string why)
+        {
+            if (Disabled || !CoopNet.IsClient) return;
+            Warn("host denied the load request: " + why);
+            CoopMessages.Push("Host: " + why);
+            _swallowed = false;   // no vanilla fallback: a local Continue could touch the player's real slots
+        }
+
+        public static void RequestReload()
+        {
+            if (Disabled || !CoopNet.IsClient || !_handshaken) return;
+            _swallowed = true; _swallowAt = Now;
+            Log("client asked the host to reload (debug menu)");
+            SendLoadRequest(1);
+        }
+
+        private static void ClientTick()
+        {
+            if (_deferred)
+            {
+                if (_handshaken && CoopNet.HasPeer)
+                {
+                    _deferred = false; _swallowed = true; _swallowAt = Now;
+                    Log("deferred client OnContinue -> LoadRequest(catch-up)");
+                    SendLoadRequest((byte)(InGameplay() ? 1 : 0));
+                }
+                else if (Now - _deferAt > 20f)
+                {
+                    _deferred = false;
+                    Warn("host link never came up - running the deferred vanilla Continue");
+                    SaveDetours.CallOnContinue(false, viaDetour: false);
+                }
+            }
+            if (_capStage != 0) TickCapture();
+            if (_capAt > 0f && Now >= _capAt && !_localLoading)
+            {   // initial profile ONLY when none exists at all (normal path: one capture per host save)
+                _capAt = 0f;
+                if (!HasAnyProfile() && CanCapture()) BeginCapture("post-load", _cHash ?? "initial");
+            }
+            if (_capWantSha != null && _capStage == 0 && !_localLoading && Now >= _capRetryAt)
+            {
+                if (HasProfile(_capWantSha)) _capWantSha = null;
+                else if (Now - _capWantSince > 90f) { Warn($"profile for host save {Short(_capWantSha)} could not be captured (90 s) - giving up"); _capWantSha = null; }
+                else if (CanCapture()) BeginCapture("blob", _capWantSha);
+                else _capRetryAt = Now + 1f;
+            }
+
+            if (_swallowed && Now - _swallowAt > 20f)
+            {
+                _swallowed = false; Warn("no answer from the host to our load request (20 s)");
+            }
+            if (_cStage == CStage.Idle) return;
+            if (Now - _cSince > LoadTimeout) { Warn("client load timed out"); ClientAbort("timeout", true); return; }
+
+            switch (_cStage)
+            {
+                case CStage.Capture:
+                    // Profile tied to THIS host save. Never re-capture "now" when an earlier one exists: the client
+                    // has walked/cutscened since the host saved, and that spot is NOT what the save restores.
+                    if (_capStage != 0) return;                       // a blob-time capture is in flight: let it finish
+                    if (HasProfile(_cHash)) { _cStage = CStage.WaitBlob; _cBlobSince = Now; break; }
+                    if (_capWantSha == _cHash && _blobs.ContainsKey(_cHash))
+                    {   // the blob arrived with this LoadBegin and its capture hasn't run yet: do it now (nothing older exists)
+                        if (_cCapWaitSince == 0f) _cCapWaitSince = Now;
+                        if (CanCapture()) { BeginCapture("blob", _cHash); return; }
+                        if (Now - _cCapWaitSince < 6f) return;
+                    }
+                    if (HasAnyProfile()) { _cStage = CStage.WaitBlob; _cBlobSince = Now; break; }   // most recent stored profile
+                    if (!_cCapStarted)
+                    {
+                        _cCapStarted = true;
+                        if (CanCapture()) { BeginCapture("load-last-resort", _cHash); return; }
+                        Log("no own-player profile at all and not capturable - the host's player state is used");
+                    }
+                    _cStage = CStage.WaitBlob; _cBlobSince = Now;
+                    break;
+                case CStage.WaitBlob:
+                {
+                    if (_blobs.TryGetValue(_cHash, out var data))
+                    {
+                        if (!MergeAndStage(data, _cHash)) { ClientAbort("merge failed", true); return; }
+                        _cStage = CStage.WaitScene; _cAwaitScene = true; _cSceneAt = 0f;
+                        _frozen = true;
+                        Log($"calling OnContinue(false) on the merged co-op save");
+                        if (!SaveDetours.CallOnContinue(false, viaDetour: false)) ClientAbort("OnContinue failed", true);
+                    }
+                    else if (Now - _cBlobSince > BlobWaitSeconds)
+                        ClientAbort($"host blob sha={_cHash.Substring(0, Math.Min(12, _cHash.Length))} never arrived", true);
+                    break;
+                }
+                case CStage.WaitScene:
+                    if (_cSceneAt > 0f && Now - _cSceneAt >= SettleSeconds && Player.instance != null)
+                    {
+                        Log($"scene '{SceneSync.LocalScene}' up - sending LoadReady #{_cId}");
+                        SendLoadReady(_cId);
+                        _cStage = CStage.WaitRelease;
+                    }
+                    break;
+            }
+        }
+
+        private static void ClientAbort(string why, bool sendReady)
+        {
+            Warn($"client load aborted: {why}");
+            if (sendReady) SendLoadReady(_cId);
+            _cStage = CStage.Idle;
+            EndLoading("abort");
+        }
+
+        /// <summary>Scene finished initialising (ModEntry.OnSceneWasInitialized): start the settle timer for an in-flight load.</summary>
+        public static void OnSceneInitialized(string scene)
+        {
+            if (Disabled) return;
+            if (CoopNet.IsClient && _cStage == CStage.WaitScene && _cAwaitScene && !(scene == "MainMenu" && _cScene != "MainMenu"))
+            { _cSceneAt = Now; Log($"client scene init '{scene}' (settling {SettleSeconds}s)"); }
+            if (CoopNet.IsHost && _hActive && _hLocalLoading && _hAwaitScene && !(scene == "MainMenu" && _hostScene != "MainMenu"))
+            { _hSceneAt = Now; Log($"host scene init '{scene}' (settling {SettleSeconds}s)"); }
+        }
+
+        // ================= merge =================
+        private static JsonObject _profile;
+        private static string _profileScene; private static DateTime _profileAt;
+
+        private static string ProfilePath => Path.Combine(RedirectDir, "player.json");
+
+        private static void LoadProfileFromDisk()
+        {
+            try
+            {
+                if (File.Exists(ProfilePath))
+                {
+                    _profile = JsonNode.Parse(File.ReadAllText(ProfilePath))?.AsObject();
+                    _profileScene = _profile?["_scene"]?.GetValue<string>();
+                    Log($"loaded own-player profile for this host (scene '{_profileScene}', {_profile?.Count} keys)");
+                }
+                else Log("no own-player profile for this host yet");
+            }
+            catch (Exception e) { Warn("profile load failed: " + e.Message); _profile = null; }
+        }
+
+        private static JsonNode Clone(JsonNode n) => n == null ? null : JsonNode.Parse(n.ToJsonString());
+
+        private static string Short(string h) => h == null ? "-" : h.Substring(0, Math.Min(12, h.Length));
+        private static string ProfilesDir => Path.Combine(RedirectDir, "profiles");
+        private static string ProfileFile(string sha) => Path.Combine(ProfilesDir, Short(sha) + ".json");
+        private static bool HasProfile(string sha) { try { return sha != null && File.Exists(ProfileFile(sha)); } catch { return false; } }
+        private static bool HasAnyProfile()
+        {
+            try { return _profile != null || (Directory.Exists(ProfilesDir) && Directory.GetFiles(ProfilesDir, "*.json").Length > 0); }
+            catch { return false; }
+        }
+
+        /// <summary>The profile that belongs to host save <paramref name="sha"/>; else the most recent stored one;
+        /// else the legacy player.json. Logs which was chosen.</summary>
+        private static JsonObject ChooseProfile(string sha, out string scene)
+        {
+            scene = null;
+            try
+            {
+                string f = null, how = null;
+                if (HasProfile(sha)) { f = ProfileFile(sha); how = "this save's own"; }
+                else if (Directory.Exists(ProfilesDir))
+                {
+                    DateTime best = DateTime.MinValue;
+                    foreach (var c in Directory.GetFiles(ProfilesDir, "*.json"))
+                    { var t = File.GetLastWriteTimeUtc(c); if (t > best) { best = t; f = c; } }
+                    if (f != null) how = "FALLBACK: most recent, none for this save";
+                }
+                JsonObject prof = null;
+                if (f != null) { prof = JsonNode.Parse(File.ReadAllText(f))?.AsObject(); Log($"profile used for host save {Short(sha)}: {Path.GetFileNameWithoutExtension(f)} ({how}, captured {prof?["_at"]})"); }
+                else if (_profile != null) { prof = _profile; Log($"profile used for host save {Short(sha)}: legacy player.json (no per-save profiles)"); }
+                else Log($"profile used for host save {Short(sha)}: NONE");
+                scene = prof?["_scene"]?.GetValue<string>();
+                return prof;
+            }
+            catch (Exception e) { Warn("choose profile threw: " + e.Message); return null; }
+        }
+
+        private static bool MergeAndStage(byte[] hostBlob, string sha)
+        {
+            try
+            {
+                var host = JsonNode.Parse(hostBlob).AsObject();
+                string hostScene = host["sceneName"]?.GetValue<string>();
+                int spawnTriggers = host["itemSpawnTriggers"] is JsonArray ist ? ist.Count : -1;
+                Log($"itemSpawnTriggers: {spawnTriggers} entries - RISK: keyed by Unity instanceID, may differ between processes");
+                int applied = 0; bool ownPos = false;
+                var profile = ChooseProfile(sha, out string profScene);
+                if (profile != null)
+                {
+                    ownPos = profScene != null && profScene == hostScene;
+                    foreach (var kv in profile)
+                    {
+                        if (kv.Key.StartsWith("_") || !SaveKeys.IsPlayerKey(kv.Key)) continue;
+                        if (SaveKeys.PositionKeys.Contains(kv.Key) && !ownPos) continue;
+                        host[kv.Key] = Clone(kv.Value);
+                        applied++;
+                    }
+                }
+                Log($"merge: host world '{hostScene}' + own profile ({(profile == null ? "none" : applied + " player keys")}), position from {(ownPos ? "client's own" : "host")}");
+                byte[] merged = System.Text.Encoding.UTF8.GetBytes(host.ToJsonString());
+                WriteMergedSlot(merged);
+                return true;
+            }
+            catch (Exception e) { Warn("merge threw: " + e); return false; }
+        }
+
+        private static void WriteMergedSlot(byte[] merged)
+        {
+            string dir = RedirectDir;
+            Directory.CreateDirectory(dir);
+            foreach (var f in Directory.GetFiles(dir, "savegame_*")) { try { File.Delete(f); } catch { } }
+            string slot = Path.Combine(dir, "savegame_0.json");
+            File.WriteAllBytes(slot + ".tmp", merged);
+            File.Move(slot + ".tmp", slot, true);
+            File.WriteAllText(Path.Combine(dir, "saveindex.json"), "{\"nextSlotIndex\":1}");
+            string latest = null;
+            try { latest = SaveSystem.GetLatestValidSavePath(); } catch { }
+            bool ok = latest != null && Path.GetFullPath(latest).Equals(Path.GetFullPath(slot), StringComparison.OrdinalIgnoreCase);
+            Log($"merged co-op save written: {merged.Length} B -> '{slot}'; game's latest save = '{latest}' ({(ok ? "match" : "MISMATCH")})");
+        }
+
+        // ================= client: own-player profile capture =================
+        private static int _capStage; private static float _capStart, _capAt, _capRetryAt, _capWantSince; private static DateTime _capStartUtc;
+        private static string _capSha, _capWantSha;
+
+        private static bool CanCapture() =>
+            RedirectActive && _redirectOk && Player.instance != null && !DownedState.IsDowned && InGameplay() && !IsSaving();
+
+        private static void BeginCapture(string why, string sha)
+        {
+            _capStage = 1; _capStart = Now; _capStartUtc = DateTime.UtcNow; _capSha = sha;
+            Log($"capturing own-player profile ({why}) for host save {Short(sha)}: SaveGame(false) into the redirected folder");
+            if (!SaveDetours.CallSaveGame(false, viaDetour: false)) { _capStage = 0; _capRetryAt = Now + 3f; }
+        }
+
+        private static void PruneProfiles(int keep)
+        {
+            try
+            {
+                var files = new List<string>(Directory.GetFiles(ProfilesDir, "*.json"));
+                files.Sort((a, b) => File.GetLastWriteTimeUtc(b).CompareTo(File.GetLastWriteTimeUtc(a)));
+                for (int i = keep; i < files.Count; i++) { try { File.Delete(files[i]); } catch { } }
+            }
+            catch { }
+        }
+
+        private static void TickCapture()
+        {
+            float waited = Now - _capStart;
+            if (waited < 0.3f || (IsSaving() && waited < 8f)) return;
+            try
+            {
+                string path = SaveSystem.GetLatestValidSavePath();
+                if (string.IsNullOrEmpty(path)) { if (waited < 6f) return; Warn("capture: the game reports no save file - keeping the old profile"); _capStage = 0; _capRetryAt = Now + 3f; return; }
+                bool inRedirect = path.StartsWith(RedirectDir, StringComparison.OrdinalIgnoreCase);
+                if (!inRedirect) { Warn($"capture: latest save '{path}' is NOT in the redirect folder - refusing"); _capStage = 0; _capRetryAt = Now + 3f; return; }
+                if (!File.Exists(path) || File.GetLastWriteTimeUtc(path) < _capStartUtc.AddSeconds(-1))
+                {
+                    if (waited < 6f) return;
+                    Warn("capture: no fresh save file appeared - keeping the old profile");
+                    _capStage = 0; _capRetryAt = Now + 3f; return;
+                }
+                var src = JsonNode.Parse(File.ReadAllBytes(path)).AsObject();
+                var prof = new JsonObject();
+                foreach (var kv in src) if (SaveKeys.IsPlayerKey(kv.Key)) prof[kv.Key] = Clone(kv.Value);
+                string scene = src["sceneName"]?.GetValue<string>();
+                prof["_scene"] = scene;
+                prof["_at"] = DateTime.Now.ToString("s");
+                _profile = prof; _profileScene = scene; _profileAt = DateTime.Now;
+                prof["_sha"] = _capSha;
+                string json = prof.ToJsonString();
+                File.WriteAllText(ProfilePath, json);   // "latest" copy (legacy fallback / OnWelcome)
+                Directory.CreateDirectory(ProfilesDir);
+                File.WriteAllText(ProfileFile(_capSha), json);
+                PruneProfiles(10);
+                if (_capWantSha == _capSha) _capWantSha = null;
+                Log($"own-player profile captured ({prof.Count - 3} keys, scene '{scene}', health={prof["health"]}) -> profiles/{Short(_capSha)}.json");
+            }
+            catch (Exception e) { Warn("profile capture threw: " + e.Message); _capRetryAt = Now + 3f; }
+            _capStage = 0;
+        }
+
+        // ================= packets out =================
+        private static void SendLoadBegin(int id, string hash, string scene, bool catchUp)
+        {
+            var w = new NetDataWriter(); w.Put((byte)PacketType.LoadBegin); w.Put(id); w.Put(hash); w.Put(scene); w.Put(catchUp);
+            CoopNet.SendReliable(w);
+        }
+        private static void SendLoadRequest(byte reason)
+        {
+            var w = new NetDataWriter(); w.Put((byte)PacketType.LoadRequest); w.Put(reason); CoopNet.SendReliable(w);
+        }
+        private static void SendLoadReady(int id)
+        {
+            var w = new NetDataWriter(); w.Put((byte)PacketType.LoadReady); w.Put(id); CoopNet.SendReliable(w);
+        }
+        private static void SendLoadDeny(string why)
+        {
+            Log("denying load request: " + why);
+            var w = new NetDataWriter(); w.Put((byte)PacketType.LoadDeny); w.Put(why); CoopNet.SendReliable(w);
+        }
+
+        // ================= overlay / freeze =================
+        private static void BeginLocalLoading() { _localLoading = true; _overlay = 1f; }
+
+        private static void EndLoading(string why)
+        {
+            bool was = _localLoading;
+            _localLoading = false; _frozen = false;
+            Unfreeze();
+            if (!was) return;
+            Log($"load finished ({why}) - unfrozen, fading in");
+            WorldSync.NotifySceneLoaded();   // fresh post-load grace window for world/enemy sync
+            SceneSync.Recheck();
+            if (CoopNet.IsClient && !HasAnyProfile()) _capAt = Now + 3f;   // only to create the very first profile
+            CutsceneSync.OnLoadEnded(CoopNet.IsHost);   // play the level intro(s) held back during the load
+        }
+
+        private static void ApplyFreeze()
+        {
+            try
+            {
+                var p = Player.instance;
+                if (p == null) return;
+                var pm = p.GetComponentInChildren<PlayerMovement>(true);
+                if (pm != null && pm.enabled) { pm.enabled = false; _fPm = pm; }
+                var cam = PlayerCamera.instance;
+                if (cam != null && cam.enabled) { cam.enabled = false; _fCam = cam; }
+            }
+            catch { }
+        }
+
+        private static void Unfreeze()
+        {
+            try { if (_fPm != null) _fPm.enabled = true; } catch { }
+            try { if (_fCam != null) _fCam.enabled = true; } catch { }
+            _fPm = null; _fCam = null;
+        }
+
+        public static void OnGUI()
+        {
+            if (Disabled) return;
+            if (Event.current != null && Event.current.type != EventType.Repaint) return;
+            if (_overlay > 0.01f)
+            {
+                var prev = GUI.color;
+                GUI.color = new Color(0f, 0f, 0f, _overlay);
+                GUI.DrawTexture(new UnityEngine.Rect(0f, 0f, Screen.width, Screen.height), Texture2D.whiteTexture);
+                GUI.color = prev;
+                if (_overlay > 0.95f && _localLoading)
+                {
+                    var st = new GUIStyle { alignment = TextAnchor.LowerCenter, fontSize = 14 };
+                    st.normal.textColor = new Color(0.65f, 0.65f, 0.65f, 1f);
+                    GUI.Label(new UnityEngine.Rect(0, Screen.height - 60, Screen.width, 40), "Waiting for your teammate...", st);
+                }
+            }
+            if (_gameOverText != null)
+            {
+                var st = new GUIStyle { alignment = TextAnchor.MiddleCenter, fontSize = 28 };
+                st.normal.textColor = new Color(0.8f, 0.15f, 0.15f, 1f);
+                GUI.Label(new UnityEngine.Rect(0, 0, Screen.width, Screen.height), _gameOverText, st);
+            }
+        }
+
+        // ================= game over (Iron Man) =================
+        /// <summary>HOST: both players down in Iron Man mode - final. Tell the client, then both leave to the menu.</summary>
+        public static void HostGameOver()
+        {
+            if (CoopNet.IsHost && CoopNet.HasPeer)
+            {
+                var w = new NetDataWriter(); w.Put((byte)PacketType.GameOver); w.Put("both down (Iron Man)");
+                CoopNet.SendReliable(w);
+            }
+            GameOverLocal("both down (Iron Man)");
+        }
+
+        public static void OnGameOver(string why)
+        {
+            if (Disabled || !CoopNet.IsClient) return;
+            Log("GameOver from host: " + why);
+            DownedState.TriggerGameOver();   // make sure the fade is up
+            GameOverLocal(why);
+        }
+
+        private static void GameOverLocal(string why)
+        {
+            Log($"GAME OVER ({why}) - no reload; returning to the main menu in 4 s. The mod's copies are NOT used to undo this.");
+            _gameOverText = "GAME OVER";
+            _gameOverAt = Now + 4f;
+        }
+
+        private static void GameOverTick()
+        {
+            if (_gameOverText == null || Now < _gameOverAt) return;
+            _gameOverAt = float.MaxValue;
+            try
+            {
+                if (SaveDetours.CallOnMainMenu(false)) Log("GAME OVER: MainMenu.OnMainMenu(false) called");
+                else Warn("GAME OVER: could not call MainMenu.OnMainMenu - TODO leave to menu manually");
+            }
+            catch (Exception e) { Warn("GAME OVER menu call threw: " + e.Message); }
+            _gameOverText = null;
+        }
+
+        // ================= tick =================
+        public static void Tick()
+        {
+            if (Disabled) return;
+            float dt = Time.unscaledDeltaTime;
+            if (_localLoading) _overlay = 1f;
+            else if (_overlay > 0f) _overlay = Mathf.Max(0f, _overlay - dt / 0.7f);
+            if (_frozen) ApplyFreeze();
+            GameOverTick();
+            if (!CoopNet.IsRunning) return;
+
+            if (CoopNet.IsHost) HostTick();
+            else if (CoopNet.IsClient) ClientTick();
+        }
+
+        private static void HostTick()
+        {
+            float now = Now;
+            if (_mirrorPending && now - _mirrorSince > 0.3f && (!IsSaving() || now - _mirrorSince > 10f))
+            {
+                _mirrorPending = false;
+                var data = ReadLatestSave(out _);
+                if (data != null && SetHostBlob(data, "autosave") && CoopNet.HasPeer) SendBlobIfNeeded();
+            }
+            if (_joinPending) JoinTick();
+            SelfTestTick();
+            if (_hActive)
+            {
+                if (_hAwaitScene && _hSceneAt > 0f && now - _hSceneAt >= SettleSeconds && Player.instance != null)
+                {
+                    _hAwaitScene = false; _hHostReady = true;
+                    Log($"host ready for round #{_hId}");
+                    HostTryRelease();
+                }
+                if (_hActive && now - _hSince > LoadTimeout) HostRelease("timeout");
+            }
+        }
+
+        // Dev-only test driver (IBMP_SAVE_SELFTEST=1): after the first completed round with a client, the host takes
+        // a SaveGame(false), then reloads it - exercising mirroring + a coordinated RELOAD without clicking F1.
+        private static int _stStage; private static float _stAt;
+        private static void SelfTestTick()
+        {
+            if (Environment.GetEnvironmentVariable("IBMP_SAVE_SELFTEST") != "1") return;
+            if (_hActive || _localLoading || !CoopNet.HasPeer || Player.instance == null || !InGameplay()) { if (_stStage == 0) _stAt = Now; return; }
+            if (_stStage == 0 && Now - _stAt > 25f) { _stStage = 1; _stAt = Now; Log("SELFTEST: host SaveGame(false)"); SaveDetours.CallSaveGame(false); }
+            else if (_stStage == 1 && Now - _stAt > 6f) { _stStage = 2; Log("SELFTEST: host OnContinue (reload round)"); SaveDetours.CallOnContinue(false, viaDetour: true); }
+        }
+
+        // ================= debug menu =================
+        public static string StatusLine()
+        {
+            if (Disabled) return "Co-op save sync: disabled (IBMP_NO_SAVE_SYNC)";
+            if (CoopNet.IsClient)
+            {
+                string h = _clientHash == null ? "-" : _clientHash.Substring(0, 8);
+                return $"Co-op save (client): blob {h} {_clientBlobLen / 1024} KB @{(_clientHash == null ? "-" : (Now - _clientBlobAt).ToString("0") + "s ago")}"
+                     + $" | redirect {(RedirectActive ? (_redirectOk ? "OK" : "UNVERIFIED") : "off")}"
+                     + $" | profile {(_profile != null ? "yes (" + _profileScene + ")" : "no")} | {(_localLoading ? "LOADING " + _cStage : "idle")}";
+            }
+            string hh = _hostHash == null ? "-" : _hostHash.Substring(0, 8);
+            return $"Co-op save (host): blob {hh} {(_hostBlob?.Length ?? 0) / 1024} KB @{(_hostHash == null ? "-" : (Now - _hostBlobAt).ToString("0") + "s ago")}"
+                 + $" | peer {(CoopNet.HasPeer ? "yes" : "no")} | round #{_hId}{(_hActive ? " ACTIVE" : "")}";
+        }
+        public static string RedirectInfo() => RedirectActive ? RedirectDir : "(real save folder)";
+    }
+}

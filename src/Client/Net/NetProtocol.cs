@@ -5,7 +5,7 @@ namespace IronBlightMP.Net
     {
         /// <summary>Connection key — clients must present this to be accepted (also a coarse
         /// version gate: bump it on breaking protocol changes so mismatched builds bounce).</summary>
-        public const string Key = "ironblight-mp/0";
+        public const string Key = "ironblight-mp/3";
 
         /// <summary>Default listen/connect port for direct LiteNetLib connections.</summary>
         public const int DefaultPort = 47600;
@@ -44,5 +44,15 @@ namespace IronBlightMP.Net
         CasingEjection = 23,    // either → other: weapon casing ejected (casingType, pos, rot, vel, angVel)
         MagazineEjection = 24,  // either → other: weapon magazine dropped (isExtended, pos, rot, vel)
         FlashlightState = 25,   // either → other: flashlight on/off + beam intensity (flicker) (on, intensity, sourceKey)
+        SaveBlobBegin = 26,     // host → client: start of a chunked host-save transfer (id, totalBytes, sha256, scene)
+        SaveBlobChunk = 27,     // host → client: one chunk of the save (id, index, bytes)
+        LoadBegin = 28,         // host → client: coordinated load starting (loadId, sha256, scene, catchUp)
+        LoadRequest = 29,       // client → host: "load / pull me in" (reason 0 = catch-up, 1 = reload)
+        LoadReady = 30,         // client → host: scene initialised after a coordinated load (loadId)
+        LoadRelease = 31,       // host → client: both ready, unfreeze (loadId)
+        GameOver = 32,          // host → client: both down in Iron Man mode — no reload
+        LoadDeny = 33,          // host → client: can't honour a LoadRequest (reason text)
+        LevelLoadBegin = 35,    // either → other: I just STARTED loading level <scene> — follow now, don't wait for PlayerScene
+        CutsceneTime = 34,      // host → client: ~1 Hz cutscene timeline heartbeat (name, idx, elapsed, timeScale) for catch-up/drift correction
     }
 }

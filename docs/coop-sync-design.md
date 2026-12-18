@@ -104,24 +104,28 @@ This is the highest-leverage seam and the game already has a persistence model f
   `onSequenceComplete`; broadcast digit entries so both players see progress.
 - **Packet:** `ObjectState{ guid, kind, state, isOpen, isLocked, isBroken, floor }`.
 
-## 7. Shared world state, save & late-join — reuse the GUID persistence system
-The game's save layer is a ready-made replication schema:
-- **`SaveData`** (serializable) = a full session snapshot: `sceneName`, player `position`/
-  `rotation`/`health`/status, `itemNames`, per-gun ammo, `collectedKeys`,
-  **`List<ObjectSaveData> objectDatas`**, `itemSpawnTriggers`, `isDormGateOpen`.
-- **`ObjectSaveData`** = per-object state by `guid`: `isActive`, `position`/`rotation`,
-  `health`, `isDead`, `isLocked`, `isDoorOpen`, `ammoCount`, `isPuzzleSolved`,
-  `wasSpawnedAtRuntime`, `prefabName`, `objectType`.
-- **`SaveSystem`** (static) — `SaveGame()`, `LoadGame(db, slot)`, `LoadPlayerTransform()`,
-  `SaveObjectState(ObjectStateSave)`, `LoadObjectState(...)`, `LoadRuntimeObjects(list)`,
-  `GetAllSaveSlotInfos()`. `IDataPersistence { LoadData(); SaveData(); }`.
-- **Plan:**
-  - **Host owns the save.** Client campaign progress is the host's `SaveData`.
-  - **Late-join / initial sync:** on connect, host sends a `SaveData`-shaped world
-    snapshot; client applies it via the same load path (`LoadRuntimeObjects` +
-    per-object `LoadObjectState`) → doors/puzzles/dead-NPCs/loot all match instantly.
-  - **Ongoing:** the per-object GUID deltas from §6 keep it in sync; no need to resend the
-    whole snapshot.
+## 7. Shared world state, save & load: host save = world, each player keeps their own player state
+**Implemented** (`Sync/SaveSync.cs`, `Hooks/SaveDetours.cs`; kill-switch `IBMP_NO_SAVE_SYNC=1`; logs `[save-sync]`).
+- **Source of truth.** The host's save JSON is the WORLD (`objectDatas`, `itemSpawnTriggers`, scene, flags). The
+  client keeps its OWN PLAYER keys (`SaveKeys` in SaveSync.cs: health, inventory, ammo, position, ...) per host in
+  `<saveDir>\IBMP_Coop\<hostKey>\player.json`, laid over the host's world on every co-op load.
+- **Client save redirect.** While linked, the client's slot files + `saveindex.json` resolve into
+  `IBMP_Coop\<hostKey>\` (`steam_<id>` / `lan_<addr>_<port>`), via native detours on `GetSlotPath`/`ResolveSavePath`/
+  `get_saveIndexPath`. The client never writes the player's real slots; modifiers/gameMode/tutorial files stay shared.
+- **Host mirroring.** Detour on `SaveGame(bool)` -> once the file is written, read it and send
+  `SaveBlobBegin{id,total,sha256,scene}` + 32 KB `SaveBlobChunk`s (reliable; same path on LiteNetLib and Steam).
+  The client reassembles and verifies the hash.
+- **Coordinated load.** Detour on `MainMenu.OnContinue`: the host sends `LoadBegin{id,sha,scene,catchUp}` (blob first
+  if it changed), fades + freezes, runs the original. The client builds the merged save (host JSON + own player keys;
+  own position only if the profile is from the same scene), writes it as the only slot, runs the ORIGINAL
+  `OnContinue`. After scene init + 1 s each side sends `LoadReady`; the host sends `LoadRelease` when both are
+  ready (45 s timeout releases anyway). A client-side `OnContinue` is swallowed and becomes a `LoadRequest`
+  (reason 0 catch-up, 1 reload). `SceneSync` does not follow during a round.
+- **Join.** On handshake the host pushes its latest save (taking a fresh `SaveGame(false)` first if its world scene
+  differs from the last save) and a catch-up `LoadBegin`; the host itself does not reload.
+- **Both down.** Only the host decides: normal = coordinated reload; Iron Man = `GameOver` packet, no reload (the
+  mod's copies are never used to undo an Iron Man death).
+- **Known risk:** `itemSpawnTriggers` is keyed by Unity instanceID, which may differ between processes.
 
 ## 8. Scene / level transitions
 - `LevelTransition`, `Interaction`→`InteractionObject.levelTransition` (`Player.

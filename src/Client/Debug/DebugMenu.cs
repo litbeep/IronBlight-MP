@@ -164,6 +164,8 @@ namespace IronBlightMP.Debugging
         public static void Tick()
         {
             if (!Enabled) return;
+            var msMsg = ManualSave.Tick();
+            if (msMsg != null) SetStatus(msMsg);
             var kb = Keyboard.current;
             if (kb == null) return;
 
@@ -512,6 +514,20 @@ namespace IronBlightMP.Debugging
                 DownedState.TriggerGameOver();
                 SetStatus("Party wipe / game over triggered.");
             }
+            y += 40;
+
+            if (CustomButton(new Rect(x, y, bw, 32), "Cutscene: Play (scene mgr)", _buttonStyle))
+            {
+                var cm = UnityEngine.Object.FindObjectOfType<Il2Cpp.CutsceneManager>();
+                if (cm == null) SetStatus("No CutsceneManager in this scene.");
+                else { Hooks.CutsceneDetours.CallPlay(cm.Pointer, false, broadcast: true); SetStatus("Played cutscene idx=" + cm.cutsceneIDX); }
+            }
+            if (CustomButton(new Rect(x + bw + 6, y, bw, 32), "Cutscene: Stop (skip)", _buttonStyle))
+            {
+                var cm = UnityEngine.Object.FindObjectOfType<Il2Cpp.CutsceneManager>();
+                if (cm == null) SetStatus("No CutsceneManager in this scene.");
+                else { Hooks.CutsceneDetours.CallStop(cm.Pointer, true, broadcast: true); SetStatus("Stopped cutscene."); }
+            }
             y += 44;
 
             // Save & Checkpoint Management
@@ -552,7 +568,26 @@ namespace IronBlightMP.Debugging
                     SetStatus($"Force Load Auto-Save failed: {ex.Message}");
                 }
             }
-            y += 44;
+            y += 38;
+
+            ManualSave.RefreshLabel();
+            string msLbl = ManualSave.Label;
+            bool coopClient = !IronBlightMP.Sync.SaveSync.Disabled && IronBlightMP.Net.CoopNet.IsClient && IronBlightMP.Net.CoopNet.HasPeer;
+            if (CustomButton(new Rect(x, y, halfW, 32), coopClient ? "<b>📌 Manual Save (host only)</b>" : "<b>📌 Manual Save (checkpoint)</b>", _buttonStyle))
+                SetStatus(coopClient ? "Manual Save is host-only in co-op (the host's save is the shared world)." : ManualSave.BeginSave());
+            if (CustomButton(new Rect(x + halfW + 6, y, halfW, 32), coopClient ? "<b>📍 Ask host to reload</b>" : "<b>📍 Manual Load</b>" + (msLbl != null ? " — " + msLbl : " — none"), _buttonStyle))
+            {
+                if (coopClient) { IronBlightMP.Sync.SaveSync.RequestReload(); SetStatus("Asked the host to reload the latest save (coordinated load)."); }
+                else
+                {
+                    string r = ManualSave.Load();
+                    if (r.StartsWith("Manual Load: restored")) SetOpen(false);
+                    SetStatus(r);
+                }
+            }
+            y += 38;
+            GUI.Label(new Rect(x, y, w, 20), IronBlightMP.Sync.SaveSync.StatusLine() + "  [" + IronBlightMP.Sync.SaveSync.RedirectInfo() + "]", _labelStyle);
+            y += 24;
 
             // Backpack Upgrade
             GUI.Label(new Rect(x, y, w, 22), "Backpack Upgrade", _sectionStyle);
