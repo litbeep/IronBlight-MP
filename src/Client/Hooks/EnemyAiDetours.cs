@@ -14,7 +14,7 @@ namespace IronBlightMP.Hooks
     // trampoline on Iron Blight 1.01 (il2cpp_value_box AV — verified via IBMP_UNPATCH isolation):
     //   * NPC.UpdateHeadlessTarget(float)              — suppress vanilla headless-target reset in co-op
     //   * NPC.ZombieRanged(float,float,float,int,float) — capture ranged-attack args + flag avatar fire
-    //   * NPC.CanSeeTarget(Vector3,bool,bool) -> bool   — augment line-of-sight for co-op targets
+    //   * NPC.CanSeeTarget(Vector3,bool,bool,bool) -> bool  (4th bool bypassHeadlessForAttackCheck added by a late-2026 game update)   — augment line-of-sight for co-op targets
     // Each detour is a thin shim over the plain logic in the corresponding *_Patch class (§6). Install
     // is lazy (methodinfo ptr is 0 until the NPC class initializes); TryInstall retries each frame.
     // Opt-out: IBMP_NO_DAMAGE_DETOUR=1 (shared with the other combat detours).
@@ -32,7 +32,7 @@ namespace IronBlightMP.Hooks
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         [return: MarshalAs(UnmanagedType.U1)]
         public delegate bool CanSeeTargetDel(IntPtr self, IntPtr targetPosition, byte isInfiniteFOV,
-            byte onlyCheckBack, IntPtr methodInfo);
+            byte onlyCheckBack, byte bypassHeadlessForAttackCheck, IntPtr methodInfo);
 
         private static NativeHook<UpdateHeadlessTargetDel> _uhtHook;
         private static UpdateHeadlessTargetDel _uhtDetour, _uhtOrig;
@@ -92,7 +92,7 @@ namespace IronBlightMP.Hooks
             try
             {
                 IntPtr ptr = NativeHooks.ResolveNative(typeof(NPC), nameof(NPC.CanSeeTarget),
-                    new Type[] { typeof(Vector3), typeof(bool), typeof(bool) }, "NPC.CanSeeTarget");
+                    new Type[] { typeof(Vector3), typeof(bool), typeof(bool), typeof(bool) }, "NPC.CanSeeTarget");
                 if (ptr == IntPtr.Zero) return false;
                 _csDetour = CsDetour;
                 _csOrig = NativeHooks.Attach(ptr, _csDetour, out _csHook);
@@ -120,7 +120,7 @@ namespace IronBlightMP.Hooks
             if (_zrOrig != null) _zrOrig(self, damage, projectileSpeed, delay, projectilesPerShot, timeBetweenProjectiles, mi); // always run vanilla
         }
 
-        private static bool CsDetour(IntPtr self, IntPtr targetPosition, byte isInfiniteFOV, byte onlyCheckBack, IntPtr mi)
+        private static bool CsDetour(IntPtr self, IntPtr targetPosition, byte isInfiniteFOV, byte onlyCheckBack, byte bypassHeadless, IntPtr mi)
         {
             try
             {
@@ -134,7 +134,7 @@ namespace IronBlightMP.Hooks
                     return result; // suppress vanilla, report our value
             }
             catch (Exception e) { MelonLogger.Error("[enemy-ai] CanSeeTarget shim threw: " + e); }
-            return _csOrig != null && _csOrig(self, targetPosition, isInfiniteFOV, onlyCheckBack, mi);
+            return _csOrig != null && _csOrig(self, targetPosition, isInfiniteFOV, onlyCheckBack, bypassHeadless, mi);
         }
     }
 }

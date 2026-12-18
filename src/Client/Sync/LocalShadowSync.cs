@@ -139,15 +139,60 @@ namespace IronBlightMP.Sync
             catch (Exception e) { MelonLogger.Warning("[shadow] flashlight exclude failed: " + e.Message); }
         }
 
-        // First unnamed (free) layer at/above 8; the built-in 0-7 and any named game layers are left alone.
+        // Pick a layer (>= 8) that NOTHING in the game uses, so excluding it from the local flashlight can't
+        // hide real content. A late-2026 game update named every layer (31 became 'Critter'), so "first
+        // unnamed layer" no longer works — the old fallback put the body on the Critter layer and the local
+        // flashlight stopped lighting critters. Instead we count layer usage over every loaded GameObject
+        // (scene objects + the prefabs PlayerSync's Resources.LoadAll pulled in), skipping our own IBMP_*
+        // objects, and take the first layer with zero users that the main camera renders (a layer the camera
+        // culls would not cast shadows). Preference: unnamed, then named-but-unused. Resolved once.
         private static int ResolveShadowLayer()
         {
             if (_shadowLayer >= 0) return _shadowLayer;
-            for (int i = 8; i < 32; i++)
+
+            var cam = Camera.main;
+            if (cam == null) return 31; // too early (no camera) — don't cache; retried at spawn time
+            int camMask = cam.cullingMask;
+
+            var counts = new int[32];
+            try
             {
-                if (string.IsNullOrEmpty(LayerMask.LayerToName(i))) { _shadowLayer = i; break; }
+                var all = Resources.FindObjectsOfTypeAll(Il2CppInterop.Runtime.Il2CppType.Of<GameObject>());
+                for (int i = 0; i < all.Length; i++)
+                {
+                    var go = all[i].TryCast<GameObject>();
+                    if (go == null) continue;
+                    var root = go.transform != null ? go.transform.root : null;
+                    if (root != null && root.name.StartsWith("IBMP_", StringComparison.Ordinal)) continue;
+                    int l = go.layer;
+                    if (l >= 0 && l < 32) counts[l]++;
+                }
             }
-            if (_shadowLayer < 0) _shadowLayer = 31; // fallback; worst case the flashlight casts it
+            catch (Exception e) { MelonLogger.Warning("[shadow] layer usage scan failed: " + e.Message); }
+
+            int pick = -1;
+            for (int pass = 0; pass < 2 && pick < 0; pass++)
+            {
+                for (int i = 8; i < 32; i++)
+                {
+                    bool unnamed = string.IsNullOrEmpty(LayerMask.LayerToName(i));
+                    if (pass == 0 && !unnamed) continue;          // pass 0: unnamed only
+                    if (counts[i] != 0) continue;                 // must be unused by the game
+                    if ((camMask & (1 << i)) == 0) continue;      // must be rendered → can cast shadows
+                    pick = i; break;
+                }
+            }
+
+            if (pick >= 0)
+            {
+                _shadowLayer = pick;
+                MelonLogger.Msg($"[shadow] self-shadow layer = {pick} ('{LayerMask.LayerToName(pick)}') — unused by the game, rendered by the main camera");
+            }
+            else
+            {
+                _shadowLayer = 31; // nothing free: the local flashlight will ignore whatever else lives here
+                MelonLogger.Warning($"[shadow] no unused camera-visible layer found — falling back to 31 ('{LayerMask.LayerToName(31)}', {counts[31]} game objects)");
+            }
             return _shadowLayer;
         }
 

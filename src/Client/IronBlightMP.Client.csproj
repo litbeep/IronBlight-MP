@@ -21,7 +21,7 @@
     <!-- Machine-specific: the game folder containing MelonLoader/ (with Il2CppAssemblies
          generated on first launch). Override with -p:IronBlightDir=... or a local props.
          Points at the loader test copy for now; game DLLs are never committed. -->
-    <IronBlightDir Condition="'$(IronBlightDir)' == ''">C:\dev\IronBlight-loadertest</IronBlightDir>
+    <IronBlightDir Condition="'$(IronBlightDir)' == ''">E:\IronBlight-loadertest</IronBlightDir>
     <MLDir>$(IronBlightDir)\MelonLoader</MLDir>
   </PropertyGroup>
 

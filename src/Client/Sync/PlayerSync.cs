@@ -1071,7 +1071,12 @@ namespace IronBlightMP.Sync
 
         internal static GameObject FindVisualModelTemplate()
         {
-            if (_cachedTemplate != null) return _cachedTemplate;
+            if (_cachedTemplate != null)
+            {
+                var cr = _cachedTemplate.transform != null ? _cachedTemplate.transform.root : null;
+                if (cr == null || !cr.name.StartsWith("IBMP_", StringComparison.Ordinal)) return _cachedTemplate;
+                _cachedTemplate = null; // cached one of our own clones — rescan
+            }
 
             // 1. Preload all GameObject prefabs from resources into memory so soldier models are available in the tutorial room!
             try
@@ -1091,6 +1096,14 @@ namespace IronBlightMP.Sync
                     var go = allGos[i].TryCast<GameObject>();
                     if (go == null) continue;
                     string name = go.name;
+
+                    // Never pick one of OUR OWN clones (self-shadow body, remote dolls — all rooted under
+                    // an "IBMP_*" object). FindObjectsOfTypeAll sees them too, and their soldier child is
+                    // named "Soldier_Pistol"; cloning the ShadowsOnly self-shadow body produced an
+                    // invisible remote avatar whenever the cache had been dropped (e.g. after a scene load).
+                    var rootT = go.transform != null ? go.transform.root : null;
+                    if (rootT != null && rootT.name.StartsWith("IBMP_", StringComparison.Ordinal))
+                        continue;
 
                     if (name.Contains("Death", StringComparison.OrdinalIgnoreCase) ||
                         name.Contains("Alpha_", StringComparison.OrdinalIgnoreCase))
