@@ -30,6 +30,12 @@ namespace IronBlightMP.Sync
 
         private static bool _loggedMeasure;
 
+        private static readonly string[] FootBoneNames =
+        {
+            "mixamorig:LeftToe_End", "mixamorig:RightToe_End", "mixamorig:LeftToeBase", "mixamorig:RightToeBase",
+            "mixamorig:LeftFoot", "mixamorig:RightFoot",
+        };
+
         private static Transform FindSource()
         {
             var p = Player.instance;
@@ -168,7 +174,7 @@ namespace IronBlightMP.Sync
             {
                 top = float.MinValue; low = float.MaxValue;
                 if (bones.TryGetValue("mixamorig:HeadTop_End", out var h) && h != null) top = h.position.y;
-                foreach (var tn in new[] { "mixamorig:LeftToe_End", "mixamorig:RightToe_End", "mixamorig:LeftToeBase", "mixamorig:RightToeBase", "mixamorig:LeftFoot", "mixamorig:RightFoot" })
+                foreach (var tn in FootBoneNames)
                     if (bones.TryGetValue(tn, out var f) && f != null) low = Mathf.Min(low, f.position.y);
                 if (top == float.MinValue || low == float.MaxValue)
                 {
@@ -257,9 +263,79 @@ namespace IronBlightMP.Sync
                         _bones = t.GetComponentsInChildren<Transform>(true);
                         break;
                     }
+
+                // Same foot bones FitToHeight grounds on (standing pose => error 0).
+                var feet = new List<Transform>();
+                if (_bones != null)
+                    foreach (var b in _bones)
+                        if (b != null && Array.IndexOf(FootBoneNames, b.name) >= 0) feet.Add(b);
+                _feet = feet.ToArray();
+                _model = anim.transform;
             }
 
             private readonly Transform[] _bones;
+            private readonly Transform[] _feet;
+            private readonly Transform _model;
+            private bool _haveBaseY;
+            private float _baseLocalY;
+
+            /// <summary>Call from LateUpdate after RestoreBoneScale. The crouch clips bend the knees but keep the
+            /// hips at standing height (first person lowers the body elsewhere), so the doll floated. Shift the
+            /// model so its lowest foot bone sits on the doll root (= synced feet), smoothed against the step cycle.</summary>
+            public void GroundFeet(float dt)
+            {
+                if (_feet == null || _feet.Length == 0 || _model == null) return;
+                var root = _model.parent;
+                if (root == null) return;
+                var lp = _model.localPosition;
+                if (!_haveBaseY) { _haveBaseY = true; _baseLocalY = lp.y; }
+
+                float low = float.MaxValue;
+                foreach (var f in _feet) if (f != null) low = Mathf.Min(low, f.position.y);
+                if (low == float.MaxValue) return;
+                float sy = Mathf.Max(0.0001f, Mathf.Abs(root.lossyScale.y));
+                float errLocal = (low - root.position.y) / sy;          // >0: floating
+                float k = dt > 0f ? 1f - Mathf.Exp(-12f * dt) : 1f;
+                float target = Mathf.Clamp(lp.y - errLocal, _baseLocalY - 1.0f / sy, _baseLocalY + 0.15f / sy);
+                lp.y = Mathf.Lerp(lp.y, target, k);
+                _model.localPosition = lp;
+            }
+
+            private static readonly string[] StateNames =
+            {
+                "Idle", "Standard Walk", "Right Walk", "Left Walk", "Standard Walk Back", "Diagonal Left",
+                "Diagonal Right", "Diagonal Left Back", "Diagonal Right Back", "Left Turn", "Right Turn",
+            };
+            private static Dictionary<int, string> _stateByHash;
+            private static readonly string[] LayerNames = { "Base", "Walk", "Crouch", "Sprint", "Kick" };
+
+            /// <summary>Dev logging (IBMP_DOLL_STATE_LOG=1): driven params + current state and weight per
+            /// locomotion layer.</summary>
+            public string Describe()
+            {
+                if (_stateByHash == null)
+                {
+                    _stateByHash = new Dictionary<int, string>();
+                    foreach (var n in StateNames) _stateByHash[Animator.StringToHash(n)] = n;
+                }
+                var sb = new System.Text.StringBuilder();
+                float dy = 0f;
+                try { if (_haveBaseY && _model != null && _model.parent != null) dy = (_model.localPosition.y - _baseLocalY) * _model.parent.lossyScale.y; } catch (Exception) { }
+                sb.Append($"mx={_mx:F2} mz={_mz:F2} half={_half:F2} rot={_rot:F2} dy={dy:F2} | ");
+                for (int l = 1; l <= 3 && l < _anim.layerCount; l++)
+                {
+                    string st = "?";
+                    try
+                    {
+                        var info = _anim.GetCurrentAnimatorStateInfo(l);
+                        if (!_stateByHash.TryGetValue(info.shortNameHash, out st)) st = "#" + info.shortNameHash;
+                    }
+                    catch (Exception e) { st = "err:" + e.GetType().Name; }
+                    float w = l == 1 ? 1f : (l == 2 ? _wCrouch : _wSprint);
+                    sb.Append($"{LayerNames[l]}({w:F2})={st}  ");
+                }
+                return sb.ToString();
+            }
 
             /// <summary>Call from LateUpdate: mixamo bones rest at scale 1; the clips' scale-0 keys are undone.</summary>
             public void RestoreBoneScale()

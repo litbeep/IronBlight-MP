@@ -99,6 +99,12 @@ Consolidated 2026-12-18 from older per-subsystem notes.
   - Controller: Override layers 1 Walk / 2 Crouch / 3 Sprint (code sets weights 2/3) / 4 Kick. Any-state
     transitions on the sign of `moveX`/`moveZ` (±0.1), `IsMoving`, `IsSprinting`; `half` blends diagonals;
     `Rotation` > ±0.21 = turn in place. No attack/death/stagger anims (downed = crouch + tint).
+  - Crouch clips bend the knees but keep the hips at standing height (FP lowers the body elsewhere):
+    `Driver.GroundFeet` (LateUpdate) drops the model so the lowest foot bone meets the synced feet.
+    Crouch-clip arms flail outward (never authored to be seen); cosmetic, not fixed.
+  - Dev check: `IBMP_DEMO_WALK=stances` (scripted phases, `[demo] phase` lines) + `IBMP_DOLL_STATE_LOG=1`
+    (`[doll-state]` per-layer state, weights, ground offset `dy`). Verified 2026-12-18: all 11 phases
+    land in the right state.
 - Soldier fallback: template =
   `NPC_Soldier_Pistol`, found via `Resources.FindObjectsOfTypeAll` after `Resources.LoadAll("")`.
 - The prefab bundles two sibling rigs (`Mutant_3` and `Soldier_Pistol_Rigged`). Select the animator whose

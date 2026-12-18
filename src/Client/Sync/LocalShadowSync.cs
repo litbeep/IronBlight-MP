@@ -229,7 +229,7 @@ namespace IronBlightMP.Sync
         /// <summary>After the Animator: undo the player-body clips' scale-0 head/arm keys.</summary>
         public static void LateTick()
         {
-            try { if (_shadow != null) _driver?.RestoreBoneScale(); } catch (Exception) { }
+            try { if (_shadow != null && _driver != null) { _driver.RestoreBoneScale(); _driver.GroundFeet(Time.deltaTime); } } catch (Exception) { }
         }
 
         /// <summary>Destroy the shadow body — call on scene load so it respawns from the new scene's prefabs.</summary>

@@ -103,8 +103,64 @@ namespace IronBlightMP.Sync
         public const byte StanceSprint = 1 << 1;
         public const byte StanceMoving = 1 << 2;
 
-        private static readonly bool DemoWalk =
-            Environment.GetEnvironmentVariable("IBMP_DEMO_WALK") == "1";
+        // Dev only. IBMP_DEMO_WALK=1: broadcast a 3 m circle around our feet (doll walks forward).
+        // IBMP_DEMO_WALK=stances: scripted phases (walk, strafes, back, diagonal, crouch, sprint, idle, turn)
+        // so the teammate's doll can be checked state by state. Phase changes log "[demo] phase ...".
+        private static readonly string DemoWalkMode =
+            (Environment.GetEnvironmentVariable("IBMP_DEMO_WALK") ?? "").Trim().ToLowerInvariant();
+        private static bool DemoWalk => DemoWalkMode == "1" || DemoWalkMode == "stances";
+        private static readonly bool DollStateLog = Environment.GetEnvironmentVariable("IBMP_DOLL_STATE_LOG") == "1";
+        private static float _lastStateLog;
+
+        // name, heading offset (yaw = travel heading + offset), speed m/s, stance bits (moving added if speed > 0),
+        // turn rate deg/s when standing still.
+        private static readonly (string Name, float YawOffset, float Speed, byte Stance, float TurnRate)[] DemoPhases =
+        {
+            ("walk forward",        0f,   1.8f, 0,             0f),
+            ("strafe right",      -90f,   1.8f, 0,             0f),
+            ("walk back",         180f,   1.8f, 0,             0f),
+            ("strafe left",        90f,   1.8f, 0,             0f),
+            ("diagonal fwd-right", -45f,  1.8f, 0,             0f),
+            ("crouch walk",         0f,   1.0f, StanceCrouch,  0f),
+            ("crouch strafe right",-90f,  1.0f, StanceCrouch,  0f),
+            ("crouch idle",         0f,   0f,   StanceCrouch,  0f),
+            ("sprint forward",      0f,   3.5f, StanceSprint,  0f),
+            ("idle",                0f,   0f,   0,             0f),
+            ("turn in place",       0f,   0f,   0,           120f),
+        };
+        private const float DemoPhaseSeconds = 6f;
+        private const float DemoRadius = 1.8f;
+        private static int _demoPhase = -1;
+        private static float _demoAngle, _demoYaw, _demoLastT = -1f;
+        private static Vector3 _demoCenter;
+        private static bool _demoCenterSet;
+
+        /// <summary>Scripted stance demo: returns the position/yaw/stance to broadcast instead of ours.</summary>
+        private static void DemoStances(Vector3 feet, ref Vector3 pos, ref float yaw, ref byte stance)
+        {
+            if (!_demoCenterSet) { _demoCenter = feet; _demoCenterSet = true; }
+            float now = Time.time;
+            float dt = _demoLastT < 0f ? 0f : Mathf.Min(now - _demoLastT, 0.5f);
+            _demoLastT = now;
+
+            int phase = (int)(now / DemoPhaseSeconds) % DemoPhases.Length;
+            var ph = DemoPhases[phase];
+            if (phase != _demoPhase)
+            {
+                _demoPhase = phase;
+                MelonLogger.Msg($"[demo] phase {phase} '{ph.Name}' speed={ph.Speed} yawOffset={ph.YawOffset} stance={ph.Stance}");
+            }
+
+            // Circle around the fixed centre at the phase speed; facing = travel heading + offset.
+            _demoAngle += ph.Speed / DemoRadius * dt;
+            pos = _demoCenter + new Vector3(Mathf.Cos(_demoAngle) * DemoRadius, 0f, Mathf.Sin(_demoAngle) * DemoRadius);
+            float travelHeading = -_demoAngle * Mathf.Rad2Deg; // velocity (-sin a, cos a) -> Unity yaw = -a
+            if (ph.Speed > 0f) _demoYaw = travelHeading + ph.YawOffset;
+            else _demoYaw += ph.TurnRate * dt;
+            yaw = Mathf.Repeat(_demoYaw, 360f);
+            stance = ph.Stance;
+            if (ph.Speed > 0f) stance |= StanceMoving;
+        }
 
         /// <summary>Broadcast the local player's transform and stance flags (throttled). Call every frame.</summary>
         public static void Tick()
@@ -147,13 +203,6 @@ namespace IronBlightMP.Sync
                 pitch = -Mathf.Asin(Mathf.Clamp(fwd.y, -1f, 1f)) * Mathf.Rad2Deg;
             }
 
-            if (DemoWalk)
-            {
-                float ang = Time.time;
-                pos = t.position + new Vector3(Mathf.Cos(ang) * 3f, 0f, Mathf.Sin(ang) * 3f);
-                yaw = ang * Mathf.Rad2Deg;
-            }
-
             byte stance = 0;
             var pm = PlayerMovement.instance;
             if (pm != null)
@@ -161,6 +210,18 @@ namespace IronBlightMP.Sync
                 if (pm.isCrouch) stance |= StanceCrouch;
                 if (pm.isSprinting) stance |= StanceSprint;
                 if (pm.isMoving) stance |= StanceMoving;
+            }
+
+            if (DemoWalkMode == "stances")
+            {
+                DemoStances(pos, ref pos, ref yaw, ref stance);
+            }
+            else if (DemoWalk)
+            {
+                float ang = Time.time;
+                pos += new Vector3(Mathf.Cos(ang) * 3f, 0f, Mathf.Sin(ang) * 3f); // around our FEET
+                yaw = ang * Mathf.Rad2Deg;
+                stance |= StanceMoving;
             }
 
             CoopNet.SendLocalTransform(pos.x, pos.y, pos.z, yaw, stance, pitch);
@@ -341,6 +402,11 @@ namespace IronBlightMP.Sync
                 {
                     Vector3 wv = (tr.position - prevPos) / dt;
                     a.Driver.Update(dt, wv, tr.eulerAngles.y, isMovingExplicit, isSprinting, isCrouch);
+                    if (DollStateLog && Time.time - _lastStateLog >= 0.5f)
+                    {
+                        _lastStateLog = Time.time;
+                        MelonLogger.Msg($"[doll-state] stance={a.Stance} v={new Vector2(wv.x, wv.z).magnitude:F2} {a.Driver.Describe()}");
+                    }
                 }
                 else if (a.Animator != null && a.Animator.runtimeAnimatorController != null)
                 {
@@ -444,7 +510,7 @@ namespace IronBlightMP.Sync
             foreach (var a in _avatars.Values)
             {
                 if (a.Go == null || a.Driver == null) continue;
-                try { a.Driver.RestoreBoneScale(); } catch (Exception) { }
+                try { a.Driver.RestoreBoneScale(); a.Driver.GroundFeet(Time.deltaTime); } catch (Exception) { }
             }
         }
 
