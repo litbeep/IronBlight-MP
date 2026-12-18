@@ -114,14 +114,14 @@ $autoVal = if ($Autoload) { '1' } else { '0' }
 
 Write-Host "Launching HOST (left)  from $hostDir  on port $Port ..."
 $hostProc = Start-Instance -Dir $hostDir -EnvVars @{
-    IBMP_MODE = 'host'; IBMP_PORT = "$Port"; IBMP_AUTOLOAD = $autoVal
+    IBMP_MODE = 'host'; IBMP_PORT = "$Port"; IBMP_AUTOLOAD = $autoVal; IBMP_DEBUG = '1'
 }
 
 Start-Sleep -Seconds 1
 
 Write-Host "Launching CLIENT (right) from $clientDir -> 127.0.0.1:$Port ..."
 $clientProc = Start-Instance -Dir $clientDir -EnvVars @{
-    IBMP_MODE = 'client'; IBMP_HOST = '127.0.0.1'; IBMP_PORT = "$Port"; IBMP_AUTOLOAD = $autoVal
+    IBMP_MODE = 'client'; IBMP_HOST = '127.0.0.1'; IBMP_PORT = "$Port"; IBMP_AUTOLOAD = $autoVal; IBMP_DEBUG = '1'
 }
 
 Move-WhenReady -Proc $hostProc   -X $wa.X            -Y $wa.Y -W $halfW              -H $wa.Height -Label 'HOST'
