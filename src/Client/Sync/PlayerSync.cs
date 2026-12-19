@@ -86,6 +86,32 @@ namespace IronBlightMP.Sync
             return null;
         }
 
+        /// <summary>Peer key of the avatar that owns this transform (root, Body or Head), or false.</summary>
+        public static bool TryGetAvatarPeer(Transform t, out int peerKey)
+        {
+            peerKey = 0;
+            if (t == null) return false;
+            foreach (var kv in _avatars)
+            {
+                var go = kv.Value?.Go;
+                if (go == null) continue;
+                if (t == go.transform || t.IsChildOf(go.transform)) { peerKey = kv.Key; return true; }
+            }
+            return false;
+        }
+
+        /// <summary>Client: the host's stand-in (first/only avatar), its Body child when present.</summary>
+        public static Transform FirstAvatarBody()
+        {
+            foreach (var a in _avatars.Values)
+            {
+                if (a?.Go == null) continue;
+                var body = a.Go.transform.Find("Body");
+                return body != null ? body : a.Go.transform;
+            }
+            return null;
+        }
+
         public static bool TryGetAvatarTarget(int key, out Vector3 pos, out float yaw)
         {
             if (_avatars.TryGetValue(key, out Avatar a) && a != null && a.Go != null)

@@ -118,8 +118,12 @@ namespace IronBlightMP.Sync
         /// <summary>Re-evaluate follow after a coordinated load finishes (scene reports were ignored meanwhile).</summary>
         public static void Recheck() => MaybeFollow();
 
+        /// <summary>AI test bench only: keep players in different scenes.</summary>
+        internal static bool DebugNoFollow;
+
         private static void MaybeFollow()
         {
+            if (DebugNoFollow) return;
             if (_following) return;
             if (LoadingLocally) return;                   // already loading a level; re-check once we arrive
             if (SaveSync.Loading) return;                 // a coordinated save-load is in flight: it decides where we are

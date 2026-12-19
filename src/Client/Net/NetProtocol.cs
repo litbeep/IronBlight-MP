@@ -5,7 +5,7 @@ namespace IronBlightMP.Net
     {
         /// <summary>Connection key — clients must present this to be accepted (also a coarse
         /// version gate: bump it on breaking protocol changes so mismatched builds bounce).</summary>
-        public const string Key = "ironblight-mp/6";
+        public const string Key = "ironblight-mp/7";
 
         /// <summary>Default listen/connect port for direct LiteNetLib connections.</summary>
         public const int DefaultPort = 47600;

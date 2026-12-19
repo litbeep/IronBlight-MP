@@ -25,6 +25,7 @@ namespace IronBlightMP.Net
                 {
                     int myId = reader.GetInt();
                     string greeting = reader.GetString();
+                    if (!isHost) CoopNet.SetMyPlayerId(myId);
                     log($"got Welcome (myPlayerId={myId}, '{greeting}') — sending Ack");
                     var w = new NetDataWriter();
                     w.Put((byte)PacketType.HandshakeAck);
@@ -150,7 +151,12 @@ namespace IronBlightMP.Net
                     float animSpeed = reader.AvailableBytes >= 4 ? reader.GetFloat() : 0f;
                     bool isAttacking = reader.AvailableBytes >= 1 ? reader.GetBool() : false;
                     bool isAttackingDoor = reader.AvailableBytes >= 1 ? reader.GetBool() : false;
-                    Sync.EnemySync.ApplyRemote(guid, x, y, z, yaw, dead, animSpeed, isAttacking, isAttackingDoor);
+                    // Appended fields; missing = unknown (NaN / -1 / -2), never zero.
+                    float health = reader.AvailableBytes >= 4 ? reader.GetFloat() : float.NaN;
+                    int alertFlag = -1;
+                    if (reader.AvailableBytes >= 1) alertFlag = (reader.GetByte() & 1) != 0 ? 1 : 0;
+                    int target = reader.AvailableBytes >= 1 ? reader.GetSByte() : -2;
+                    Sync.EnemySync.ApplyRemote(guid, x, y, z, yaw, dead, animSpeed, isAttacking, isAttackingDoor, health, alertFlag, target);
                     break;
                 }
                 case PacketType.DebugSpawnRequest:
@@ -169,6 +175,8 @@ namespace IronBlightMP.Net
                 {
                     float amount = reader.GetFloat();
                     int targetPeer = reader.AvailableBytes >= 4 ? reader.GetInt() : 0;
+                    float sickness = reader.AvailableBytes >= 5 ? reader.GetFloat() : 0f;
+                    int dmgFlags = reader.AvailableBytes >= 1 ? reader.GetByte() : 0;
                     if (isHost)
                     {
                         if (targetPeer == 0)
@@ -177,13 +185,13 @@ namespace IronBlightMP.Net
                         }
                         else
                         {
-                            // Forward damage to the intended client peer
-                            CoopNet.SendPlayerDamage(amount, targetPeer);
+                            // Forward damage (and sickness + flags) to the intended client peer
+                            CoopNet.SendPlayerDamage(amount, targetPeer, sickness, dmgFlags);
                         }
                     }
                     else
                     {
-                        if (Il2Cpp.Player.instance != null) Il2Cpp.Player.instance.TakeDamage(amount);
+                        Sync.EnemyDamageRx.Apply(amount, sickness, dmgFlags);
                     }
                     break;
                 }

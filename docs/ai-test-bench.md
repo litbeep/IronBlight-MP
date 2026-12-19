@@ -16,6 +16,8 @@ aitest.ps1 host events since=0 id=<id>          # alert / target / attack / heal
 aitest.ps1 down                                 # stops only the instances `up` started
 ```
 
+New for melee tests: `state` also reports `sickness`, `sicknessMode`, `bitRoutine` (Player.getDamagedRoutine); `sick on=1 pct=0..1` sets the sickness mode/level; `stagger id=<id>` calls `NPC.OnStagger` natively (damage alone does not stagger). Tank: `setprefab spawner=<free id> prefab=tank` then `spawn spawner=<id>` (a plain `spawn prefab=` ignores the prefab).
+
 `Get-Help scripts/aitest.ps1` lists the actions; `aitest.ps1 host help` lists the in-game commands.
 
 ## Placing players

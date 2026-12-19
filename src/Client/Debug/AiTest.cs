@@ -166,6 +166,7 @@ namespace IronBlightMP.Debugging
             ("kill", "kill id=<id> | all=1", CmdKill),
             ("damage", "damage id=<id> amount=<N>", CmdDamage),
             ("alert", "alert id=<id>", CmdAlert),
+            ("stagger", "stagger id=<id> [pushback=1]  (calls NPC.OnStagger natively)", CmdStagger),
             ("calm", "calm id=<id> | all=1", CmdCalm),
             ("ai", "ai on=0|1  (0 = freeze every enemy while setting up)", CmdAi),
             ("tp", "tp at=x,y,z | npc=<id> dist=N [angle=deg] | spawner=<id> dist=N [angle=deg] [yaw=] [pitch=] [face=<id>] [snap=1]", CmdTp),
@@ -177,12 +178,18 @@ namespace IronBlightMP.Debugging
             ("netstats", "netstats  (LiteNetLib packet and byte counters since start)", CmdNetStats),
             ("fpscap", "fpscap [n]  (frame-rate cap for this instance; 0 = off; no n = report)", CmdFpsCap),
             ("heal", "heal", CmdHeal),
+            ("sick", "sick [on=0|1] [pct=0..1]", CmdSick),
+            ("netstop", "netstop  (leave the session, like quitting to menu)", CmdNetStop),
+            ("netconnect", "netconnect [host=127.0.0.1] [port=9050]  (client: join again)", CmdNetConnect),
+            ("pdmg", "pdmg amount=N [sick=N] [flags=N]  (host: send a PlayerDamage packet to the client; flags 1 die, 2 enemy, 4 clamp)", CmdPdmg),
             ("downed", "downed on=0|1", CmdDowned),
             ("demo", "demo step=<DemoInput script>", CmdDemo),
             ("key", "key name=<Key> down=0|1", CmdKey),
             ("keys", "keys [release=1]", CmdKeys),
             ("see", "see id=<id>", CmdSee),
             ("scene", "scene name=<sceneName>", CmdScene),
+            ("nofollow", "nofollow on=0|1  (stay in a different scene from the teammate)", CmdNoFollow),
+            ("scenes", "scenes  (build-index scene paths)", CmdScenes),
             ("mark", "mark text=\"...\"", CmdMark),
             ("events", "events [since=<seq>] [id=<prefix>] [max=200]", CmdEvents),
             ("trace", "trace on=1 [hz=10] [file=path] | on=0", CmdTrace),
@@ -553,7 +560,37 @@ namespace IronBlightMP.Debugging
                 ["canAttack"] = npc.canAttack, ["forgetTimer"] = F(npc.forgetTimer), ["sound"] = F(npc.soundMeter),
                 ["animMoveSpeed"] = F(npc.animationMoveSpeed), ["agentOn"] = agentOn, ["agentSpeed"] = F(agentSpeed),
                 ["dist"] = playerPos.HasValue ? F(Vector3.Distance(pos, playerPos.Value)) : null,
+                ["animAttack"] = npc.animator != null ? (object)npc.animator.GetBool(Animator.StringToHash("IsAttacking")) : null,
             };
+            {
+                var hostT = Player.instance != null ? Player.instance.transform : null;
+                if (Sync.NpcRangeTrigger.Gap(npc, hostT, out float hgap, out float trad))
+                {
+                    var td = new Dictionary<string, object> { ["radius"] = F(trad), ["hostGap"] = F(hgap) };
+                    if (target != null && Sync.NpcRangeTrigger.Gap(npc, target, out float tgap, out _)) { td["targetGap"] = F(tgap); td["targetInside"] = tgap <= 0f; }
+                    d["trigger"] = td;
+                }
+            }
+            if (agent != null)
+            {
+                var ad = new Dictionary<string, object>
+                {
+                    ["enabled"] = agent.enabled, ["onMesh"] = agentOn && agent.isOnNavMesh,
+                    ["isStopped"] = agentOn && agent.isOnNavMesh ? (object)agent.isStopped : null,
+                    ["hasPath"] = agentOn && agent.isOnNavMesh ? (object)agent.hasPath : null,
+                    ["pathPending"] = agentOn && agent.isOnNavMesh ? (object)agent.pathPending : null,
+                    ["speed"] = F(agent.speed), ["destination"] = agentOn && agent.isOnNavMesh ? V(agent.destination) : null,
+                    ["remaining"] = agentOn && agent.isOnNavMesh ? F(agent.remainingDistance) : null,
+                };
+                d["agent"] = ad;
+                var anim = npc.GetComponentInChildren<Animator>();
+                if (anim != null)
+                {
+                    bool vis = false;
+                    foreach (var r in npc.GetComponentsInChildren<Renderer>()) if (r != null && r.isVisible) { vis = true; break; }
+                    d["anim"] = new Dictionary<string, object> { ["enabled"] = anim.enabled, ["culling"] = anim.cullingMode.ToString(), ["speed"] = F(anim.speed), ["rootMotion"] = anim.applyRootMotion, ["visible"] = vis };
+                }
+            }
             if (CoopNet.IsClient && EnemySync.TryGetMirror(id, out Vector3 mt, out float myaw, out bool mdead))
                 d["mirror"] = new Dictionary<string, object> { ["target"] = V(mt), ["yaw"] = F(myaw), ["dead"] = mdead, ["lag"] = F(Vector3.Distance(pos, mt)) };
             return d;
@@ -617,7 +654,10 @@ namespace IronBlightMP.Debugging
                 ["health"] = p != null ? F(p.health) : null, ["isCrouch"] = pm != null && pm.isCrouch,
                 ["isDead"] = p != null && p.IsDead, ["isDowned"] = DownedState.IsDowned,
                 ["remoteDowned"] = ReviveSystem.RemoteDowned, ["god"] = DebugMenu.GodMode,
-                ["canMove"] = pm != null && pm.canMove, ["avatars"] = BuildAvatarsList(),
+                ["canMove"] = pm != null && pm.canMove,
+                ["sickness"] = p != null ? F(p.currentSicknessPercent) : null, ["sicknessMode"] = p != null && p.isSicknessMode,
+                ["bitRoutine"] = p != null && p.getDamagedRoutine != null,
+                ["avatars"] = BuildAvatarsList(),
                 ["localScene"] = SceneSync.LocalScene, ["remoteScene"] = SceneSync.RemoteScene,
                 ["counters"] = new Dictionary<string, object>
                 {
@@ -854,6 +894,17 @@ namespace IronBlightMP.Debugging
             return new Dictionary<string, object> { ["id"] = NpcId(npc), ["before"] = F(before), ["after"] = F(npc.health) };
         }
 
+        private static IntPtr _onStaggerPtr;
+        private static Dictionary<string, object> CmdStagger(Args args)
+        {
+            var npc = ResolveNpc(args.ReqStr("id"));
+            if (_onStaggerPtr == IntPtr.Zero)
+                _onStaggerPtr = NativeHooks.ResolveNative(typeof(NPC), nameof(NPC.OnStagger), new Type[] { typeof(bool), typeof(bool) }, "NPC.OnStagger");
+            if (_onStaggerPtr == IntPtr.Zero) throw new InvalidOperationException("NPC.OnStagger native ptr unavailable");
+            ((delegate* unmanaged[Cdecl]<IntPtr, byte, byte, IntPtr, void>)_onStaggerPtr)(npc.Pointer, 0, (byte)(args.Bool("pushback", false) ? 1 : 0), IntPtr.Zero);
+            return new Dictionary<string, object> { ["id"] = NpcId(npc) };
+        }
+
         private static Dictionary<string, object> CmdAlert(Args args)
         {
             var npc = ResolveNpc(args.ReqStr("id"));
@@ -1079,6 +1130,34 @@ namespace IronBlightMP.Debugging
             return new Dictionary<string, object> { ["packetsSent"] = st.PacketsSent, ["packetsReceived"] = st.PacketsReceived, ["bytesSent"] = st.BytesSent, ["bytesReceived"] = st.BytesReceived, ["packetLoss"] = st.PacketLoss };
         }
 
+
+        private static Dictionary<string, object> CmdPdmg(Args args)
+        {
+            if (!CoopNet.IsHost) throw new InvalidOperationException("pdmg is host only");
+            CoopNet.SendPlayerDamage(args.Float("amount", 0f), 0, args.Float("sick", 0f), (int)args.Float("flags", 0f));
+            return new Dictionary<string, object> { ["sent"] = true };
+        }
+
+        private static Dictionary<string, object> CmdNetStop(Args args)
+        {
+            CoopNet.Stop();
+            return new Dictionary<string, object> { ["running"] = CoopNet.IsRunning, ["myPlayerId"] = CoopNet.MyPlayerId };
+        }
+
+        private static Dictionary<string, object> CmdNetConnect(Args args)
+        {
+            CoopNet.Connect(args.Str("host") ?? "127.0.0.1", (int)args.Float("port", 9050f));
+            return new Dictionary<string, object> { ["running"] = CoopNet.IsRunning };
+        }
+
+        private static Dictionary<string, object> CmdSick(Args args)
+        {
+            var p = Player.instance ?? throw new InvalidOperationException("no local player");
+            if (args.Has("on")) p.isSicknessMode = args.Bool("on", true);
+            if (args.TryFloat("pct", out float pct)) p.currentSicknessPercent = pct;
+            return new Dictionary<string, object> { ["sicknessMode"] = p.isSicknessMode, ["sickness"] = F(p.currentSicknessPercent) };
+        }
+
         private static Dictionary<string, object> CmdHeal(Args args)
         {
             var p = Player.instance ?? throw new InvalidOperationException("no local player");
@@ -1183,6 +1262,20 @@ namespace IronBlightMP.Debugging
             var mm = MainMenu.instance;
             if (mm != null) mm.OnLoadLevel(name); else UnitySceneManager.LoadScene(name);
             return new Dictionary<string, object> { ["scene"] = name };
+        }
+
+        private static Dictionary<string, object> CmdNoFollow(Args args)
+        {
+            SceneSync.DebugNoFollow = args.Bool("on", true);
+            return new Dictionary<string, object> { ["noFollow"] = SceneSync.DebugNoFollow };
+        }
+
+        private static Dictionary<string, object> CmdScenes(Args args)
+        {
+            var list = new List<object>();
+            int n = UnitySceneManager.sceneCountInBuildSettings;
+            for (int i = 0; i < n; i++) list.Add(UnityEngine.SceneManagement.SceneUtility.GetScenePathByBuildIndex(i));
+            return new Dictionary<string, object> { ["scenes"] = list };
         }
 
         private static Dictionary<string, object> CmdMark(Args args)

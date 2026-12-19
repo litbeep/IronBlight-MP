@@ -20,10 +20,16 @@ namespace IronBlightMP.Net
         private static bool _steam;        // Steam transport active
         private static bool _steamHost;    // our Steam role
 
-        /// <summary>See EnemySync/SanityHooks — one-frame guard against double-routing projectile damage.</summary>
-        public static bool SuppressPlayerDamageRoute;
-
         public static bool IsRunning => _running;
+
+        /// <summary>Player numbering: -1 none, 0 = the host, 1+ = a client's id from Welcome.</summary>
+        public const int HostPlayerId = 0;
+        /// <summary>Client: the id the host assigned in Welcome (-1 until then / after disconnect).</summary>
+        public static int MyPlayerId { get; private set; } = -1;
+        internal static void SetMyPlayerId(int id) => MyPlayerId = id;
+        internal static void ResetMyPlayerId() => MyPlayerId = -1;
+        /// <summary>Host: assigned player id for the peer key PlayerSync uses (LiteNetLib peer.Id; Steam: 0 = the one client, id 1).</summary>
+        public static int AssignedPlayerId(int peerKey) => _steam ? 1 : (_host != null ? _host.AssignedIdFor(peerKey) : -1);
 
         /// <summary>Client side: identifies the host we connected to (steam_ID / lan_ADDR_PORT);
         /// names the per-host save folder (SaveSync). Null when not a client.</summary>
@@ -161,6 +167,8 @@ namespace IronBlightMP.Net
             _client?.Stop();
             _host?.Stop();
             _running = false;
+            ResetMyPlayerId();
+            IronBlightMP.Sync.NpcRangeTrigger.ClearCaches();
             IronBlightMP.Sync.SaveSync.OnNetStopped();   // restore the real save folder before RemoteKey clears
             RemoteKey = null;
             IronBlightMP.Sync.PlayerSync.ResetSession(); // drop avatars + re-arm join notices next session
@@ -239,13 +247,17 @@ namespace IronBlightMP.Net
             Either(w, true);
         }
 
-        public static void SendNpcTransform(string spawnerGuid, float x, float y, float z, float yaw, bool dead, float animSpeed, bool isAttacking, bool isAttackingDoor)
+        public static void SendNpcTransform(string spawnerGuid, float x, float y, float z, float yaw, bool dead, float animSpeed, bool isAttacking, bool isAttackingDoor,
+                                        float health = float.NaN, bool alert = false, int targetPlayer = -1)
         {
             if (!HostActive || string.IsNullOrEmpty(spawnerGuid)) return;
             var w = new NetDataWriter();
             w.Put((byte)PacketType.NpcTransform); w.Put(spawnerGuid);
             w.Put(x); w.Put(y); w.Put(z); w.Put(yaw);
             w.Put(dead); w.Put(animSpeed); w.Put(isAttacking); w.Put(isAttackingDoor);
+            // Appended (protocol /7), guarded reads on the client: health, flags (bit0 = alert), target player
+            // (-1 none, 0 host, 1+ client id from Welcome).
+            w.Put(health); w.Put((byte)(alert ? 1 : 0)); w.Put((sbyte)targetPlayer);
             ToAll(w, false); // frequent — unreliable
         }
 
@@ -265,13 +277,20 @@ namespace IronBlightMP.Net
             ToServer(w, true);
         }
 
-        public static void SendPlayerDamage(float amount, int targetPeerId = 0)
+        /// <summary>PlayerDamage flags: bit0 die at sickness >= 1.0 (a finished bite / a landed punch), bit1 enemy source
+        /// (ignored by a downed / god-mode client), bit2 clamp sickness to 1.0 (bite; punches and projectiles do not).</summary>
+        public const int PdDieCheck = 1, PdEnemy = 2, PdClamp = 4;
+
+        public static void SendPlayerDamage(float amount, int targetPeerId = 0, float sickness = 0f, int flags = 0)
         {
             if (!_running) return;
             var w = new NetDataWriter();
             w.Put((byte)PacketType.PlayerDamage);
             w.Put(amount);
             w.Put(targetPeerId);
+            // Trailing (protocol /7): sickness delta + flags (Pd*).
+            w.Put(sickness);
+            w.Put((byte)flags);
             Either(w, true);
         }
 

@@ -32,6 +32,17 @@ namespace IronBlightMP.Sync
             public bool IsAttacking;
             public bool IsAttackingDoor;
             public bool Dead;
+            // Host-authoritative state (appended to NpcTransform). NaN / -1 / -2 = unknown: change nothing.
+            public float Health = float.NaN;
+            public int Alert = -1;          // 0 / 1
+            public int Target = -2;         // -1 none, 0 host, 1+ client id
+            // What the game had before we took the local copy over (recorded once by Hold), so it can be handed
+            // back when the client is alone in a scene.
+            public bool Held;
+            public bool AgentWas, RbWas;
+            // Nothing more to do for this guid: the local copy is already dead (late join / killed while alone), so
+            // it is never moved, held or searched for again.
+            public bool Settled;
         }
 
         private static readonly Dictionary<string, Mirror> _mirrors = new Dictionary<string, Mirror>();
@@ -98,13 +109,7 @@ namespace IronBlightMP.Sync
                     string guid = GetSpawnerGuid(s);
                     if (string.IsNullOrEmpty(guid)) continue;
 
-                    var t = npc.transform;
-                    float animSpeed = npc.animationMoveSpeed;
-                    bool isAttacking = npc.isAttackingPlayer;
-                    bool isAttackingDoor = npc.isAttackingDoor;
-                    CoopNet.SendNpcTransform(guid, t.position.x, t.position.y, t.position.z,
-                                             t.eulerAngles.y, npc.GetIsDead(), animSpeed,
-                                             isAttacking, isAttackingDoor);
+                    SendOne(guid, npc);
                 }
             }
 
@@ -129,20 +134,34 @@ namespace IronBlightMP.Sync
                     }
                     if (string.IsNullOrEmpty(guid)) continue;
 
-                    var t = npc.transform;
-                    float animSpeed = npc.animationMoveSpeed;
-                    bool isAttacking = npc.isAttackingPlayer;
-                    bool isAttackingDoor = npc.isAttackingDoor;
-                    CoopNet.SendNpcTransform(guid, t.position.x, t.position.y, t.position.z,
-                                             t.eulerAngles.y, npc.GetIsDead(), animSpeed,
-                                             isAttacking, isAttackingDoor);
+                    SendOne(guid, npc);
                 }
             }
         }
 
+        // Target as a player id: -1 none, 0 the host, 1+ the client's id from Welcome.
+        private static int TargetPlayerId(NPC npc)
+        {
+            var t = npc.npcTarget;
+            if (t == null) return -1;
+            if (Player.instance != null && (t == Player.instance.transform || t.IsChildOf(Player.instance.transform))) return CoopNet.HostPlayerId;
+            if (PlayerSync.TryGetAvatarPeer(t, out int peer)) return CoopNet.AssignedPlayerId(peer);
+            return -1;
+        }
+
+        private static void SendOne(string guid, NPC npc)
+        {
+            var t = npc.transform;
+            bool dead = npc.GetIsDead();
+            CoopNet.SendNpcTransform(guid, t.position.x, t.position.y, t.position.z, t.eulerAngles.y, dead,
+                                     npc.animationMoveSpeed, npc.isAttackingPlayer, npc.isAttackingDoor,
+                                     npc.health, !dead && npc.IsAlert, dead ? -1 : TargetPlayerId(npc));
+        }
+
         // ---- Client: apply host state (spawn on first sight, drive transform, mirror death) ----
 
-        public static void ApplyRemote(string guid, float x, float y, float z, float yaw, bool dead, float animSpeed = 0f, bool isAttacking = false, bool isAttackingDoor = false)
+        public static void ApplyRemote(string guid, float x, float y, float z, float yaw, bool dead, float animSpeed = 0f, bool isAttacking = false, bool isAttackingDoor = false,
+                                        float health = float.NaN, int alert = -1, int target = -2)
         {
             if (!CoopNet.IsClient) return;
             if (SceneSync.Apart) return; // host's enemies belong to the host's scene, not ours
@@ -153,40 +172,95 @@ namespace IronBlightMP.Sync
                 m = new Mirror();
                 _mirrors[guid] = m;
             }
+            if (m.Settled) return;
             m.TargetPos = new Vector3(x, y, z);
             m.TargetYaw = yaw;
             m.AnimSpeed = animSpeed;
             m.IsAttacking = isAttacking;
             m.IsAttackingDoor = isAttackingDoor;
+            if (!float.IsNaN(health)) m.Health = health;
+            if (alert >= 0) m.Alert = alert;
+            if (target != -2) m.Target = target;
 
             // Resolve (or lazily spawn) the local NPC for this spawner.
             if (m.Npc == null && !dead)
                 m.Npc = ResolveOrSpawn(guid, m.TargetPos);
+            // Dead on the host but alive here (late joiner, copy built before the kill): resolve the existing
+            // copy WITHOUT spawning anything, so the death below applies to it.
+            if (m.Npc == null && dead)
+            {
+                var sp = FindSpawner(guid);
+                var existing = sp != null ? sp.npcInstance : null;
+                if (existing != null && !existing.GetIsDead()) m.Npc = existing;
+                else { m.Settled = true; m.Dead = true; return; } // dead here too (or nothing to kill): done for good
+            }
 
             if (m.Npc == null) return;
+
+            // The local copy is already a corpse (killed while the client was alone). The host decides what is real,
+            // but a corpse cannot be revived or dragged around: leave it where it is and stop touching it. If the
+            // host's copy is still alive it simply is not shown on this client until the next scene load.
+            if (m.Npc.GetIsDead() && !m.Dead)
+            {
+                m.Settled = true; m.Dead = true;
+                if (!dead) MelonLogger.Msg($"[enemy] {guid}: local copy is dead but the host's is alive; leaving the corpse, not mirrored until the next scene load");
+                return;
+            }
+
+            if (!dead && !m.Dead && !m.Held) { Hold(m); Puppetize(m.Npc, m.TargetPos); }
 
             // Mirror death once.
             if (dead && !m.Dead)
             {
                 m.Dead = true;
+                Release(m, false); // the dying copy keeps whatever the game does to it; just drop our bookkeeping
+                try { m.Npc.IsAlert = false; } catch { }   // a dead enemy is not alert (host sent alert=false too)
                 // Snap to the host's death position first — UpdateMirrors stops driving a dead
                 // mirror, so without this it would freeze wherever its interpolation had lagged to,
                 // dropping the corpse in a different spot than on the host.
                 m.Npc.transform.position = m.TargetPos;
                 m.Npc.transform.rotation = Quaternion.Euler(0f, m.TargetYaw, 0f);
                 try { if (!m.Npc.GetIsDead()) m.Npc.Die(); }
-                catch (System.Exception e) { MelonLogger.Warning("[enemy] Die() threw: " + e.Message); }
+                catch (System.Exception e) { LogDieFailure(guid, m.Npc, e); }
             }
+        }
+
+        // Diagnostics only: nothing here retries, resets state or hides the enemy. Every read is guarded so
+        // that logging itself can never throw.
+        private static void LogDieFailure(string guid, NPC npc, System.Exception e)
+        {
+            string name = "?", variant = "?", dead = "?", active = "?", animator = "?", agent = "?", agentOn = "?", spawner = "?";
+            try { name = npc != null ? npc.name : "null"; } catch { }
+            try { variant = npc.npcVariant.ToString(); } catch { }
+            try { dead = npc.GetIsDead().ToString(); } catch { }
+            try { active = npc.isActiveAndEnabled.ToString(); } catch { }
+            try { animator = (npc.animator != null).ToString(); } catch { }
+            try { agent = (npc.agent != null).ToString(); } catch { }
+            try { agentOn = npc.agent != null ? npc.agent.enabled.ToString() : "n/a"; } catch { }
+            try { spawner = (npc.spawner != null).ToString(); } catch { }
+            string text;
+            try { text = e.ToString(); } catch { text = "(exception text unavailable)"; }
+            try
+            {
+                MelonLogger.Warning($"[enemy] Die() threw: guid={guid} name={name} variant={variant} GetIsDead={dead} isActiveAndEnabled={active} " +
+                                    $"animator={animator} agent={agent} agentEnabled={agentOn} spawner={spawner}\n{text}");
+            }
+            catch { }
         }
 
         /// <summary>Smoothly move mirrored NPCs toward their host targets. Call every frame (client).</summary>
         public static void UpdateMirrors()
         {
             if (!CoopNet.IsClient) return;
+            if (SceneSync.Apart) { ReleaseMirrors(); return; } // alone in a scene: our own enemies run their own AI
             float dt = Time.deltaTime;
             foreach (var m in _mirrors.Values)
             {
-                if (m.Npc == null || m.Dead) continue;
+                if (m.Npc == null || m.Dead || m.Settled) continue;
+                // Killed here while the client was alone: a corpse is never held, moved or revived; the host's copy (if it
+                // is still alive) is simply not shown on this client until the next scene load.
+                if (m.Npc.GetIsDead()) { m.Settled = true; m.Dead = true; m.Held = false; continue; }
+                ApplyHostState(m);
                 var tr = m.Npc.transform;
                 tr.position = Vector3.Lerp(tr.position, m.TargetPos, dt * 12f);
                 tr.rotation = Quaternion.Slerp(tr.rotation, Quaternion.Euler(0f, m.TargetYaw, 0f), dt * 12f);
@@ -203,7 +277,94 @@ namespace IronBlightMP.Sync
             }
         }
 
-        public static void Clear() => _mirrors.Clear();
+        // Re-applied every frame: NPC.Start and local noise alerts overwrite these on the client copy. Direct field
+        // writes only (never GetAlert/GetCalm on the client); each one only when the value differs.
+        private static void ApplyHostState(Mirror m)
+        {
+            var npc = m.Npc;
+            try
+            {
+                Hold(m); // the game re-enables the agent / resets the body now and then
+                if (!float.IsNaN(m.Health) && Mathf.Abs(npc.health - m.Health) > 0.01f) npc.health = m.Health;
+                if (m.Alert >= 0)
+                {
+                    bool want = m.Alert == 1;
+                    if (npc.IsAlert != want) npc.IsAlert = want;
+                }
+                if (m.Target != -2)
+                {
+                    var want = ResolveTarget(m.Target);
+                    if (want != null && npc.npcTarget != want) { npc.npcTarget = want; npc.npcTargetHeadless = want; }
+                }
+            }
+            catch (System.Exception e) { MelonLogger.Warning("[enemy] apply host state threw: " + e.Message); }
+        }
+
+        // Host id -> local transform. The client itself, the host's stand-in, else the safe vanilla default (our own
+        // player: a null target would throw in the game's own NPC code if the copy ever runs locally).
+        private static Transform ResolveTarget(int id)
+        {
+            var me = Player.instance != null ? Player.instance.transform : null;
+            if (id >= 1 && id == CoopNet.MyPlayerId) return me;
+            if (id == CoopNet.HostPlayerId)
+            {
+                var av = PlayerSync.FirstAvatarBody();
+                return av != null ? av : null; // avatar not created yet: keep trying next frame
+            }
+            return me; // none / another client (not rendered here)
+        }
+
+        // One place that takes a living local copy over: record the game's own agent / rigidbody state once, then keep
+        // the agent off and the body kinematic every frame so the host's transform writes stick.
+        private static void Hold(Mirror m)
+        {
+            var npc = m.Npc;
+            if (npc == null || m.Dead || m.Settled) return;
+            var ag = npc.agent;
+            var rb = npc.rb;
+            if (!m.Held)
+            {
+                m.Held = true;
+                m.AgentWas = ag != null && ag.enabled;
+                m.RbWas = rb != null && rb.isKinematic;
+            }
+            if (ag != null && ag.enabled)
+            {
+                // The game (NPC.Start, activation) switches the agent on a few frames after the copy appears, so the
+                // first sight can show it still off: whenever it is seen ON it is what the game wants back on release.
+                m.AgentWas = true;
+                if (ag.isOnNavMesh) ag.isStopped = true;
+                ag.enabled = false;
+            }
+            if (rb != null && !rb.isKinematic) rb.isKinematic = true;
+        }
+
+        // Hand a copy back to the game. Only a living copy gets its agent / body / target restored (a corpse is left
+        // alone); the bookkeeping is cleared either way.
+        private static void Release(Mirror m, bool restore)
+        {
+            var npc = m.Npc;
+            bool was = m.Held;
+            m.Held = false;
+            if (!was || !restore || npc == null) return;
+            try
+            {
+                if (npc.GetIsDead()) return;
+                if (m.AgentWas && npc.agent != null) { npc.agent.enabled = true; if (npc.agent.isOnNavMesh) npc.agent.isStopped = false; }
+                if (npc.rb != null) npc.rb.isKinematic = m.RbWas;
+                var me = Player.instance != null ? Player.instance.transform : null;
+                if (me != null) { npc.npcTarget = me; npc.npcTargetHeadless = me; }
+            }
+            catch { }
+        }
+
+        // The client is alone in a scene (or left): hand every living copy back to the game.
+        private static void ReleaseMirrors()
+        {
+            foreach (var m in _mirrors.Values) Release(m, true);
+        }
+
+        public static void Clear() { _mirrors.Clear(); NpcRangeTrigger.ClearCaches(); }
 
         internal static bool TryGetMirror(string guid, out Vector3 targetPos, out float targetYaw, out bool dead)
         {
@@ -250,7 +411,6 @@ namespace IronBlightMP.Sync
                 MelonLogger.Msg($"[enemy] client mirrored spawn for spawner {guid}");
             }
 
-            Puppetize(npc, pos);
             return npc;
         }
 
@@ -269,15 +429,9 @@ namespace IronBlightMP.Sync
         }
 
         // Turn a client NPC into a network puppet: kill its self-motion so host transforms hold.
+        // (Agent and rigidbody are handled by Hold, every frame, with the originals recorded.)
         private static void Puppetize(NPC npc, Vector3 pos)
         {
-            var agent = npc.agent;
-            if (agent != null && agent.enabled)
-            {
-                if (agent.isOnNavMesh) agent.isStopped = true;
-                agent.enabled = false; // stop it steering the transform out from under us
-            }
-            if (npc.rb != null) npc.rb.isKinematic = true;
             var anim = npc.animator != null ? npc.animator : npc.GetComponentInChildren<Animator>(true);
             if (anim != null) anim.applyRootMotion = false;
             npc.transform.position = pos;
@@ -296,7 +450,7 @@ namespace IronBlightMP.Sync
         // Called from the native detour shim. Returns whether the original TakeDamage should run.
         public static bool HandleTakeDamage(NPC __instance, float damage)
         {
-            if (!CoopNet.IsClient) return true; // host / singleplayer: apply normally
+            if (!CoopNet.IsClient || SceneSync.Apart) return true; // host / singleplayer / alone in a scene: apply normally
             if (__instance == null || __instance.spawner == null) return true; // unidentifiable → local
             string guid = EnemySync.GetSpawnerGuid(__instance.spawner);
             if (string.IsNullOrEmpty(guid)) return true;
@@ -347,9 +501,16 @@ namespace IronBlightMP.Sync
                         }
 
                         float dist = Mathf.Sqrt(bestDistSq);
-                        if (dist <= __instance.sightRange * 1.5f)
+                        if (NpcRangeTrigger.UsesTrigger(__instance))
                         {
-                            __instance.isPlayerInRange = true;
+                            // Melee / ranged non-soldiers: the game sets this from the NPC's own trigger
+                            // collider touching Player.instance. Emulate it for the chosen target, both ways,
+                            // so it never stays latched (and never reads true at sightRange*1.5).
+                            __instance.isPlayerInRange = NpcRangeTrigger.TargetInside(__instance, best);
+                        }
+                        else if (dist <= __instance.sightRange * 1.5f)
+                        {
+                            __instance.isPlayerInRange = true; // soldiers / headless: unchanged
                         }
 
                         if (!__instance.IsAlert && dist <= __instance.sightRange)
@@ -365,6 +526,10 @@ namespace IronBlightMP.Sync
                             catch { }
                         }
                     }
+                }
+                else if (NpcRangeTrigger.UsesTrigger(__instance))
+                {
+                    __instance.isPlayerInRange = false; // nobody to chase: do not stay latched
                 }
             }
 
@@ -637,46 +802,61 @@ namespace IronBlightMP.Sync
     }
     */
 
-    // Detect projectile hits on the remote avatar doll and route damage to the client.
-    // The avatar is tagged "Player" on the player layer, so vanilla OnTriggerEnter *also* calls
-    // Player.instance.TakeDamage (hitting the host) — which SanityHooks would re-route, doubling
-    // the damage. We route once here (precise: the projectile KNOWS it hit the avatar) and raise
-    // CoopNet.SuppressPlayerDamageRoute so SanityHooks suppresses the vanilla host hit without
-    // re-routing. The Postfix clears the flag as a guard (in case vanilla didn't damage Player).
+    // An enemy projectile that touches the host's stand-in for a remote player (tagged "Player", layer 31 which the
+    // projectile's own mask does not contain). The host handles the hit completely here and skips the game's code:
+    // damage (+ sickness when the projectile is a sickening one) goes to the client once, the hit effect plays, and
+    // the projectile goes back to its pool exactly once, so it cannot fly on into the host standing behind it and the
+    // host's own Player.TakeDamage / sickness never run for it. Prefixes only (postfixes crash on this build).
+    internal static class StandInProjectile
+    {
+        public static void Hit(NPCProjectile p, bool trigger)
+        {
+            // The stand-in has a Body and a Head collider: the second contact of the same step finds the projectile
+            // already released (inactive) or inside the dedupe window and does nothing.
+            if (p == null || p.gameObject == null || !p.gameObject.activeInHierarchy) return;
+            if (!ProjectileHitDedupe.TryConsume(p)) return;
+
+            float sick = trigger && p.isSicken ? 0.1f : 0f; // the collision path adds no sickness in vanilla
+            CoopNet.SendPlayerDamage(p.damage, 0, sick, CoopNet.PdEnemy);
+            MelonLogger.Msg($"[combat] projectile {(trigger ? "" : "collision ")}hit remote avatar - routed {p.damage} damage" + (sick > 0f ? $" + {sick} sickness" : "") + " to client");
+            try
+            {
+                var vfx = p.hitVFX; // what the game spawns where the projectile lands
+                if (vfx != null)
+                {
+                    var fx = UnityEngine.Object.Instantiate(vfx, p.transform.position, Quaternion.identity);
+                    if (fx != null) UnityEngine.Object.Destroy(fx, 3f);
+                }
+            }
+            catch { }
+            try { NPCProjectilePool.Release(p); }
+            catch { try { p.gameObject.SetActive(false); } catch { } }
+        }
+    }
+
     [HarmonyPatch(typeof(NPCProjectile), nameof(NPCProjectile.OnTriggerEnter))]
     internal static class NPCProjectile_OnTriggerEnter_Patch
     {
-        private static void Prefix(NPCProjectile __instance, Collider other)
+        private static bool Prefix(NPCProjectile __instance, Collider other)
         {
-            if (!CoopNet.IsHost || __instance == null || other == null) return;
-            if (!AvatarUtil.IsRemoteAvatarPart(other.transform)) return;
-            // A single projectile passes through the avatar's Body AND Head trigger colliders;
-            // only deal damage on the first contact for that projectile.
-            if (!ProjectileHitDedupe.TryConsume(__instance)) return;
-
-            CoopNet.SendPlayerDamage(__instance.damage);
-            CoopNet.SuppressPlayerDamageRoute = true;
-            MelonLogger.Msg($"[combat] projectile hit remote avatar — routed {__instance.damage} damage to client");
+            if (!CoopNet.IsHost || __instance == null || other == null) return true;
+            if (!AvatarUtil.IsRemoteAvatarPart(other.transform)) return true;
+            StandInProjectile.Hit(__instance, true);
+            return false;
         }
-        // (Flag-clearing Postfix removed — postfix trampolines AV on 1.01. SanityHooks clears the flag
-        // when it consumes it; ModEntry.OnUpdate clears it at end-of-frame as the stale-flag guard.)
     }
 
     [HarmonyPatch(typeof(NPCProjectile), nameof(NPCProjectile.OnCollisionEnter))]
     internal static class NPCProjectile_OnCollisionEnter_Patch
     {
-        private static void Prefix(NPCProjectile __instance, Collision other)
+        private static bool Prefix(NPCProjectile __instance, Collision other)
         {
-            if (!CoopNet.IsHost || __instance == null || other == null) return;
+            if (!CoopNet.IsHost || __instance == null || other == null) return true;
             var contact = other.collider;
-            if (contact == null || !AvatarUtil.IsRemoteAvatarPart(contact.transform)) return;
-            if (!ProjectileHitDedupe.TryConsume(__instance)) return;
-
-            CoopNet.SendPlayerDamage(__instance.damage);
-            CoopNet.SuppressPlayerDamageRoute = true;
-            MelonLogger.Msg($"[combat] projectile collision hit remote avatar — routed {__instance.damage} damage to client");
+            if (contact == null || !AvatarUtil.IsRemoteAvatarPart(contact.transform)) return true;
+            StandInProjectile.Hit(__instance, false);
+            return false;
         }
-        // (Flag-clearing Postfix removed — see the OnTriggerEnter note above.)
     }
 
     // Projectiles are pooled + reused and pass through both the Body and Head avatar colliders,
@@ -716,6 +896,109 @@ namespace IronBlightMP.Sync
             if (t.name != null && t.name.StartsWith("IBMP_RemotePlayer_")) return true;
             if (t.parent != null && t.parent.name != null && t.parent.name.StartsWith("IBMP_RemotePlayer_")) return true;
             return false;
+        }
+    }
+}
+
+
+namespace IronBlightMP.Sync
+{
+    // Emulates the game's per-enemy "player in range" trigger (NPC.OnTriggerEnter/Exit set
+    // NPC.isPlayerInRange when Player.instance's collider touches the NPC's own trigger SphereCollider)
+    // for an arbitrary target transform: the host, or a remote stand-in that the game's physics never sees.
+    internal static class NpcRangeTrigger
+    {
+        private const float TargetRadius = 0.4f;
+        private static readonly Dictionary<int, SphereCollider> _spheres = new Dictionary<int, SphereCollider>();
+        private static readonly Dictionary<int, Collider> _targetCols = new Dictionary<int, Collider>();
+
+        // isPlayerInRange per variant (NPC.Update / OnTriggerEnter, see docs/sync-gotchas.md):
+        //  goon/fast/tank: set by the NPC trigger touching the player; gates the chase block (must be false to
+        //    chase) and the attack branch (must be true to attack)  -> emulate from the chosen target.
+        //  ranged (4): same trigger, but radius 17 and it gates shooting; kept on the old forcing (tuned).
+        //  poison (3): trigger does NOT set it, it sets Player.isPoisonZombieInRange instead -> unchanged.
+        //  gopnik (9)/taller (11): default path but no prefab to test with -> unchanged.
+        //  headless (10): OnTriggerEnter sets it to IsAlert -> unchanged.  soldiers: Update recomputes it.
+        public static bool UsesTrigger(NPC n)
+        {
+            if (n == null || n.isSoldier) return false;
+            var v = n.npcVariant;
+            if (v == NPC.Variant.goon || v == NPC.Variant.fast || v == NPC.Variant.tank) return true;
+            // gopnik / taller: same default path in NPC.Update, but there is no prefab to test with (UNTESTED).
+            if (v == NPC.Variant.gopnik || v == NPC.Variant.taller) return TriggerOf(n) != null;
+            return false;
+        }
+
+        private static readonly HashSet<int> _hadCol = new HashSet<int>();
+        private static readonly HashSet<int> _hadSphere = new HashSet<int>();
+
+        /// <summary>Scene load / reconnect: instance ids are stale.</summary>
+        public static void ClearCaches() { _spheres.Clear(); _targetCols.Clear(); _hadSphere.Clear(); _hadCol.Clear(); }
+
+        public static SphereCollider TriggerOf(NPC n)
+        {
+            int id = n.GetInstanceID();
+            // "no trigger sphere" is cached too (null entry), so it is not searched for every frame; a destroyed sphere is looked up again.
+            if (_spheres.TryGetValue(id, out var sc)) { if (sc != null || !_hadSphere.Contains(id)) return sc; }
+            sc = null;
+            try { foreach (var c in n.GetComponents<SphereCollider>()) if (c != null && c.isTrigger) { sc = c; break; } } catch { }
+            _spheres[id] = sc;
+            if (sc != null) _hadSphere.Add(id); else _hadSphere.Remove(id);
+            return sc;
+        }
+
+        private static Collider ColliderOf(Transform t)
+        {
+            int id = t.GetInstanceID();
+            if (_targetCols.TryGetValue(id, out var c)) { if (c != null || !_hadCol.Contains(id)) return c; }
+            c = t.GetComponent<Collider>();
+            if (c == null) c = t.GetComponentInChildren<Collider>();
+            _targetCols[id] = c;
+            if (c != null) _hadCol.Add(id); else _hadCol.Remove(id);
+            return c;
+        }
+
+        // Gap from the NPC trigger sphere's surface to the target's collider surface (<= 0 means overlapping).
+        // Returns false when the NPC has no trigger sphere.
+        public static bool Gap(NPC n, Transform target, out float gap, out float radius)
+        {
+            gap = float.MaxValue; radius = 0f;
+            var sc = TriggerOf(n);
+            if (sc == null || target == null) return false;
+            var st = sc.transform;
+            Vector3 ls = st.lossyScale;
+            radius = sc.radius * Mathf.Max(Mathf.Abs(ls.x), Mathf.Max(Mathf.Abs(ls.y), Mathf.Abs(ls.z)));
+            Vector3 center = st.TransformPoint(sc.center);
+            float surf = SurfaceDistance(target, center);
+            gap = surf - radius;
+            return true;
+        }
+
+        public static bool TargetInside(NPC n, Transform target)
+            => Gap(n, target, out float gap, out _) && gap <= 0f;
+
+        // Distance from a world point to the target's collider surface (0 when inside).
+        private static float SurfaceDistance(Transform target, Vector3 p)
+        {
+            var col = ColliderOf(target);
+            if (col == null || !col.enabled) return Vector3.Distance(p, target.position);
+            var tt = col.transform;
+            Vector3 ls = tt.lossyScale;
+            var cc = col.TryCast<CharacterController>();
+            var cap = cc == null ? col.TryCast<CapsuleCollider>() : null;
+            if (cc != null || (cap != null && cap.direction == 1))
+            {
+                // Effective body radius, measured: the host's trigger fires at sphere radius + ~0.4 (3D 1.955 in,
+                // 2.02 out), not at its CharacterController radius (0.55). Use it for the stand-in too.
+                float radius = TargetRadius;
+                float height = (cc != null ? cc.height : cap.height) * Mathf.Abs(ls.y);
+                Vector3 c = tt.TransformPoint(cc != null ? cc.center : cap.center);
+                float half = Mathf.Max(0f, height * 0.5f - radius);
+                Vector3 seg = new Vector3(c.x, Mathf.Clamp(p.y, c.y - half, c.y + half), c.z);
+                return Mathf.Max(0f, Vector3.Distance(p, seg) - radius);
+            }
+            Vector3 cp = col.ClosestPoint(p);
+            return Vector3.Distance(p, cp);
         }
     }
 }

@@ -214,6 +214,8 @@ public class ModEntry : MelonMod
         Sync.GunHandler_TryShoot_Sync.LocalShotTick();  // detect local shots by polling shotCount (was a TryShoot postfix)
         Sync.CutsceneSync.Tick();         // finish a deferred cutscene PLAY on a just-activated manager
         Sync.WorldSync.Tick();            // broadcast puzzle-lock unlocks (was a TryUnlock postfix)
+        Hooks.MeleeDetours.TryInstall();       // native detours on Player.ZombieBite/ZombiePunch (stand-in melee)
+        Sync.MeleeProxy.HostTick();            // host: impact timeline for melee on a stand-in
         Hooks.PlayerDamageDetour.TryInstall(); // native detour on Player.TakeDamage (unpatchable via Harmony on 1.01)
         Hooks.CombatDamageDetours.TryInstall(); // native detours on NPC.TakeDamage + DamageableObject.TakeDamage (ditto)
         Hooks.EnemyAiDetours.TryInstall(); // native detours on NPC.UpdateHeadlessTarget/ZombieRanged/CanSeeTarget (ditto)
@@ -221,7 +223,6 @@ public class ModEntry : MelonMod
         Hooks.CutsceneDetours.TryInstall(); // native detours on CutsceneManager.PlayCutscene/StopCurrentCutscene (bool args)
         Hooks.CoopPauseInputBlock.TryInstall(); // native detours on the CallbackContext input handlers (ditto)
         Hooks.Player_DamageHelpers.GodModeTick(); // god-mode fallback if the detour didn't install
-        Net.CoopNet.SuppressPlayerDamageRoute = false; // end-of-frame guard: clear any stale suppress flag (was an NPCProjectile postfix)
         Sync.PlayerModelProbe.Tick(); // live hierarchy & model probe (IBMP_PROBE=1)
         Sync.MuzzleProbe.Tick();      // muzzle VFX & audio probe (IBMP_MUZZLE_PROBE=1)
         Debugging.DebugHotkeys.Tick(); // dev hotkeys (IBMP_DEBUG=1)
@@ -281,6 +282,7 @@ public class ModEntry : MelonMod
         KeepRunningInBackground(); // re-assert; the game may reset it on scene loads
         PlayerSync.ClearAvatars(); // drop stale dolls; they respawn from incoming transforms
         Sync.LocalShadowSync.Clear(); // drop the local shadow body; it respawns in the new scene
+        Sync.MeleeProxy.ClearAll("scene change");
         Sync.EnemySync.Clear();    // drop stale enemy mirrors; they re-resolve from incoming state
         Sync.DownedState.ResetOnSceneLoad(); // clear downed/game-over state (reloaded save is fresh)
         Sync.WorldSync.NotifySceneLoaded(); // start the "ignore load-restore" grace window

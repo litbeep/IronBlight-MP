@@ -19,6 +19,9 @@ namespace IronBlightMP.Net
         private readonly EventBasedNetListener _listener = new EventBasedNetListener();
         private readonly NetManager _mgr;
         private int _nextClientId = 1;
+        private readonly System.Collections.Generic.Dictionary<int, int> _assigned = new System.Collections.Generic.Dictionary<int, int>();
+        /// <summary>Host: the player id (1, 2, ...) this peer was given in Welcome; -1 if unknown.</summary>
+        public int AssignedIdFor(int peerId) => _assigned.TryGetValue(peerId, out int id) ? id : -1;
         private NetPeer _serverPeer;   // client side: the host we're connected to
 
         public bool IsRunning { get; private set; }
@@ -55,6 +58,7 @@ namespace IronBlightMP.Net
                 if (_isHost)
                 {
                     int assignedId = _nextClientId++;
+                    _assigned[peer.Id] = assignedId;
                     var w = new NetDataWriter();
                     w.Put((byte)PacketType.Welcome);
                     w.Put(assignedId);
@@ -70,7 +74,8 @@ namespace IronBlightMP.Net
 
             _listener.PeerDisconnectedEvent += (peer, info) =>
             {
-                if (!_isHost) _serverPeer = null;
+                if (!_isHost) { _serverPeer = null; CoopNet.ResetMyPlayerId(); }
+                else _assigned.Remove(peer.Id);
                 Log($"peer disconnected: {info.Reason}");
                 Sync.PlayerSync.RemovePeer(peer.Id);   // instant avatar removal + "left" notice
             };

@@ -37,43 +37,10 @@ namespace IronBlightMP.Hooks
             // God Mode: suppress all incoming damage to the local player.
             if (Debugging.DebugMenu.GodMode) return false;
 
-            // A projectile that hit a remote avatar already routed its damage explicitly (EnemySync's
-            // NPCProjectile prefixes). The avatar is tagged "Player", so vanilla also calls
-            // Player.instance.TakeDamage here — suppress that duplicate host hit without re-routing.
-            if (Net.CoopNet.SuppressPlayerDamageRoute)
-            {
-                Net.CoopNet.SuppressPlayerDamageRoute = false;
-                return false;
-            }
-
-            // Host: if an enemy is attacking the REMOTE client (not the host), forward the exact damage
-            // to the targeted client and suppress the host's own hit.
-            if (Net.CoopNet.IsHost)
-            {
-                var self = Player.instance;
-                var mgr = NPCManager.instance;
-                if (self != null && mgr != null)
-                {
-                    var spawners = mgr.npcSpawnersWithInactive ?? mgr.npcSpawners;
-                    if (spawners != null)
-                    {
-                        for (int i = 0; i < spawners.Count; i++)
-                        {
-                            var s = spawners[i];
-                            if (s == null || s.npcInstance == null) continue;
-                            var npc = s.npcInstance;
-                            if (!npc.GetIsDead() && npc.IsAlert && npc.npcTarget != null &&
-                                npc.npcTarget != self.transform)
-                            {
-                                Net.CoopNet.SendPlayerDamage(amount);
-                                MelonLogger.Msg($"[combat] routed {amount} damage from {npc.name} to remote client");
-                                return false; // suppress the host's duplicate hit
-                            }
-                        }
-                    }
-                }
-            }
-
+            // Host damage stays on the host. Damage meant for the remote client is routed explicitly at its source:
+            // enemy melee by MeleeProxy, enemy projectiles by the NPCProjectile prefixes (EnemySync), friendly fire
+            // by CombatSync. (The old "any alert enemy targeting the client => forward every host hit" scan misrouted
+            // hits from other enemies that were biting the host.)
             return true;
         }
 
