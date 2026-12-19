@@ -105,6 +105,59 @@ Consolidated 2026-12-18 from older per-subsystem notes.
   - Dev check: `IBMP_DEMO_WALK=stances` (scripted phases, `[demo] phase` lines) + `IBMP_DOLL_STATE_LOG=1`
     (`[doll-state]` per-layer state, weights, ground offset `dy`). Verified 2026-12-18: all 11 phases
     land in the right state.
+- **Held weapon (player-body doll only)** — `Sync/WeaponSync.cs` (state) + `Sync/DollWeaponRig.cs` (visual + IK).
+  - `WeaponState` (36): id byte (`WeaponSync.Defs`, 0 = none/consumable), flags ushort (drawn/aim/reload/holster/swing/melee),
+    attachment byte, sourceKey; polled from the 11 `GunHandler`s under the Player (active one = activeInHierarchy), sent on
+    change + every 2 s, host relays. `PlayerShot` now carries a sourceKey and is host-relayed too.
+  - Gun mesh = clone of `Attachment Grid Object/Guns/<name>` (scaled **0** while the screen is closed: reset to 1 before
+    measuring), stripped to renderers. Axes come from the MAIN mesh's own local axes (longest = barrel, 2nd = height; the
+    copies are rotated ~45 degrees so a clone-space AABB lies); per-weapon `FwdSign/UpSign/FwdRank/UpRank` if one is wrong.
+    Skinned guns (RMB-93) become static MeshRenderer copies of the raw mesh (BakeMesh was unstable); `RMB-93_Pump`'s SMR has
+    no materials (use the sibling MeshRenderer's). Attachment parts toggle by name.
+  - Pose: LateUpdate after GroundFeet; two-bone IK on world positions, bones edited are restored next frame only if the
+    Animator didn't overwrite them. Fire sound = `AudioManager.equipmentSounds` entry named exactly like the weapon
+    (`OTs-20 Gnom` -> `44 Magnum`, `<name> Silenced` for suppressed).
+  - Dev: `IBMP_DEMO_WEAPON=1` (+ `_ONLY=1,2`, `_YAW=180` to see the right arm, `_PITCH`, `_ATTACH=1`) on the sender.
+  - sourceKey `-1` = unset (0 is a valid peer key); the host always keys by `peerId`, never a client-sent key.
+    `WeaponSync.FlushBeforeShot()` sends a changed WeaponState right before each PlayerShot.
+  - FP-rig merge (`Sync/DollWeaponRigFp.cs`, `Sync/FpAnimSync.cs`; `IBMP_DOLL_FPRIG`: unset/`all` = every firearm (ids 1-8),
+    `0` = procedural, `1,2` = list; melee stays procedural): clone the FP weapon rig (keep Transform/Animator/renderers, hide
+    `Arms_Mesh*`, `fireEvents=false`), place it by its camera-relative pose at the doll's eye, IK body arms onto `Hand_L/R`, aim
+    finger segments along the FP finger chains (`Index/Middle/Ring/Thumb_X.001..003`, no pinky). Sender sends per-layer state hash +
+    normalizedTime (`FpAnim` 37, ~15 Hz + on change); receiver `CrossFadeInFixedTime` (0.1 s) into a freshly entered state, `Play`
+    on late join / drift. Interop `Animator.Play/CrossFade/SetBool/SetTrigger/HasState` are safe. Any failure (or
+    `IBMP_FPRIG_FAIL=<ids>` dev switch) falls back to the procedural gun, which is built lazily only then.
+    - Rig root = the ACTIVE animator child of `<handler>/Recoil Position` (`FpAnimSync.FindRigRoot`). Every handler also holds a
+      stale disabled `TT33_With_Anims` sibling: never take the first animator child. Bones are found by name, not path.
+    - Attachment parts inside the clone are toggled by exact lower-cased name from the WeaponState bits (`lasersight`, `sniperscope`,
+      `reddot`, `silencer`, `muzzlebrake`, `extendedbarrel`, `extendedmag`); the clone otherwise carries the LOCAL player's parts.
+    - Loose ammo renderers (`Shell`, `*Bullet*`, `9x18mm_NN`, `12.5x40mm*`, `7.62x*`) sit visible at their rest spot: enabled only
+      while the peer reloads. Per-weapon eye-frame nudge `FpOffsetFor` (MP5, SR-3M ride low); `IBMP_FPRIG_OFF_<id>="x,y,z"`.
+    - `HasState` returns true for clip-name hashes that are not states: mirror the sender's hashes, never guess by clip name.
+    - `animator.layerCount` is 0 while the rig is inactive. Layers 1-3 sit in finished "Empty" states: skip drift
+      correction on finished one-shots.
+    - FP arm chain is ~19% longer than the doll's (0.79 vs 0.67 m): wrists miss by ~0.1 m (0.23 m in MP5 reload), not visible.
+    - Controller params (same on every gun): `Reload1`(bool), `Reload 2`(trigger), `Reload3`(bool), `IsEndReload`(trigger),
+      `IsLastReload`(bool), `IsEmpty`(float), `FireGun`, `FiringGun`. Full demo reload: magazine guns `IsEmpty=1`, Reload1, then
+      Reload 2 **+ IsLastReload**, Reload3 (needs IsLastReload or it stays in Reload_2), IsEndReload. Shell guns: Reload1, Reload 2 per
+      shell, IsLastReload on the last, Reload3, IsEndReload. `IBMP_DEMO_WEAPON=1` runs this script (`FpAnimSync.ReloadScript`).
+    - **Mirror the controller PARAMETERS, not just state hashes** (`AnimSample.P`: every non-trigger param, controller order, sent with
+      each FpAnim sample and change-detected). The clone's `IsCocked`/`ReloadAnimSpeed` defaults differ from the live gun
+      (`IsCocked=1`, `ReloadAnimSpeed=0`), so a forced `Play(idleHash)` was undone next frame by the state machine (the clone
+      stayed in its initial state: gun pointing straight up, check-ammo never entered, "loops forever"). Triggers cannot be read back;
+      the mirrored hashes cover them. `parameterCount` is 0 while the rig is inactive: rebuild the param table lazily (`FpBuildParams`).
+    - **Direct weapon switch bug**: `_fpActive` is per doll, not per clone; after `_fpCur` changed it stayed true so the new clone
+      was never `SetActive(true)` (empty hands, arms low, invisible gun). Reset it when `_fpCur` changes. FpAnim packets carry the
+      weapon id (`Remote.Wid`); samples whose id != the current clone's weapon are ignored.
+    - The check-ammo magazine needs no special handling: it is skinned/animated inside the rig (renderer set is identical idle vs
+      check-ammo on the sender); it appears once the clone really plays `Mag-Check-Out/In`.
+    - Dev harness `Debug/DemoInput.cs` (`IBMP_DEMO_INPUT=1` on the SENDER, `IBMP_DEMO_INPUT_SCRIPT="op;op;..."`,
+      `IBMP_DEMO_INPUT_DELAY` s after Player exists, `IBMP_DEMO_INPUT_VERBOSE=1`): injects Input System DELTA events (key bit offset is
+      absolute: byte=bit/8; needs `backgroundBehavior=IgnoreFocus`). Ops `w<sec> cap<tag> say<txt> grant eb<id> holster
+      t/d/u<Action> (e.g. tReload, dActivateAim, tActivateCurrentItem) snap<label> menu addrs`. `eb<id>` = equipmentParent.SetActive +
+      enable only that weapon GameObject: `Player.ActivateWeapon`/quick-slot keys silently do nothing in the autoload state (gate
+      unidentified), the bypass still runs real aim/fire/reload/hold-R logic. `IBMP_FPANIM_LOG=1` logs sender/receiver animator,
+      params and applied states. `IBMP_DEMO_NEAR_RX=1` (receiver) parks the doll in front of the camera.
 - Soldier fallback: template =
   `NPC_Soldier_Pistol`, found via `Resources.FindObjectsOfTypeAll` after `Resources.LoadAll("")`.
 - The prefab bundles two sibling rigs (`Mutant_3` and `Soldier_Pistol_Rigged`). Select the animator whose

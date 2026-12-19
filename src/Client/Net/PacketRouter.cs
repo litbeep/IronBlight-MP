@@ -75,8 +75,36 @@ namespace IronBlightMP.Net
                 {
                     int shotCount = reader.GetInt();
                     bool aiming = reader.GetBool();
-                    log($"REMOTE peer {peerId} fired — shot #{shotCount} (aiming={aiming})");
-                    Sync.PlayerSync.ShowMuzzleFlash(peerId);
+                    int shotSrc = reader.AvailableBytes >= 4 ? reader.GetInt() : -1;
+                    // -1 = unset (0 is a valid peer key). The host never trusts a client-sent key.
+                    int shotKey = (!isHost && shotSrc >= 0) ? shotSrc : peerId;
+                    log($"REMOTE peer {shotKey} fired — shot #{shotCount} (aiming={aiming})");
+                    Sync.PlayerSync.ShowMuzzleFlash(shotKey);
+                    if (isHost) CoopNet.RelayShot(shotCount, aiming, shotKey, peerId);
+                    break;
+                }
+                case PacketType.WeaponState:
+                {
+                    byte wid = reader.GetByte();
+                    ushort wflags = reader.GetUShort();
+                    byte wattach = reader.GetByte();
+                    int wsrc = reader.AvailableBytes >= 4 ? reader.GetInt() : -1;
+                    int wkey = (!isHost && wsrc >= 0) ? wsrc : peerId;
+                    Sync.WeaponSync.ApplyRemote(wkey, wid, wflags, wattach);
+                    if (isHost) CoopNet.SendWeaponState(wid, wflags, wattach, wkey, peerId);
+                    break;
+                }
+                case PacketType.FpAnim:
+                {
+                    byte fwid = reader.GetByte();
+                    int fsrc = reader.GetInt();
+                    int fkey = (!isHost && fsrc >= 0) ? fsrc : peerId;
+                    var fa = Sync.FpAnimSync.Read(reader);
+                    if (fa != null)
+                    {
+                        Sync.FpAnimSync.ApplyRemote(fkey, fwid, fa);
+                        if (isHost) CoopNet.RelayFpAnim(fwid, fa, fkey, peerId);
+                    }
                     break;
                 }
                 case PacketType.PlayerTransform:

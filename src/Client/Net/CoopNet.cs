@@ -171,8 +171,44 @@ namespace IronBlightMP.Net
         {
             if (!_running) return;
             var w = new NetDataWriter();
-            w.Put((byte)PacketType.PlayerShot); w.Put(shotCount); w.Put(aiming);
+            w.Put((byte)PacketType.PlayerShot); w.Put(shotCount); w.Put(aiming); w.Put(-1);
             Either(w, true);
+        }
+
+        /// <summary>Host relay of a client's shot to the OTHER clients, stamped with the shooter's key.</summary>
+        public static void RelayShot(int shotCount, bool aiming, int sourceKey, int exceptPeerId)
+        {
+            if (!_running) return;
+            var w = new NetDataWriter();
+            w.Put((byte)PacketType.PlayerShot); w.Put(shotCount); w.Put(aiming); w.Put(sourceKey);
+            Deliver(w, true, exceptPeerId);
+        }
+
+        public static void SendWeaponState(byte id, ushort flags, byte attach, int sourceKey = -1, int exceptPeerId = -1)
+        {
+            if (!_running) return;
+            var w = new NetDataWriter();
+            w.Put((byte)PacketType.WeaponState); w.Put(id); w.Put(flags); w.Put(attach); w.Put(sourceKey);
+            Deliver(w, true, exceptPeerId);
+        }
+
+        public static void BeginFpAnim(NetDataWriter w, byte wid, int sourceKey, byte n)
+        {
+            w.Put((byte)PacketType.FpAnim); w.Put(wid); w.Put(sourceKey); w.Put(n);
+        }
+
+        public static void SendFpAnimPacket(NetDataWriter w)
+        {
+            if (!_running) return;
+            Either(w, false);   // ~15 Hz sample stream: unreliable, the next one supersedes it
+        }
+
+        public static void RelayFpAnim(byte wid, IronBlightMP.Sync.FpAnimSync.AnimSample[] a, int sourceKey, int exceptPeerId)
+        {
+            if (!_running) return;
+            var w = new NetDataWriter();
+            IronBlightMP.Sync.FpAnimSync.Write(w, wid, sourceKey, a);
+            Deliver(w, false, exceptPeerId);
         }
 
         public static void SendLocalTransform(float x, float y, float z, float yaw, byte stance = 0, float pitch = 0f)

@@ -194,6 +194,9 @@ public class ModEntry : MelonMod
         CoopNet.Poll();
         PlayerSync.Tick();            // broadcast our transform
         PlayerSync.UpdateAvatars();   // interpolate remote avatars
+        Sync.FpRigProbe.Tick();
+        Sync.WeaponSync.Tick();       // poll + broadcast the equipped weapon (state/flags/attachments)
+        Debugging.DemoInput.Tick();   // IBMP_DEMO_INPUT=1: scripted real-input harness (dev)
         Sync.LocalShadowSync.Tick();  // invisible shadow-caster body so you see your OWN shadow
         PlayerSync.PruneDisconnected(); // drop avatars of peers who left/crashed (+ "left" notice)
         if (System.Environment.GetEnvironmentVariable("IBMP_NO_FLASHLIGHT") != "1")

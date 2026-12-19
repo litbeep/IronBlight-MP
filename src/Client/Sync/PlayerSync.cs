@@ -27,6 +27,7 @@ namespace IronBlightMP.Sync
             public float SmoothSpeed;
             public bool IsPlayerModel;                 // first-person player-body clone (else soldier)
             public PlayerBodyModel.Driver Driver;      // drives the `Player` controller (player model only)
+            public DollWeaponRig Weapon;               // held weapon + arm IK (player model only)
 
             // Weapon & shot effects
             public Transform MuzzleTransform;
@@ -224,6 +225,7 @@ namespace IronBlightMP.Sync
                 stance |= StanceMoving;
             }
 
+            if (WeaponSync.DemoActive) { pitch = WeaponSync.DemoPitch(); yaw += WeaponSync.DemoYaw(); }
             CoopNet.SendLocalTransform(pos.x, pos.y, pos.z, yaw, stance, pitch);
         }
 
@@ -239,7 +241,12 @@ namespace IronBlightMP.Sync
             {
                 a = new Avatar();
                 a.Go = CreateDoll(key, out a.Animator, out a.IsPlayerModel);
-                if (a.IsPlayerModel && a.Animator != null) a.Driver = new PlayerBodyModel.Driver(a.Animator);
+                if (a.IsPlayerModel && a.Animator != null)
+                {
+                    a.Driver = new PlayerBodyModel.Driver(a.Animator);
+                    try { a.Weapon = new DollWeaponRig(a.Animator.transform, a.Go.transform, key); }
+                    catch (Exception e) { MelonLogger.Warning("[weapon] rig init failed: " + e.Message); }
+                }
                 _avatars[key] = a;
                 a.Go.transform.position = pos;
                 a.Go.transform.rotation = Quaternion.Euler(0f, yaw, 0f);
@@ -320,6 +327,8 @@ namespace IronBlightMP.Sync
             if (_avatars.TryGetValue(key, out Avatar a) && a.Go != null)
                 UnityEngine.Object.Destroy(a.Go);
             _avatars.Remove(key);
+            WeaponSync.Forget(key);
+            FpAnimSync.Forget(key);
             _knownPeers.Remove(key);           // allow a fresh "joined" if they reconnect
             _seenAt.Remove(key);
             if (wasAnnounced)                  // only say "left" if we ever announced their "joined"
@@ -353,6 +362,8 @@ namespace IronBlightMP.Sync
         public static void ResetSession()
         {
             ClearAvatars();
+            WeaponSync.Reset();
+            FpAnimSync.Reset();
             _knownPeers.Clear();
             _peerNames.Clear();
             _seenAt.Clear();
@@ -381,6 +392,7 @@ namespace IronBlightMP.Sync
                 if (a.Go == null) continue;
                 var tr = a.Go.transform;
 
+                if ((WeaponSync.DemoActive || Debugging.DemoInput.NearRx) && DemoNear) DemoPlaceNear(a);
                 Vector3 prevPos = tr.position;
                 tr.position = Vector3.Lerp(tr.position, a.TargetPos, dt * 12f);
                 tr.rotation = Quaternion.Slerp(tr.rotation, Quaternion.Euler(0f, a.TargetYaw, 0f), dt * 12f);
@@ -455,6 +467,27 @@ namespace IronBlightMP.Sync
             }
         }
 
+        // Dev (IBMP_DEMO_WEAPON=1, receiver side): park the doll in front of our own camera so it can be inspected.
+        // IBMP_DEMO_NEAR=0 disables, IBMP_DEMO_DIST=<m> (default 2.4).
+        private static readonly bool DemoNear = Environment.GetEnvironmentVariable("IBMP_DEMO_NEAR") != "0";
+        private static void DemoPlaceNear(Avatar a)
+        {
+            var cam = Camera.main; var p = Player.instance;
+            if (cam == null || p == null) return;
+            float dist = 2.4f;
+            if (float.TryParse(Environment.GetEnvironmentVariable("IBMP_DEMO_DIST"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float dv)) dist = dv;
+            Vector3 f = cam.transform.forward; f.y = 0f;
+            if (f.sqrMagnitude < 1e-4f) return;
+            f.Normalize();
+            Vector3 feet = p.transform.position;
+            var cc = p.GetComponent<CharacterController>();
+            if (cc != null) feet.y += (cc.center.y - cc.height * 0.5f) * p.transform.lossyScale.y;
+            Vector3 pos = cam.transform.position + f * dist; pos.y = feet.y;
+            float yawFace = cam.transform.eulerAngles.y + 180f;       // facing the camera
+            a.TargetPos = pos; a.Go.transform.position = pos;
+            a.TargetYaw = yawFace + WeaponSync.DemoYaw() - 0f;
+        }
+
         private static void DriveAnimatorLocomotion(Animator anim, float animSpeed)
         {
             if (anim == null) return;
@@ -511,7 +544,19 @@ namespace IronBlightMP.Sync
             {
                 if (a.Go == null || a.Driver == null) continue;
                 try { a.Driver.RestoreBoneScale(); a.Driver.GroundFeet(Time.deltaTime); } catch (Exception) { }
+                if (a.Weapon != null)
+                {
+                    try { a.Weapon.LateTick(Time.deltaTime, a.Pitch); FollowMuzzle(a); }
+                    catch (Exception e) { MelonLogger.Warning("[weapon] LateTick: " + e.Message); }
+                }
             }
+        }
+
+        /// <summary>Keep the muzzle-flash anchor on the held gun's barrel tip while a gun is shown.</summary>
+        private static void FollowMuzzle(Avatar a)
+        {
+            if (a.Weapon == null || a.MuzzleTransform == null || !a.Weapon.GunVisible || a.Weapon.Muzzle == null) return;
+            a.MuzzleTransform.SetPositionAndRotation(a.Weapon.Muzzle.position, a.Weapon.Muzzle.rotation);
         }
 
         /// <summary>Destroy all avatars — call on scene load so they respawn in the new scene.</summary>
@@ -617,6 +662,7 @@ namespace IronBlightMP.Sync
             }
 
             EnsureAvatarEffects(a);
+            if (a.Weapon != null) { a.Weapon.OnShot(); FollowMuzzle(a); }
 
             // 1. Play Muzzle Flash particle systems
             if (a.ClonedMuzzleFlash != null)
@@ -643,7 +689,10 @@ namespace IronBlightMP.Sync
 
             // 4. Play gunshot audio via AudioManager
             Vector3 soundPos = a.MuzzleTransform != null ? a.MuzzleTransform.position : a.Go.transform.position;
-            string soundName = !string.IsNullOrEmpty(a.CachedGunshotSound)
+            string weaponSound = null;
+            if (WeaponSync.TryGetRemote(peerId, out var wst)) weaponSound = WeaponSync.GunshotSoundFor(wst.Id, wst.Attach);
+            string soundName = !string.IsNullOrEmpty(weaponSound) ? weaponSound
+                : !string.IsNullOrEmpty(a.CachedGunshotSound)
                 ? a.CachedGunshotSound
                 : (AudioManager.instance != null ? FindGunshotSoundName(AudioManager.instance) : "7.62×25mm Pistol");
 

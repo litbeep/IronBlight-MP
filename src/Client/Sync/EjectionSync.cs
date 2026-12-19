@@ -131,6 +131,8 @@ namespace IronBlightMP.Sync
                     // engine and leaves us with a fake-null cached reference. Only base prefab
                     // assets (which never carry the "(Clone)" suffix) are stable to cache.
                     if (n.IndexOf("(Clone)", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+                    // Skip our own IBMP_* objects (cloned doll guns carry parts like "PP-91_Magazine_20").
+                    try { var rt = go.transform.root; if (rt != null && rt.name.StartsWith("IBMP_", StringComparison.Ordinal)) continue; } catch { continue; }
 
                     if (_cachedShotgunShell == null && (n.Equals("Empty Shell - Shotgun", StringComparison.OrdinalIgnoreCase) || (n.Contains("Empty Shell", StringComparison.OrdinalIgnoreCase) && n.Contains("Shotgun", StringComparison.OrdinalIgnoreCase))))
                     {

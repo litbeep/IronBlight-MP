@@ -80,7 +80,7 @@ namespace IronBlightMP.Debugging
             SetOpen(!IsOpen);
         }
 
-        public static void SetOpen(bool open)
+        internal static void SetOpen(bool open)
         {
             if (IsOpen == open) return;
             IsOpen = open;
@@ -692,7 +692,7 @@ namespace IronBlightMP.Debugging
         }
 
         // Resolve a weapon id to its live Gun on click (never per-frame).
-        private static Gun ResolveGun(string weaponId)
+        internal static Gun ResolveGun(string weaponId)
         {
             var inv = PlayerInventory.instance;
             if (inv == null) return null;
@@ -904,7 +904,7 @@ namespace IronBlightMP.Debugging
             SetStatus($"Granted {gun.name} to inventory.");
         }
 
-        private static void EquipWeapon(Gun gun, string weaponId)
+        internal static void EquipWeapon(Gun gun, string weaponId)
         {
             GrantWeapon(gun);
             var p = Player.instance;
@@ -922,7 +922,7 @@ namespace IronBlightMP.Debugging
             }
         }
 
-        private static void GrantAllWeapons()
+        internal static void GrantAllWeapons()
         {
             var inv = PlayerInventory.instance;
             if (inv == null) return;

@@ -51,6 +51,7 @@ namespace IronBlightMP.Sync
             MelonLogger.Msg($"[sync] local shot (shotCount={__instance.shotCount}, aiming={__instance.isAiming}, shootLayersMask={__instance.shootLayers.value})");
 
             // Broadcast the shot event (for muzzle flash & remote audio)
+            WeaponSync.FlushBeforeShot();
             CoopNet.ReportLocalShot(__instance.shotCount, __instance.isAiming);
 
             // Replicate bullet impact decal on walls/surfaces and ensure avatar hits
