@@ -17,10 +17,27 @@
 
 .PARAMETER Autoload
   Auto-continue into the latest save on both instances (default on). Pass -Autoload:$false to disable.
+
+.PARAMETER Hidden
+  Start both instances on a hidden Windows desktop (scripts/hidden-desktop.ps1) so they never take the keyboard focus or
+  mouse pointer. Windows are not positioned; each renders at -Width x -Height. Capture them with
+  scripts/capture-windows.ps1 -Desktop <name>. Use this for automated test runs.
+
+.PARAMETER Desktop
+  Name of the hidden desktop (default ibmp_tests).
 #>
 param(
     [int]$Port = 9050,
-    [bool]$Autoload = $true
+    [bool]$Autoload = $true,
+    # Dev overrides: game copies other than the ones in IronBlightMP.local.props, and extra per-role IBMP_* env vars.
+    [string]$HostDir = '',
+    [string]$ClientDir = '',
+    [hashtable]$HostEnv = @{},
+    [hashtable]$ClientEnv = @{},
+    [switch]$Hidden,
+    [string]$Desktop = 'ibmp_tests',
+    [int]$Width = 1280,
+    [int]$Height = 800
 )
 
 $ErrorActionPreference = 'Stop'
@@ -32,8 +49,8 @@ if (-not (Test-Path $propsPath)) {
     throw "Missing $propsPath - copy IronBlightMP.local.props.example to IronBlightMP.local.props and set IronBlightDir / IronBlightDir2."
 }
 $props     = ([xml](Get-Content -Raw $propsPath)).Project.PropertyGroup
-$hostDir   = "$($props.IronBlightDir)".Trim()
-$clientDir = "$($props.IronBlightDir2)".Trim()
+$hostDir   = if ($HostDir)   { $HostDir }   else { "$($props.IronBlightDir)".Trim() }
+$clientDir = if ($ClientDir) { $ClientDir } else { "$($props.IronBlightDir2)".Trim() }
 if (-not $hostDir -or -not $clientDir) { throw "IronBlightDir and IronBlightDir2 must both be set in $propsPath for a two-instance launch." }
 foreach ($d in @($hostDir, $clientDir)) {
     if (-not (Test-Path (Join-Path $d 'MelonLoader'))) { throw "No MelonLoader install in $d" }
@@ -79,11 +96,21 @@ $halfW = [int]($wa.Width / 2)
 function Start-Instance {
     param([string]$Dir, [hashtable]$EnvVars)
     foreach ($k in $EnvVars.Keys) { Set-Item "Env:$k" $EnvVars[$k] }
+    $extra = if ($EnvVars.ContainsKey('IBMP_MODE') -and $EnvVars['IBMP_MODE'] -eq 'host') { $HostEnv } else { $ClientEnv }
+    foreach ($k in $extra.Keys) { Set-Item "Env:$k" "$($extra[$k])" }
     # Remove IBMP_HOST for the host role so a stale value doesn't leak in.
     if (-not $EnvVars.ContainsKey('IBMP_HOST')) { Remove-Item Env:IBMP_HOST -ErrorAction SilentlyContinue }
     # Force windowed so the window can be positioned (fullscreen windows can't be moved).
     $unityArgs = @('-screen-fullscreen', '0')
-    return Start-Process -FilePath (Join-Path $Dir $exeName) -WorkingDirectory $Dir -ArgumentList $unityArgs -PassThru
+    if ($Hidden) {
+        $line = '"{0}" -screen-fullscreen 0 -screen-width {1} -screen-height {2}' -f (Join-Path $Dir $exeName), $Width, $Height
+        $procId = Start-OnHiddenDesktop -CommandLine $line -WorkDir $Dir -Desktop $Desktop
+        $proc = Get-Process -Id $procId
+    } else {
+        $proc = Start-Process -FilePath (Join-Path $Dir $exeName) -WorkingDirectory $Dir -ArgumentList $unityArgs -PassThru
+    }
+    foreach ($k in $extra.Keys) { Remove-Item "Env:$k" -ErrorAction SilentlyContinue }   # don't leak role-specific vars to the next instance
+    return $proc
 }
 
 function Move-WhenReady {
@@ -112,6 +139,27 @@ function Move-WhenReady {
 
 $autoVal = if ($Autoload) { '1' } else { '0' }
 
+if ($Hidden) {
+    . (Join-Path $PSScriptRoot 'hidden-desktop.ps1')
+    # Hold a handle on the desktop until both game windows exist, so it can't vanish before their GUI threads attach.
+    $keeper = [IbmpHiddenDesktop]::CreateDesktop($Desktop, [IntPtr]::Zero, [IntPtr]::Zero, 0, 0x10000000, [IntPtr]::Zero)
+    if ($keeper -eq [IntPtr]::Zero) { throw "Could not make the hidden desktop '$Desktop'." }
+}
+
+function Wait-HiddenWindow {
+    param([System.Diagnostics.Process]$Proc, [string]$Label)
+    $deadline = (Get-Date).AddSeconds(90)
+    while ((Get-Date) -lt $deadline) {
+        $Proc.Refresh()
+        if ($Proc.HasExited) { Write-Warning "$Label exited (code $($Proc.ExitCode))."; return }
+        if (Get-HiddenDesktopWindows -Desktop $Desktop | Where-Object { $_.ProcessId -eq $Proc.Id -and $_.Class -eq 'UnityWndClass' }) {
+            Write-Host "$Label window is up on hidden desktop '$Desktop' (pid $($Proc.Id))."; return
+        }
+        Start-Sleep -Milliseconds 500
+    }
+    Write-Warning "$Label Unity window never appeared on '$Desktop'."
+}
+
 Write-Host "Launching HOST (left)  from $hostDir  on port $Port ..."
 $hostProc = Start-Instance -Dir $hostDir -EnvVars @{
     IBMP_MODE = 'host'; IBMP_PORT = "$Port"; IBMP_AUTOLOAD = $autoVal; IBMP_DEBUG = '1'
@@ -124,7 +172,14 @@ $clientProc = Start-Instance -Dir $clientDir -EnvVars @{
     IBMP_MODE = 'client'; IBMP_HOST = '127.0.0.1'; IBMP_PORT = "$Port"; IBMP_AUTOLOAD = $autoVal; IBMP_DEBUG = '1'
 }
 
+if ($Hidden) {
+    Wait-HiddenWindow -Proc $hostProc -Label 'HOST'
+    Wait-HiddenWindow -Proc $clientProc -Label 'CLIENT'
+    [void][IbmpHiddenDesktop]::CloseDesktop($keeper)
+    Write-Host "HOST pid $($hostProc.Id), CLIENT pid $($clientProc.Id). Stop them with Stop-Process -Id <pid>."
+} else {
 Move-WhenReady -Proc $hostProc   -X $wa.X            -Y $wa.Y -W $halfW              -H $wa.Height -Label 'HOST'
 Move-WhenReady -Proc $clientProc -X ($wa.X + $halfW) -Y $wa.Y -W ($wa.Width - $halfW) -H $wa.Height -Label 'CLIENT'
+}
 
 Write-Host 'Both instances launched.'
