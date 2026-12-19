@@ -75,11 +75,13 @@ namespace IronBlightMP.Sync
 
         internal static uint FnvSlotItem(uint slotHash) => FnvHash(slotHash, "item");
 
-        internal static bool IsSkippedName(string name)
+        internal static bool IsSkippedName(string name, bool underRootC = false)
         {
             if (string.IsNullOrEmpty(name)) return false;
-            return name.StartsWith("Binding", StringComparison.Ordinal) || name == "Gamepad Icons"
-                || name.StartsWith("Arms_", StringComparison.Ordinal);   // the journal's first-person arms
+            if (name.StartsWith("Binding", StringComparison.Ordinal) || name == "Gamepad Icons") return true;
+            if (name.StartsWith("Arms_", StringComparison.Ordinal))
+                return !(underRootC && name == "Arms_Rig");   // allow Arms_Rig under root C only; keep Arms_Mesh* and any Arms_* under A/B skipped
+            return false;
         }
 
         // ---------------------------------------------------------------- rate-limited logging
@@ -153,6 +155,8 @@ namespace IronBlightMP.Sync
             public uint Hash;
             public bool Skip;
             public bool IsRoot;
+            public bool UnderRootC;
+            public InventoryPiece Piece;   // direct children of the pack root only
             public Node[] Children;
             public Renderer R;
             public SpriteRenderer S;
@@ -192,6 +196,7 @@ namespace IronBlightMP.Sync
         private static Node _rootNodeA;
         private static Node _rootNodeB;
         private static Node _rootNodeC;
+        private static InventoryPiece _pieceB, _pieceC;
 
         private static bool _hasSentHeader;
         private static Vector3 _lastFeet;
@@ -221,16 +226,17 @@ namespace IronBlightMP.Sync
             _hasSentHeader = false;
         }
 
-        private static Node CreateNode(Transform t, uint hash, bool isRoot, bool inItemModel)
+        private static Node CreateNode(Transform t, uint hash, bool isRoot, bool inItemModel, bool underRootC)
         {
             string name = t.name;
-            bool skip = !isRoot && IsSkippedName(name);
+            bool skip = !isRoot && IsSkippedName(name, underRootC);
             var n = new Node
             {
                 T = t,
                 Hash = hash,
                 Skip = skip,
                 IsRoot = isRoot,
+                UnderRootC = underRootC,
                 LastSlotItem = "",
                 LastSlotKey = -1,
             };
@@ -265,7 +271,7 @@ namespace IronBlightMP.Sync
                 if (n.PageHost && IsSpawnedName(cname)) continue;   // journal page: dynamic, see Walk
                 _ordScratch.TryGetValue(cname, out int ord);
                 _ordScratch[cname] = ord + 1;
-                arr.Add(CreateNode(c, FnvChild(n.Hash, cname, ord), isRoot: false, inItemModel: inItemModel));
+                arr.Add(CreateNode(c, FnvChild(n.Hash, cname, ord), isRoot: false, inItemModel: inItemModel, underRootC: n.UnderRootC));
             }
             _ordScratch.Clear();
             n.Children = arr.ToArray();
@@ -371,7 +377,8 @@ namespace IronBlightMP.Sync
                 return;
             }
 
-            bool active = n.T.gameObject.activeSelf;
+            // A piece its owner cannot see is sent as inactive; peers fade it out.
+            bool active = n.T.gameObject.activeSelf && (n.Piece == null || n.Piece.Visible);
             if (!active)
             {
                 if (full || !n.HasSent || n.LastActive || n.InactiveEpoch != _fullEpoch)
@@ -451,6 +458,11 @@ namespace IronBlightMP.Sync
             Vector3 pos = n.T.localPosition;
             Quaternion rot = n.T.localRotation;
             Vector3 scl = n.T.localScale;
+            if (n.Piece != null && n.Piece.Lift < 1f)
+            {
+                pos = n.T.parent.InverseTransformPoint(n.Piece.LiftedPosition(n.T.position));
+                scl *= n.Piece.Lift;
+            }
             bool trsChanged = needAll
                 || (pos - n.LastPos).sqrMagnitude > PosEpsSq
                 || (!isRotSlot && Quaternion.Angle(rot, n.LastRot) > RotEpsDeg)
@@ -535,7 +547,7 @@ namespace IronBlightMP.Sync
                 if (itemPtr != n.ItemModelPtr || (n.ItemNode != null && n.ItemNode.T == null))
                 {
                     n.ItemModelPtr = itemPtr;
-                    n.ItemNode = itemT != null ? CreateNode(itemT, FnvSlotItem(n.Hash), isRoot: false, inItemModel: true) : null;
+                    n.ItemNode = itemT != null ? CreateNode(itemT, FnvSlotItem(n.Hash), isRoot: false, inItemModel: true, underRootC: false) : null;
                 }
                 if (n.ItemNode != null)
                     Walk(n.ItemNode, full || sendSlot, inItemModel: true);
@@ -546,6 +558,42 @@ namespace IronBlightMP.Sync
                 var ch = n.Children;
                 for (int i = 0; i < ch.Length; i++) Walk(ch[i], full, inItemModel);
             }
+        }
+
+        /// <summary>Decide per piece whether its owner sees it, and lift pieces that the game sinks into the floor.</summary>
+        private static void EvaluatePieces(float floorY, ref RootPose poseB, ref RootPose poseC)
+        {
+            if (_rootNodeA != null && _rootNodeA.Children == null)
+            {
+                BuildChildren(_rootNodeA, inItemModel: false);
+                foreach (var c in _rootNodeA.Children) if (!c.Skip) c.Piece = new InventoryPiece(c.T);
+            }
+            bool haveView = InventoryPiece.BeginTick(floorY);
+            bool any = false;
+            if (_rootNodeA != null)
+            {
+                foreach (var c in _rootNodeA.Children)
+                {
+                    if (c.Piece == null) continue;
+                    if (haveView) c.Piece.Evaluate(); else c.Piece.Visible = true;
+                    any |= c.Piece.Visible;
+                }
+                // Pieces without a mesh are the pack's lights: on while anything is seen.
+                foreach (var c in _rootNodeA.Children) if (c.Piece != null && !c.Piece.HasMesh) c.Piece.Visible = any;
+            }
+            if (haveView)
+            {
+                EvaluateRoot(_pieceB, ref poseB);
+                EvaluateRoot(_pieceC, ref poseC);
+            }
+        }
+
+        private static void EvaluateRoot(InventoryPiece piece, ref RootPose pose)
+        {
+            if (piece == null || !pose.Present) return;
+            piece.Evaluate();
+            pose.Present = piece.Visible;
+            if (piece.Lift < 1f) { pose.Pos = piece.LiftedPosition(pose.Pos); pose.Scale *= piece.Lift; }
         }
 
         /// <summary>Poll local 3D inventory open state and stream diffs at 15 Hz while open.</summary>
@@ -601,9 +649,11 @@ namespace IronBlightMP.Sync
                     _cachedPtrB = ptrB;
                     _cachedPtrC = ptrC;
                     _pageHostPtr = rsw != null && rsw.readableParent != null ? rsw.readableParent.Pointer : IntPtr.Zero;
-                    _rootNodeA = CreateNode(rootA.transform, RootSeedA, isRoot: true, inItemModel: false);
-                    _rootNodeB = rootB != null ? CreateNode(rootB.transform, RootSeedB, isRoot: true, inItemModel: false) : null;
-                    _rootNodeC = rootC != null ? CreateNode(rootC.transform, RootSeedC, isRoot: true, inItemModel: false) : null;
+                    _rootNodeA = CreateNode(rootA.transform, RootSeedA, isRoot: true, inItemModel: false, underRootC: false);
+                    _rootNodeB = rootB != null ? CreateNode(rootB.transform, RootSeedB, isRoot: true, inItemModel: false, underRootC: false) : null;
+                    _rootNodeC = rootC != null ? CreateNode(rootC.transform, RootSeedC, isRoot: true, inItemModel: false, underRootC: true) : null;
+                    _pieceB = rootB != null ? new InventoryPiece(rootB.transform) : null;
+                    _pieceC = rootC != null ? new InventoryPiece(rootC.transform) : null;
                     cacheRebuilt = true;
                 }
 
@@ -618,6 +668,7 @@ namespace IronBlightMP.Sync
                 RootPose poseA = ReadRootPose(packOpen ? rootA : null);
                 RootPose poseB = ReadRootPose(packOpen ? rootB : null);
                 RootPose poseC = ReadRootPose(rootC);
+                EvaluatePieces(feet.y, ref poseB, ref poseC);
 
                 _recWriter.Reset();
                 _recCount = 0;
@@ -981,7 +1032,8 @@ namespace IronBlightMP.Sync
                     }
                     else if (_visuals.TryGetValue(key, out var vis))
                     {
-                        vis.Hide();
+                        // Closed: let it fade out where it stands. Gone or in another scene: hide at once.
+                        if (!pack.Open && !SceneSync.Apart && PlayerSync.FindAvatar(key) != null) vis.FadeOut(dt); else vis.Hide();
                     }
                 }
             }
@@ -989,6 +1041,19 @@ namespace IronBlightMP.Sync
             {
                 WarnRateLimited("UpdateVisuals failed: " + e.Message);
             }
+        }
+
+        /// <summary>
+        /// Expose the cloned journal's arm bones for <paramref name="key"/> while the pack is open,
+        /// root C is present, and the clone is shown and alive.
+        /// </summary>
+        public static bool TryGetJournalArms(int key, out DollInventory.JournalArms arms)
+        {
+            arms = null;
+            if (Disabled) return false;
+            if (!_packs.TryGetValue(key, out var pack) || !pack.Open || !pack.RootC.Present) return false;
+            if (!_visuals.TryGetValue(key, out var vis) || vis == null) return false;
+            return vis.TryGetJournalArms(out arms);
         }
 
         public static void Forget(int key)

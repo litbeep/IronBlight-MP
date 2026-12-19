@@ -27,6 +27,7 @@ namespace IronBlightMP.Sync
             public bool IsRotatingSlotA;
             public bool WasActive;
             public bool HasApplied;
+            public PieceFader Piece;   // direct children of root A: shown and hidden with a fade
 
             public string LastText;
             public string LastSpriteName;
@@ -52,11 +53,47 @@ namespace IronBlightMP.Sync
             public readonly List<uint> ModelHashes = new List<uint>();
         }
 
+        /// <summary>Cached Transform references for the journal clone's Arms_Rig bones (built once with cloneC).</summary>
+        internal sealed class JournalArms
+        {
+            public Transform Rig;
+            public Transform UpperL, ForeL, HandL, MidL, ThumbL;
+            public Transform UpperR, ForeR, HandR, MidR, ThumbR;
+            // Fixed 5-slot order: 0=Thumb, 1=Index, 2=Middle, 3=Ring, 4=Pinky (null entry if missing)
+            public Transform[][] FingL;
+            public Transform[][] FingR;
+
+            public bool HasLeft => UpperL != null && ForeL != null && HandL != null;
+            public bool HasRight => UpperR != null && ForeR != null && HandR != null;
+            public bool IsAlive => Rig != null && (HasLeft || HasRight);
+        }
+
+        private static readonly string[] JournalFingerNames = { "Thumb", "Index", "Middle", "Ring", "Pinkie" };
+        private static readonly string[] JournalFingerAltNames = { null, null, null, null, "Pinky" };
+
+        /// <summary>The doll's arms are shorter than the first-person ones: bring the journal closer (camera axes, metres) so the
+        /// left elbow can bend behind the board instead of the forearm piercing it. IBMP_JOURNAL_OFF="x,y,z" overrides.</summary>
+        private static readonly Vector3 JournalOffset = ReadJournalOffset(new Vector3(0f, -0.03f, -0.30f));
+        /// <summary>The pack makes the player crouch and lean over it, which already brings the shoulder closer.</summary>
+        private static readonly Vector3 JournalOffsetCrouched = ReadJournalOffset(new Vector3(0f, 0f, -0.09f));
+        private static Vector3 ReadJournalOffset(Vector3 def)
+        {
+            if (DollWeaponRig.JournalHandsDisabled) return Vector3.zero;
+            var p = (Environment.GetEnvironmentVariable("IBMP_JOURNAL_OFF") ?? "").Split(',');
+            var inv = System.Globalization.CultureInfo.InvariantCulture; var fl = System.Globalization.NumberStyles.Float;
+            if (p.Length == 3 && float.TryParse(p[0], fl, inv, out float x) && float.TryParse(p[1], fl, inv, out float y)
+                && float.TryParse(p[2], fl, inv, out float z)) return new Vector3(x, y, z);
+            return def;
+        }
+
         private readonly int _key;
         private GameObject _holder;
         private Transform _rootA;
         private Transform _rootB;
         private Transform _rootC;        // journal clipboard; null when the scene had none at build time
+        private JournalArms _journalArms;
+        private readonly List<PieceFader> _pieces = new List<PieceFader>();
+        private PieceFader _pieceB, _pieceC;
         private string _pageHostName;    // name of ReadableSwapper.readableParent (set only while registering root C)
         private bool _shown;
         private float _nextBuildRetry;
@@ -150,13 +187,13 @@ namespace IronBlightMP.Sync
                 PurgeSlotItemModels(cloneB);
 
                 // 2. Hash-walk all nodes (active or not) without descending into slots; capture slot metadata.
-                WalkRegisterChildren(cloneA.transform, InventorySync.RootSeedA, underRootA: true, recordHashes: null, scanSlots: true);
-                WalkRegisterChildren(cloneB.transform, InventorySync.RootSeedB, underRootA: false, recordHashes: null, scanSlots: true);
+                WalkRegisterChildren(cloneA.transform, InventorySync.RootSeedA, underRootA: true, underRootC: false, recordHashes: null, scanSlots: true);
+                WalkRegisterChildren(cloneB.transform, InventorySync.RootSeedB, underRootA: false, underRootC: false, recordHashes: null, scanSlots: true);
 
                 if (cloneC != null)
                 {
                     _pageHostName = rsw.readableParent != null ? rsw.readableParent.name : null;
-                    WalkRegisterChildren(cloneC.transform, InventorySync.RootSeedC, underRootA: false, recordHashes: null, scanSlots: true);
+                    WalkRegisterChildren(cloneC.transform, InventorySync.RootSeedC, underRootA: false, underRootC: true, recordHashes: null, scanSlots: true);
                     _pageHostName = null;
                 }
 
@@ -176,9 +213,14 @@ namespace IronBlightMP.Sync
                 _rootA = cloneA.transform;
                 _rootB = cloneB.transform;
                 _rootC = cloneC != null ? cloneC.transform : null;
+                _journalArms = _rootC != null ? CacheJournalArms(_rootC) : null;
                 _shown = false;
+                foreach (var nr in _nodes.Values)
+                    if (nr.T != null && nr.T.parent == _rootA) _pieces.Add(nr.Piece = new PieceFader(nr.T));
+                _pieces.Add(_pieceB = new PieceFader(_rootB));
+                if (_rootC != null) _pieces.Add(_pieceC = new PieceFader(_rootC));
 
-                MelonLogger.Msg($"[inv] built remote inventory for peer {_key}: nodes={_nodes.Count} slots={_slots.Count} stripped={stripped}");
+                MelonLogger.Msg($"[inv] built remote inventory for peer {_key}: nodes={_nodes.Count} slots={_slots.Count} stripped={stripped} journalArms={_journalArms != null}");
                 return true;
             }
             catch (Exception e)
@@ -208,7 +250,7 @@ namespace IronBlightMP.Sync
             }
         }
 
-        private void WalkRegisterChildren(Transform parent, uint parentHash, bool underRootA, List<uint> recordHashes, bool scanSlots)
+        private void WalkRegisterChildren(Transform parent, uint parentHash, bool underRootA, bool underRootC, List<uint> recordHashes, bool scanSlots)
         {
             int count = parent.childCount;
             if (count == 0) return;
@@ -228,14 +270,14 @@ namespace IronBlightMP.Sync
             _ordScratch.Clear();
 
             for (int i = 0; i < count; i++)
-                RegisterSubtree(children[i], hashes[i], underRootA, recordHashes, scanSlots);
+                RegisterSubtree(children[i], hashes[i], underRootA, underRootC, recordHashes, scanSlots);
         }
 
-        private void RegisterSubtree(Transform t, uint hash, bool underRootA, List<uint> recordHashes, bool scanSlots)
+        private void RegisterSubtree(Transform t, uint hash, bool underRootA, bool underRootC, List<uint> recordHashes, bool scanSlots)
         {
             if (t == null) return;
 
-            bool skipped = InventorySync.IsSkippedName(t.name);
+            bool skipped = InventorySync.IsSkippedName(t.name, underRootC);
             if (skipped && t.gameObject.activeSelf)
                 t.gameObject.SetActive(false);
 
@@ -249,7 +291,7 @@ namespace IronBlightMP.Sync
                     if (InventorySync.IsSpawnedName(t.GetChild(i).name)) UnityEngine.Object.DestroyImmediate(t.GetChild(i).gameObject);
                 _nodes[hash] = new NodeRef { Hash = hash, T = t, IsSlot = true, WasActive = t.gameObject.activeSelf };
                 _slots[hash] = new SlotInfo { Hash = hash, SlotTransform = t, ModelParent = t };
-                WalkRegisterChildren(t, hash, underRootA, recordHashes, scanSlots);
+                WalkRegisterChildren(t, hash, underRootA, underRootC, recordHashes, scanSlots);
                 return;
             }
             bool isRotA = isSlot && slot.isRotate && underRootA;
@@ -289,7 +331,7 @@ namespace IronBlightMP.Sync
                 return;
             }
 
-            WalkRegisterChildren(t, hash, underRootA, recordHashes, scanSlots);
+            WalkRegisterChildren(t, hash, underRootA, underRootC, recordHashes, scanSlots);
         }
 
         private static bool IsKeptLightObject(string name) =>
@@ -372,6 +414,11 @@ namespace IronBlightMP.Sync
             {
                 var r = rends[i];
                 if (r == null) continue;
+                if (InventorySync.IsSkippedName(r.name))
+                {
+                    r.enabled = false;
+                    continue;
+                }
                 bool isSprite = r.TryCast<SpriteRenderer>() != null;
                 var tmp = r.GetComponent<TextMeshPro>();
                 bool isTmp = tmp != null;
@@ -379,6 +426,7 @@ namespace IronBlightMP.Sync
                 if (isSprite || isTmp)
                 {
                     r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                    if (isTmp) MakeTextOneSided(tmp);
                     continue;
                 }
                 if (r.TryCast<MeshRenderer>() != null || r.TryCast<SkinnedMeshRenderer>() != null)
@@ -412,6 +460,21 @@ namespace IronBlightMP.Sync
             var fixedMats = new Il2CppReferenceArray<Material>(Math.Max(1, mats != null ? mats.Length : 0));
             for (int i = 0; i < fixedMats.Length; i++) fixedMats[i] = mats != null && i < mats.Length && mats[i] != null ? mats[i] : donor;
             r.sharedMaterials = fixedMats;
+        }
+
+        /// <summary>TMP draws both faces: from behind, the journal's post-it label would float in the air (its paper is one-sided).</summary>
+        private void MakeTextOneSided(TextMeshPro tmp)
+        {
+            var src = tmp.fontSharedMaterial;
+            if (src == null || !src.HasProperty("_CullMode") || src.GetFloat("_CullMode") == 2f) return;
+            int id = src.GetInstanceID();
+            if (!_matCopies.TryGetValue(id, out var copy) || copy == null)
+            {
+                copy = new Material(src);
+                copy.SetFloat("_CullMode", 2f);
+                _matCopies[id] = copy;
+            }
+            tmp.fontSharedMaterial = copy;
         }
 
         /// <summary>Button captions use TMP "... Overlay" shaders, which ignore depth: on a doll they would show through bodies and walls.</summary>
@@ -498,9 +561,11 @@ namespace IronBlightMP.Sync
                 bool remap = Debugging.DemoInput.NearRx && PlayerSync.TryGetAvatarTarget(_key, out avPos, out avYaw);
 
                 float rootT = 1f - Mathf.Exp(-12f * dt);
-                ApplyRootPose(_rootA, p.RootA, ref _haveRootAPose, snap, rootT, remap, p.Feet, p.Yaw, avPos, avYaw);
-                ApplyRootPose(_rootB, p.RootB, ref _haveRootBPose, snap, rootT, remap, p.Feet, p.Yaw, avPos, avYaw);
-                ApplyRootPose(_rootC, p.RootC, ref _haveRootCPose, snap, rootT, remap, p.Feet, p.Yaw, avPos, avYaw);
+                ApplyRootPose(_rootA, null, p.RootA, ref _haveRootAPose, snap, rootT, remap, p.Feet, p.Yaw, avPos, avYaw);
+                ApplyRootPose(_rootB, _pieceB, p.RootB, ref _haveRootBPose, snap, rootT, remap, p.Feet, p.Yaw, avPos, avYaw);
+                var poseC = p.RootC;   // copy: the stored pose must stay as received
+                poseC.Pos += poseC.Rot * (p.RootA.Present ? JournalOffsetCrouched : JournalOffset);
+                ApplyRootPose(_rootC, _pieceC, poseC, ref _haveRootCPose, snap, rootT, remap, p.Feet, p.Yaw, avPos, avYaw);
 
                 // Node states
                 if (snap)
@@ -562,6 +627,13 @@ namespace IronBlightMP.Sync
                     }
                 }
 
+                for (int i = 0; i < _pieces.Count; i++)
+                {
+                    var pc = _pieces[i];
+                    if (pc != _pieceB && pc != _pieceC) pc.Show(pc.NodeActive && p.RootA.Present);   // the journal can outlive the pack
+                    pc.Tick(dt);
+                }
+
                 // Rotating slots under root A: drive local Y rotation with smoothed spin angle
                 if (snap || !_haveSpin)
                 {
@@ -593,6 +665,7 @@ namespace IronBlightMP.Sync
 
         private static void ApplyRootPose(
             Transform root,
+            PieceFader piece,
             InventorySync.RootPose rp,
             ref bool havePose,
             bool snap,
@@ -606,12 +679,12 @@ namespace IronBlightMP.Sync
             if (root == null) return;
             if (!rp.Present)
             {
-                if (root.gameObject.activeSelf) root.gameObject.SetActive(false);
+                if (piece != null) piece.Show(false);
                 havePose = false;
                 return;
             }
 
-            if (!root.gameObject.activeSelf) root.gameObject.SetActive(true);
+            if (piece != null) piece.Show(true); else if (!root.gameObject.activeSelf) root.gameObject.SetActive(true);
 
             Vector3 targetPos = rp.Pos;
             Quaternion targetRot = rp.Rot;
@@ -660,8 +733,8 @@ namespace IronBlightMP.Sync
 
             bool nodeSnap = snap || !nr.HasApplied || !nr.WasActive;
 
-            if (nr.T.gameObject.activeSelf != st.Active)
-                nr.T.gameObject.SetActive(st.Active);
+            if (nr.Piece != null) nr.Piece.NodeActive = st.Active;
+            else if (nr.T.gameObject.activeSelf != st.Active) nr.T.gameObject.SetActive(st.Active);
             nr.WasActive = st.Active;
 
             if (!st.Active)
@@ -760,6 +833,7 @@ namespace IronBlightMP.Sync
                 _nodes.Remove(oh);
             }
             sl.ModelHashes.Clear();
+            for (int i = 0; i < _pieces.Count; i++) _pieces[i].ContentChanged();
 
             if (sl.CurrentModel != null)
             {
@@ -801,7 +875,7 @@ namespace IronBlightMP.Sync
 
                 Strip(inst);
                 uint rootHash = InventorySync.FnvSlotItem(sl.Hash);
-                RegisterSubtree(inst.transform, rootHash, underRootA: sl.UnderRootA, recordHashes: sl.ModelHashes, scanSlots: false);
+                RegisterSubtree(inst.transform, rootHash, underRootA: sl.UnderRootA, underRootC: false, recordHashes: sl.ModelHashes, scanSlots: false);
 
                 inst.transform.SetParent(sl.ModelParent, false);
                 UnityEngine.Object.Destroy(tempHolder);
@@ -926,10 +1000,119 @@ namespace IronBlightMP.Sync
             return null;
         }
 
+        // ---------------------------------------------------------------- journal arms cache & access
+
+        /// <summary>
+        /// Return the cached journal arm bones only while the pack is shown, root C is present and active,
+        /// and the underlying Unity Transforms are still alive.
+        /// </summary>
+        public bool TryGetJournalArms(out JournalArms arms)
+        {
+            arms = null;
+            if (!_shown || _holder == null || !_haveRootCPose || _rootC == null
+                || !_rootC.gameObject.activeInHierarchy || _journalArms == null)
+                return false;
+            if (!_journalArms.IsAlive)
+            {
+                _journalArms = null;
+                return false;
+            }
+            if (!_journalArms.Rig.gameObject.activeInHierarchy)
+                return false;
+            arms = _journalArms;
+            return true;
+        }
+
+        private static JournalArms CacheJournalArms(Transform rootC)
+        {
+            if (rootC == null) return null;
+            Transform rig = rootC.Find("Arms_Rig");
+            if (rig == null)
+            {
+                var all = rootC.GetComponentsInChildren<Transform>(true);
+                for (int i = 0; i < all.Length; i++)
+                {
+                    if (all[i] != null && all[i].name == "Arms_Rig") { rig = all[i]; break; }
+                }
+            }
+            if (rig == null) return null;
+
+            var byName = new Dictionary<string, Transform>();
+            var bones = rig.GetComponentsInChildren<Transform>(true);
+            for (int i = 0; i < bones.Length; i++)
+            {
+                var b = bones[i];
+                if (b != null && !byName.ContainsKey(b.name)) byName[b.name] = b;
+            }
+
+            Transform Find(string n) => byName.TryGetValue(n, out var t) ? t : null;
+
+            Transform handL = Find("Hand_L");
+            Transform handR = Find("Hand_R");
+            var ja = new JournalArms
+            {
+                Rig = rig,
+                UpperL = Find("Upper_Arm_L"),
+                ForeL = Find("Lower_Arm_L"),
+                HandL = handL,
+                MidL = Find("Middle_L.001"),
+                ThumbL = Find("Thumb_L.001"),
+                UpperR = Find("Upper_Arm_R"),
+                ForeR = Find("Lower_Arm_R"),
+                HandR = handR,
+                MidR = Find("Middle_R.001"),
+                ThumbR = Find("Thumb_R.001"),
+                FingL = BuildFingerChains(handL, "L"),
+                FingR = BuildFingerChains(handR, "R"),
+            };
+            return ja.IsAlive ? ja : null;
+        }
+
+        private static Transform[][] BuildFingerChains(Transform hand, string side)
+        {
+            var chains = new Transform[JournalFingerNames.Length][];
+            if (hand == null) return chains;
+            for (int f = 0; f < JournalFingerNames.Length; f++)
+            {
+                string primary = JournalFingerNames[f] + "_" + side + ".001";
+                string alt = JournalFingerAltNames[f] != null ? JournalFingerAltNames[f] + "_" + side + ".001" : null;
+                Transform start = null;
+                for (int ci = 0; ci < hand.childCount; ci++)
+                {
+                    var ch = hand.GetChild(ci);
+                    if (ch == null) continue;
+                    string nm = ch.name;
+                    if (nm == primary || (alt != null && nm == alt)) { start = ch; break; }
+                }
+                if (start == null) continue;
+                var list = new List<Transform>(4);
+                for (var q = start; q != null && list.Count < 5; q = q.childCount > 0 ? q.GetChild(0) : null)
+                    list.Add(q);
+                if (list.Count >= 2) chains[f] = list.ToArray();
+            }
+            return chains;
+        }
+
         // ---------------------------------------------------------------- lifecycle
+
+        /// <summary>The owner closed it: fade what is still showing, then hide.</summary>
+        public void FadeOut(float dt)
+        {
+            if (!_shown) return;
+            bool gone = true;
+            for (int i = 0; i < _pieces.Count; i++)
+            {
+                _pieces[i].Show(false);
+                _pieces[i].Tick(Mathf.Clamp(dt, 0f, 0.1f));
+                gone &= _pieces[i].Gone;
+            }
+            _haveRootCPose = false;   // the hand lets go now, not when the fade ends
+            if (gone) Hide();
+        }
 
         public void Hide()
         {
+            for (int i = 0; i < _pieces.Count; i++) _pieces[i].Clear();
             if (_shown && _holder != null)
                 _holder.SetActive(false);
             _shown = false;
@@ -958,6 +1141,10 @@ namespace IronBlightMP.Sync
             _haveRootBPose = false;
             _haveRootCPose = false;
             _haveSpin = false;
+            for (int i = 0; i < _pieces.Count; i++) _pieces[i].Clear();
+            _pieces.Clear();
+            _pieceB = _pieceC = null;
+            _journalArms = null;
             _nodes.Clear();
             _slots.Clear();
             _rotSlotsA.Clear();

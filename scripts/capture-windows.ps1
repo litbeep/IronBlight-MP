@@ -14,6 +14,7 @@ param(
     [string]$Tag = 'cap',
     [Parameter(Mandatory)] [string]$Out,
     [string]$Desktop = '',
+    [string]$ClientDir = '',     # game copy that counts as "client" (default: IronBlightDir2)
     [string]$OnDesktopLog = ''   # internal: set when re-run on the hidden desktop
 )
 $ErrorActionPreference = 'Stop'
@@ -22,7 +23,7 @@ if ($Desktop -and -not $OnDesktopLog) {
     . (Join-Path $PSScriptRoot 'hidden-desktop.ps1')
     $log = Join-Path ([IO.Path]::GetTempPath()) "ibmp_capture_$PID.txt"
     $pwsh = (Get-Process -Id $PID).Path
-    $line = '"{0}" -NoProfile -ExecutionPolicy Bypass -File "{1}" -Tag "{2}" -Out "{3}" -OnDesktopLog "{4}"' -f $pwsh, $PSCommandPath, $Tag, $Out, $log
+    $line = '"{0}" -NoProfile -ExecutionPolicy Bypass -File "{1}" -Tag "{2}" -Out "{3}" -OnDesktopLog "{4}" -ClientDir "{5}"' -f $pwsh, $PSCommandPath, $Tag, $Out, $log, $ClientDir
     $code = Start-OnHiddenDesktop -CommandLine $line -WorkDir $PSScriptRoot -Desktop $Desktop -Flags 0x08000000 -Wait -TimeoutSec 60
     if (Test-Path $log) { Get-Content $log | Where-Object { $_ -match '\.png$|WARNING|Exception|error' }; Remove-Item $log -Force }
     if ($code -ne 0) { Write-Warning "Capture on desktop '$Desktop' exited with code $code." }
@@ -47,9 +48,8 @@ public static class IbmpCap {
 "@
 }
 
-$clientDir = ''
 $propsPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'IronBlightMP.local.props'
-if (Test-Path $propsPath) { $clientDir = "$(([xml](Get-Content -Raw $propsPath)).Project.PropertyGroup.IronBlightDir2)".Trim() }
+if (-not $ClientDir -and (Test-Path $propsPath)) { $ClientDir = "$(([xml](Get-Content -Raw $propsPath)).Project.PropertyGroup.IronBlightDir2)".Trim() }
 
 New-Item -ItemType Directory -Force $Out | Out-Null
 foreach ($p in Get-Process 'Iron Blight' -ErrorAction SilentlyContinue) {

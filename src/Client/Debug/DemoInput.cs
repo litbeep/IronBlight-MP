@@ -54,6 +54,7 @@ namespace IronBlightMP.Debugging
             }
             if (_steps == null) { _steps = Parse(Script()); _next = now; MelonLogger.Msg($"[demo-input] script: {_steps.Count} steps"); }
             Verify();
+            Sync.InventoryProbe.TrackTick();
             if (_releaseAt > 0f && now >= _releaseAt) { SetAction(_releaseAction, false); _releaseAt = -1f; }
             if (_idx >= _steps.Count || now < _next) return;
             var s = _steps[_idx++];
@@ -87,7 +88,9 @@ namespace IronBlightMP.Debugging
                 else if (t.StartsWith("eb")) { s.Op = "eb"; s.Arg = t.Substring(2); s.Wait = 0.1f; }
                 else if (t.StartsWith("eq")) { s.Op = "eq"; s.Arg = t.Substring(2); s.Wait = 0.1f; }
                 else if (t.StartsWith("btn")) { s.Op = "btn"; s.Arg = t.Substring(3); s.Wait = 0.3f; }
-                else if (t == "keys" || t == "rmitem" || t == "pages" || t == "jmats" || t == "nextpage") { s.Op = t; s.Wait = 0.3f; }
+                else if (t == "keys" || t == "rmitem" || t == "pages" || t == "jmats" || t == "hands" || t == "nextpage") { s.Op = t; s.Wait = 0.3f; }
+                else if (t.StartsWith("track")) { s.Op = "track"; s.Arg = t.Substring(5); s.Wait = 0.05f; }
+                else if (t.StartsWith("look")) { s.Op = "look"; s.Arg = t.Substring(4); s.Wait = 0.05f; }
                 else if (t.StartsWith("fill")) { s.Op = "fill"; s.Arg = t.Substring(4); s.Wait = 0.5f; }
                 else if (t.StartsWith("invt")) { s.Op = "invt"; s.Arg = t.Substring(4); s.Wait = 0.1f; }
                 else if (t.StartsWith("inv")) { s.Op = "inv"; s.Arg = t.Substring(3); s.Wait = 0.1f; }
@@ -121,6 +124,9 @@ namespace IronBlightMP.Debugging
                 case "probe": Probe(); break;
                 case "btn": Sync.InventoryProbe.PressTab(s.Arg); break;   // inventory header tab: btnAttachments / btnPuzzle Keys / btnInventory / btnJournal
                 case "pages": { var rs = ReadableSwapper.instance; for (int i = 0; i < rs.allReadables.Count && i < 3; i++) rs.ownedReadables.Add(rs.allReadables[i]); MelonLogger.Msg($"[demo-input] journal pages owned={rs.ownedReadables.Count} of {rs.allReadables.Count}"); break; }
+                case "track": Sync.InventoryProbe.Track(float.Parse(s.Arg, System.Globalization.CultureInfo.InvariantCulture)); break;   // log piece positions for N s
+                case "look": { var a = s.Arg.Split(':'); Look(float.Parse(a[0]), float.Parse(a[1])); break; }   // look<dx>:<dy> mouse counts
+                case "hands": Sync.InventoryProbe.DumpHands(); break;
                 case "jmats": Sync.InventoryProbe.DumpJournalMats(); break;
                 case "nextpage": ReadableSwapper.instance.NextReadable(); break;
                 case "keys": GiveKeys(8); break;   // only keys with a PuzzleKey asset: the debug menu's "all" makes the Tools page throw
@@ -493,6 +499,26 @@ namespace IronBlightMP.Debugging
             var b = c.TryCast<UnityEngine.InputSystem.Controls.ButtonControl>();
             var sb = c.stateBlock;
             MelonLogger.Msg($"[demo-input] verify {_verifyLabel} via {c.path}: isPressed={(b != null ? b.isPressed.ToString() : "?")} dev={c.device.name}#{c.device.deviceId} byteOff={sb.m_ByteOffset} devOff={c.device.stateBlock.m_ByteOffset} bit={sb._bitOffset_k__BackingField} bits={sb._sizeInBits_k__BackingField}");
+        }
+
+        private static unsafe void Look(float dx, float dy)
+        {
+            var dev = Mouse.current; var c = dev.delta;
+            IntPtr mem = Marshal.AllocHGlobal(40);
+            try
+            {
+                byte* b = (byte*)mem;
+                for (int i = 0; i < 40; i++) b[i] = 0;
+                *(int*)(b + 0) = ('D' << 24) | ('L' << 16) | ('T' << 8) | 'A';
+                *(ushort*)(b + 4) = 36;
+                *(ushort*)(b + 6) = (ushort)dev.deviceId;
+                *(double*)(b + 8) = Time.realtimeSinceStartupAsDouble;
+                *(int*)(b + 20) = (int)dev.stateBlock.format;
+                *(uint*)(b + 24) = c.stateBlock.m_ByteOffset - dev.stateBlock.m_ByteOffset;
+                *(float*)(b + 28) = dx; *(float*)(b + 32) = dy;
+                InputSystem.QueueEvent(new InputEventPtr((InputEvent*)mem));
+            }
+            finally { Marshal.FreeHGlobal(mem); }
         }
 
         private static unsafe void SetControl(InputControl c, bool down)

@@ -70,7 +70,7 @@ namespace IronBlightMP.Sync
         public void OnShot() { _kick = 1f; }
 
         /// <summary>LateUpdate entry: <paramref name="pitch"/> is the peer's look pitch in degrees (+ = down).</summary>
-        public void LateTick(float dt, float pitch)
+        public void LateTick(float dt, float pitch, bool downed = false)
         {
             // Undo last frame's bone edits that the Animator did not already overwrite.
             for (int i = 0; i < _touched.Count; i++)
@@ -80,6 +80,9 @@ namespace IronBlightMP.Sync
             }
             _touched.Clear();
             if (dt <= 0f) dt = 0.016f;
+
+            // While the journal weight is above 0, the journal owns the doll's arms and hides held weapons.
+            if (JournalTick(dt, downed)) return;
 
             WeaponSync.State st;
             if (!WeaponSync.TryGetRemote(_key, out st)) st = default(WeaponSync.State);

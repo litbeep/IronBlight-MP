@@ -67,6 +67,13 @@ namespace IronBlightMP.Sync
         {
             var j = ReadableSwapper.instance.journalObject;
             var sb = new StringBuilder("[inv-probe] journal mats\n");
+            var an = j.GetComponent<Animator>();
+            if (an != null && an.runtimeAnimatorController != null)
+                foreach (var cl in an.runtimeAnimatorController.animationClips) sb.Append($"  CLIP {cl.name} len={cl.length:F2} loop={cl.isLooping}\n");
+            var cam = Camera.main != null ? Camera.main.transform : null;
+            foreach (var t in j.GetComponentsInChildren<Transform>(true))
+                if (cam != null && (t.name == "Cube.759" || t.name.StartsWith("Hand_") || t.name.StartsWith("Lower_Arm") || t.name.StartsWith("Upper_Arm")))
+                    sb.Append($"  POSE {t.name} cam={cam.InverseTransformPoint(t.position).ToString("F3")}\n");
             foreach (var r in j.GetComponentsInChildren<Renderer>(true))
             {
                 sb.Append($"  {r.name} L{r.gameObject.layer} {r.GetIl2CppType().Name} on={r.enabled} rlm={r.renderingLayerMask}");
@@ -84,6 +91,65 @@ namespace IronBlightMP.Sync
                 if (Vector3.Distance(l.transform.position, pos) < l.range + 1f || l.type == LightType.Directional)
                     sb.Append($"  LIGHT {Path(l.transform)} {l.type} i={l.intensity} r={l.range} d={Vector3.Distance(l.transform.position, pos):F2} mask=0x{l.cullingMask:X8} rlm={l.renderingLayerMask}\n");
             MelonLogger.Msg(sb.ToString());
+        }
+
+        private static float _trackUntil = -1f, _trackNext;
+        public static void Track(float secs) { _trackUntil = Time.time + secs; _trackNext = 0f; }
+
+        /// <summary>DemoInput op <c>track&lt;s&gt;</c>: every 0.15 s log each visible piece's height above the feet and its place in the local view.</summary>
+        public static void TrackTick()
+        {
+            if (Time.time > _trackUntil || Time.time < _trackNext) return;
+            _trackNext = Time.time + 0.15f;
+            var ui = InventoryUI.instance; var cam = Camera.main;
+            if (ui == null || cam == null) return;
+            foreach (var oc in Camera.allCameras) if (oc.name == "OverlayCam") cam = oc;   // the pack is drawn by this one (narrower FOV)
+            PlayerSync.LocalFeetAndYaw(out var feet, out _);
+            var sb = new StringBuilder($"[track] t={Time.time:F2} toggled={ui.isBackpackToggled} moving={ui.isMoving} camY={cam.transform.position.y - feet.y:F2} camPitch={Mathf.DeltaAngle(0f, cam.transform.eulerAngles.x):F0} yaw={cam.transform.eulerAngles.y:F0}\n");
+            var rootA = ui.inventoryBackpack.transform;
+            for (int i = 0; i < rootA.childCount; i++) TrackPiece(sb, cam, feet, rootA.GetChild(i));
+            if (BeltUI.instance != null) TrackPiece(sb, cam, feet, BeltUI.instance.transform);
+            if (ReadableSwapper.instance != null && ReadableSwapper.instance.journalObject != null) TrackPiece(sb, cam, feet, ReadableSwapper.instance.journalObject.transform);
+            MelonLogger.Msg(sb.ToString());
+        }
+
+        private static void TrackPiece(StringBuilder sb, Camera cam, Vector3 feet, Transform t)
+        {
+            if (!t.gameObject.activeInHierarchy) return;
+            bool any = false; var b = new Bounds();
+            foreach (var r in t.GetComponentsInChildren<Renderer>(false))
+            {
+                if (!r.enabled || r.name.StartsWith("Arms_")) continue;
+                if (!any) { b = r.bounds; any = true; } else b.Encapsulate(r.bounds);
+            }
+            if (!any) return;
+            Vector3 c = b.center, e = b.extents, lo = Vector3.one * 99f, hi = Vector3.one * -99f;
+            for (int k = 0; k < 8; k++)
+            {
+                var v = cam.WorldToViewportPoint(c + new Vector3((k & 1) == 0 ? -e.x : e.x, (k & 2) == 0 ? -e.y : e.y, (k & 4) == 0 ? -e.z : e.z));
+                lo = Vector3.Min(lo, v); hi = Vector3.Max(hi, v);
+            }
+            var cp = cam.transform.InverseTransformPoint(c);
+            sb.Append($"    {t.name}: floor={b.min.y - feet.y:F2}..{b.max.y - feet.y:F2} size={b.size.ToString("F2")} cam={cp.ToString("F2")} view x={lo.x:F2}..{hi.x:F2} y={lo.y:F2}..{hi.y:F2} z={lo.z:F2}..{hi.z:F2} scale={t.lossyScale.x:F2}\n");
+        }
+
+        /// <summary>DemoInput op <c>hands</c>: journal hand versus the peer doll's hand (metres, in each hand bone's own axes).</summary>
+        public static void DumpHands()
+        {
+            var sb = new StringBuilder("[hands]\n");
+            foreach (var t in ReadableSwapper.instance.journalObject.GetComponentsInChildren<Transform>(true))
+                if (t.name == "Hand_L") HandTree(sb, t, t, 1);
+            var av = PlayerSync.FindAvatar(0);
+            if (av != null)
+                foreach (var t in av.GetComponentsInChildren<Transform>(true))
+                    if (t.name == "mixamorig:LeftHand") HandTree(sb, t, t, 1);
+            MelonLogger.Msg(sb.ToString());
+        }
+
+        private static void HandTree(StringBuilder sb, Transform hand, Transform t, int d)
+        {
+            sb.Append(' ', d * 2).Append($"{t.name} p={(Quaternion.Inverse(hand.rotation) * (t.position - hand.position)).ToString("F4")} r={(Quaternion.Inverse(hand.rotation) * t.rotation).eulerAngles.ToString("F0")} len={(t.parent != null ? Vector3.Distance(t.position, t.parent.position) : 0f):F4} s={t.lossyScale.x:F2}\n");
+            for (int i = 0; i < t.childCount; i++) HandTree(sb, hand, t.GetChild(i), d + 1);
         }
 
         public static void PressTab(string name)

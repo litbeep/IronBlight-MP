@@ -571,7 +571,7 @@ namespace IronBlightMP.Sync
                 try { a.Driver.RestoreBoneScale(); a.Driver.GroundFeet(Time.deltaTime); } catch (Exception) { }
                 if (a.Weapon != null)
                 {
-                    try { a.Weapon.LateTick(Time.deltaTime, a.Pitch); FollowMuzzle(a); }
+                    try { a.Weapon.LateTick(Time.deltaTime, a.Pitch, a.Driver.Downed || ReviveSystem.RemoteDowned); FollowMuzzle(a); }
                     catch (Exception e) { MelonLogger.Warning("[weapon] LateTick: " + e.Message); }
                 }
             }

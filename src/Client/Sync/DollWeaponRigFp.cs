@@ -582,18 +582,48 @@ namespace IronBlightMP.Sync
             MelonLogger.Msg(sb.ToString());
         }
 
-        /// <summary>Doll arm IK onto the FP hand; returns the remaining wrist error (m).</summary>
-        private float FpArm(FpRig fp, bool left)
+        /// <summary>Doll arm IK onto the FP weapon hand; returns the remaining wrist error (m).</summary>
+        private float FpArm(FpRig fp, bool left) => FpArm(
+            left,
+            left ? fp.UpperL : fp.UpperR,
+            left ? fp.ForeL : fp.ForeR,
+            left ? fp.HandL : fp.HandR,
+            left ? fp.MidL : fp.MidR,
+            left ? fp.ThumbL : fp.ThumbR,
+            left ? fp.FingL : fp.FingR,
+            left ? fp.DollFingL : fp.DollFingR,
+            1f);
+
+        /// <summary>Doll arm IK onto a first-person hand rig (weapon or journal), blended by <paramref name="weight"/>;
+        /// returns the remaining wrist error (m).</summary>
+        private float FpArm(
+            bool left,
+            Transform fUp, Transform fFore, Transform fHand, Transform fMid, Transform fThumb,
+            IList<Transform[]> fpChains, IList<Transform[]> dollChains,
+            float weight = 1f)
         {
             Transform dUp = left ? _lArm : _rArm, dFore = left ? _lFore : _rFore, dHand = left ? _lHand : _rHand;
             Transform dMid = left ? _lMid : _rMid, dThumb = left ? _lThumb : _rThumb;
-            Transform fHand = left ? fp.HandL : fp.HandR, fFore = left ? fp.ForeL : fp.ForeR, fUp = left ? fp.UpperL : fp.UpperR;
-            Transform fMid = left ? fp.MidL : fp.MidR, fThumb = left ? fp.ThumbL : fp.ThumbR;
-            if (dUp == null || dFore == null || dHand == null) return 0f;
+            if (dUp == null || dFore == null || dHand == null || fUp == null || fFore == null || fHand == null) return 0f;
+            float w = Mathf.Clamp01(weight);
+            if (w <= 0f) return 0f;
+
             Vector3 target = fHand.position;
             Vector3 pole = fFore.position - Vector3.Lerp(fUp.position, fHand.position, 0.5f);
             if (pole.sqrMagnitude < 1e-8f) pole = Vector3.down;
+
+            Quaternion animUp = dUp.rotation;
+            Quaternion animForeLocal = dFore.localRotation;
             if (!SolveArm(dUp, dFore, dHand, target, pole)) return 0f;
+            if (w < 0.999f)
+            {
+                Quaternion ikUp = dUp.rotation;
+                Quaternion ikForeLocal = dFore.localRotation;
+                Rot(dUp, Quaternion.Slerp(animUp, ikUp, w));
+                Quaternion foreLocal = Quaternion.Slerp(animForeLocal, ikForeLocal, w);
+                Rot(dFore, dFore.parent != null ? dFore.parent.rotation * foreLocal : foreLocal);
+            }
+
             if (fMid != null && fThumb != null && dMid != null && dThumb != null)
             {
                 Vector3 f = fMid.position - fHand.position;
@@ -606,21 +636,26 @@ namespace IronBlightMP.Sync
                     {
                         n.Normalize();
                         if (left) n = -n;
-                        OrientHand(dHand, dMid, dThumb, left, f, n, 1f);
+                        OrientHand(dHand, dMid, dThumb, left, f, n, w);
                     }
                 }
             }
-            FpFingers(left ? fp.FingL : fp.FingR, left ? fp.DollFingL : fp.DollFingR);
+            if (fpChains != null && dollChains != null)
+                FpFingers(fpChains, dollChains, w);
             return Vector3.Distance(dHand.position, target);
         }
 
         /// <summary>Curl the doll's fingers like the FP hand: aim each doll finger segment along the matching FP segment
         /// (world space; the hands are already aligned by OrientHand), root to tip.</summary>
-        private void FpFingers(List<Transform[]> fpChains, List<Transform[]> dollChains)
+        private void FpFingers(IList<Transform[]> fpChains, IList<Transform[]> dollChains, float weight = 1f)
         {
-            for (int c = 0; c < fpChains.Count; c++)
+            float w = Mathf.Clamp01(weight);
+            if (w <= 0f) return;
+            int count = Mathf.Min(fpChains.Count, dollChains.Count);
+            for (int c = 0; c < count; c++)
             {
                 var fc = fpChains[c]; var dc = dollChains[c];
+                if (fc == null || dc == null || fc.Length < 2 || dc.Length < 2) continue;
                 int segs = dc.Length - 1;
                 for (int i = 0; i < segs; i++)
                 {
@@ -629,7 +664,8 @@ namespace IronBlightMP.Sync
                     Vector3 want = fc[fi + 1].position - fc[fi].position;
                     Vector3 have = dc[i + 1].position - dc[i].position;
                     if (want.sqrMagnitude < 1e-10f || have.sqrMagnitude < 1e-10f) break;
-                    Rot(dc[i], Quaternion.FromToRotation(have, want) * dc[i].rotation);
+                    Quaternion targetRot = Quaternion.FromToRotation(have, want) * dc[i].rotation;
+                    Rot(dc[i], w < 0.999f ? Quaternion.Slerp(dc[i].rotation, targetRot, w) : targetRot);
                 }
             }
         }

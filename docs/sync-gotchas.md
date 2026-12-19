@@ -225,9 +225,25 @@ at their doll. Kill-switch `IBMP_NO_INVENTORY_SYNC=1`.
 - **Materials:** TMP "... Overlay" shaders ignore depth (text shows through bodies and walls), even as the font's
   default material, so swap the shader on a copy. Some renderers have empty slots (RMB-93 pump → magenta): borrow from a
   sibling. One-sided panels need `_Cull=0` copies.
-- Pack height follows the sender's look pitch at the moment of opening; that is how the game places it, not a sync bug.
+- **Hand on the journal** (`DollWeaponRigJournal.cs`, kill-switch `IBMP_NO_JOURNAL_HANDS=1`): the journal's own `Arms_Rig` is
+  mirrored (bones only, `Arms_Mesh*` stays hidden) and the doll's LEFT arm is solved onto its `Hand_L`. The right arm is left
+  alone: the only journal clip parks `Hand_R` behind the camera. The journal owns the arms while its weight is above 0, so the
+  held gun is hidden. The doll's arm is shorter than the first-person one, so the journal is pulled towards it
+  (`JournalOffset`, override `IBMP_JOURNAL_OFF="x,y,z"`); without that the forearm goes through the board. With the pack
+  open the player crouches and leans in, so a much smaller pull applies (`JournalOffsetCrouched`), else the arm is cramped.
+- **Never copy the first-person hand rotation or finger pose:** the doll's hand is ~5 cm longer wrist to knuckle. The palm
+  frame is built from the knuckles (a thumb-based normal was ~34 degrees off) and laid on the board, and fingers curl as
+  hinges over its top edge. Tune live with `IBMP_JOURNAL_HAND="back,up,thumb out,reach deg,thumb up,tip deg"`.
+- TMP text is double-sided by default: set `_CullMode=2` or labels float in the air when seen from behind.
+- **Floor:** `OverlayCam` draws the pack over the world, so its owner never sees that it sits below the floor (a small bag is
+  entirely under it). The sender moves each piece along the ray from the owner's eye and shrinks it until it rests on the
+  floor (`InventoryPiece.Lift`); it looks the same to the owner, and the wire format is unchanged.
+- **Out of view:** pieces swing in from behind and park off screen. The sender tests each piece against `OverlayCam` and sends
+  unseen ones as inactive; the receiver fades them over 0.25 s (`PieceFader`).
+- **Fading URP Lit:** on a material COPY set `_Surface=1`, the blend properties and the queue; alpha alone does nothing. Restore
+  the originals at full alpha, and re-collect renderers when a slot model changes mid-fade.
 - Harness (`IBMP_DEMO_INPUT_SCRIPT`): `fill<small|medium|large>`, `keys`, `pages`, `nextpage`, `rmitem`, `t@inv`,
-  `btn<Attachments|Puzzle Keys|Inventory|Journal>`, `inv<label>` / `invt<label>` (dump, with tree), `jmats`. Viewer side:
+  `btn<Attachments|Puzzle Keys|Inventory|Journal>`, `inv<label>` / `invt<label>` (dump, with tree), `jmats`, `hands`, `track<s>`. Viewer side:
   `IBMP_DEMO_NEAR_RX=1`, `IBMP_DEMO_DIST`, `IBMP_DEMO_RAISE`, `IBMP_DEMO_WEAPON_YAW` (115-130 = over the shoulder).
 - The debug menu's "all puzzle keys" grants types without a `PuzzleKey` asset; the game's Tools page then throws in
   `InventorySlot.SetSlotPuzzleKey`.
