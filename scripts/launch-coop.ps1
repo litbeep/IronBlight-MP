@@ -1,12 +1,13 @@
 <#
 .SYNOPSIS
-  Launch the two-instance local co-op test: host (left half) + client (right half).
+  Launch the two-instance local co-op test: host (left) + client (right), side by side.
 
 .DESCRIPTION
   Starts the host from IronBlightDir and the client from IronBlightDir2 (both read from the
   gitignored IronBlightMP.local.props at the repo root - see IronBlightMP.local.props.example),
-  wired over localhost with the IBMP_* env vars, then positions each game window on its
-  half of the primary screen so the two instances stay organized.
+  wired over localhost with the IBMP_* env vars, then places the two game windows side by side
+  on the primary screen: each gets the largest 16:9 client area that fits its half with -Gap
+  pixels around and between them, centered vertically (1216x684 each on a 2560x1440 display).
 
   Window positioning only takes effect when the game runs WINDOWED (not exclusive
   fullscreen). If a window stays fullscreen, set the game to Windowed once and it'll
@@ -25,6 +26,9 @@
 
 .PARAMETER Desktop
   Name of the hidden desktop (default ibmp_tests).
+
+.PARAMETER Gap
+  Minimum spacing in pixels between the windows and the screen edges (default 24).
 #>
 param(
     [int]$Port = 9050,
@@ -37,7 +41,8 @@ param(
     [switch]$Hidden,
     [string]$Desktop = 'ibmp_tests',
     [int]$Width = 1280,
-    [int]$Height = 800
+    [int]$Height = 720,
+    [int]$Gap = 24
 )
 
 $ErrorActionPreference = 'Stop'
@@ -58,13 +63,20 @@ foreach ($d in @($hostDir, $clientDir)) {
 $exeName   = 'Iron Blight.exe'
 
 Add-Type -AssemblyName System.Windows.Forms
+# A loaded type can't be redefined in the same PowerShell session: bump the version suffix
+# whenever this C# changes, or a session that ran an older copy of the script breaks.
+if (-not ('IbmpWinV2' -as [type])) {
 Add-Type @"
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
-public static class Win {
+public static class IbmpWinV2 {
+    [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
     [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr hWnd, int X, int Y, int nWidth, int nHeight, bool bRepaint);
+    [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT r);
+    [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hWnd, out RECT r);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
     [DllImport("user32.dll")] static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
@@ -88,10 +100,23 @@ public static class Win {
     }
 }
 "@
+}
 
-# Primary screen work area, split into left / right halves.
+# Physical pixels, so the layout is right under display scaling (125%, 150%, ...).
+[void][IbmpWinV2]::SetProcessDPIAware()
+
+# Side-by-side 16:9 layout on the primary screen's work area (excludes the taskbar).
+# Sizes are the game's CLIENT area; the title bar/border is added when the window is moved.
 $wa = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
-$halfW = [int]($wa.Width / 2)
+$frameW = 16; $frameH = 39   # planning estimate of the window frame; the real one is measured per window
+$clientW = [math]::Floor(((($wa.Width - 3 * $Gap) / 2) - $frameW) / 16) * 16
+$maxClientH = $wa.Height - 2 * $Gap - $frameH
+if ($clientW * 9 / 16 -gt $maxClientH) { $clientW = [math]::Floor($maxClientH / 9) * 16 }
+$clientW = [int]$clientW; $clientH = [int]($clientW * 9 / 16)
+$sideGap = [int](($wa.Width - 2 * ($clientW + $frameW)) / 3)
+$leftX   = $wa.X + $sideGap
+$rightX  = $leftX + $clientW + $frameW + $sideGap
+$topY    = $wa.Y + [int](($wa.Height - ($clientH + $frameH)) / 2)
 
 function Start-Instance {
     param([string]$Dir, [hashtable]$EnvVars)
@@ -101,7 +126,8 @@ function Start-Instance {
     # Remove IBMP_HOST for the host role so a stale value doesn't leak in.
     if (-not $EnvVars.ContainsKey('IBMP_HOST')) { Remove-Item Env:IBMP_HOST -ErrorAction SilentlyContinue }
     # Force windowed so the window can be positioned (fullscreen windows can't be moved).
-    $unityArgs = @('-screen-fullscreen', '0')
+    # Starting at the target resolution keeps the game from rendering at its saved size and then being squashed.
+    $unityArgs = @('-screen-fullscreen', '0', '-screen-width', "$clientW", '-screen-height', "$clientH")
     if ($Hidden) {
         $line = '"{0}" -screen-fullscreen 0 -screen-width {1} -screen-height {2}' -f (Join-Path $Dir $exeName), $Width, $Height
         $procId = Start-OnHiddenDesktop -CommandLine $line -WorkDir $Dir -Desktop $Desktop
@@ -121,7 +147,7 @@ function Move-WhenReady {
         $Proc.Refresh()
         if ($Proc.HasExited) { Write-Warning "$Label exited before it could be positioned."; return }
         # Find the Unity render window (by class), not the MelonLoader console.
-        $handle = [Win]::FindUnityWindow([uint32]$Proc.Id)
+        $handle = [IbmpWinV2]::FindUnityWindow([uint32]$Proc.Id)
         if ($handle -ne [IntPtr]::Zero) { break }
         Start-Sleep -Milliseconds 300
     }
@@ -129,12 +155,17 @@ function Move-WhenReady {
 
     # The game repositions/sizes its own window during startup, so a single MoveWindow gets
     # overridden. Re-apply for a few seconds until it settles and our placement wins.
+    # $W x $H is the client area: add the window's real frame (title bar + borders) each pass.
+    $wr = New-Object IbmpWinV2+RECT; $cr = New-Object IbmpWinV2+RECT
     for ($i = 0; $i -lt 16; $i++) {
-        [void][Win]::ShowWindow($handle, 9)  # SW_RESTORE (undo any maximize)
-        [void][Win]::MoveWindow($handle, $X, $Y, $W, $H, $true)
+        [void][IbmpWinV2]::ShowWindow($handle, 9)  # SW_RESTORE (undo any maximize)
+        [void][IbmpWinV2]::GetWindowRect($handle, [ref]$wr); [void][IbmpWinV2]::GetClientRect($handle, [ref]$cr)
+        $fw = ($wr.R - $wr.L) - ($cr.R - $cr.L); $fh = ($wr.B - $wr.T) - ($cr.B - $cr.T)
+        [void][IbmpWinV2]::MoveWindow($handle, $X, $Y, $W + $fw, $H + $fh, $true)
         Start-Sleep -Milliseconds 500
     }
-    Write-Host ("{0} positioned at ({1},{2}) {3}x{4}." -f $Label, $X, $Y, $W, $H)
+    [void][IbmpWinV2]::GetClientRect($handle, [ref]$cr)
+    Write-Host ("{0} positioned at ({1},{2}), client {3}x{4}." -f $Label, $X, $Y, ($cr.R - $cr.L), ($cr.B - $cr.T))
 }
 
 $autoVal = if ($Autoload) { '1' } else { '0' }
@@ -178,8 +209,8 @@ if ($Hidden) {
     [void][IbmpHiddenDesktop]::CloseDesktop($keeper)
     Write-Host "HOST pid $($hostProc.Id), CLIENT pid $($clientProc.Id). Stop them with Stop-Process -Id <pid>."
 } else {
-Move-WhenReady -Proc $hostProc   -X $wa.X            -Y $wa.Y -W $halfW              -H $wa.Height -Label 'HOST'
-Move-WhenReady -Proc $clientProc -X ($wa.X + $halfW) -Y $wa.Y -W ($wa.Width - $halfW) -H $wa.Height -Label 'CLIENT'
+Move-WhenReady -Proc $hostProc   -X $leftX  -Y $topY -W $clientW -H $clientH -Label 'HOST'
+Move-WhenReady -Proc $clientProc -X $rightX -Y $topY -W $clientW -H $clientH -Label 'CLIENT'
 }
 
 Write-Host 'Both instances launched.'
