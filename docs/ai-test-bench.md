@@ -32,3 +32,34 @@ aitest.ps1 down                                 # stops only the instances `up` 
 - Positions: `feet` is what to compare with enemies and dolls. The player's own transform (`pos`) sits 1.15 m higher.
 - `NavMesh.CalculateTriangulation` is stripped from the game, hence the ray-column sampling in `AiTestPoints.cs`.
 - The instances use the normal save folder and continue the latest save.
+
+## Throttling (so the owner's foreground game stays smooth)
+`aitest.ps1 up` throttles the two instances it starts, and only those pids: `-FpsCap 30` (default), `-Cores 4` logical processors
+each, `-Priority BelowNormal`, `-Prefer slow|fast`. `-FpsCap 0` turns all of it off (no cap, Normal priority, all cores).
+- **Frame cap**: `IBMP_FPS_CAP` is read by `Debug/BenchThrottle.cs`, which writes `Application.targetFrameRate` and
+  `vSyncCount = 0` every frame while a cap is held (the game's saved vsync/FPS limit would otherwise win). The cap lives in a mod field,
+  never in the process environment, and the game's option setters and settings files are never touched, so nothing capped is saved.
+  Live: `aitest.ps1 throttle fps=60` (both instances), `fps=0` = off (the values found at first use are put back), no argument reports.
+  Per instance: `aitest.ps1 host fpscap n=60`. With no variable and no command nothing runs.
+- **Process limits**: `scripts/hidden-desktop.ps1` `Start-OnHiddenDesktop -Priority -AffinityMask` creates the process suspended, sets
+  priority and affinity, then resumes it (a failed limit warns and the process still resumes; callers that pass neither behave as before).
+  `scripts/bench-throttle.ps1` reads the real core layout (`GetLogicalProcessorInformationEx`): whole physical cores, hyperthread siblings
+  together, the two instances disjoint, the slowest cores (lowest efficiency class: E-cores on a hybrid CPU) first and the highest-numbered
+  first within a class, so the foreground game keeps the fast cores and the first cores. On the 13700K: host 0xF00000, client 0x0F0000.
+  `Get-CoreLayout | ft` shows the layout.
+- **GPU**: the cap is the only GPU lever. A lower URP render scale was measured (1 / 0.6 / 0.5 / 0.35 at cap 30) and saved nothing
+  worth having below 0.6, so it was not built. Screenshots keep the full window size.
+- **Waiting**: do not use fixed sleeps. `aitest.ps1 settle [timeout=10]` waits until both players stand still and each doll is within 0.25 m on
+  the other peer; `layout` and `load` use it. Runners wait on the enemy's position (`npc`) after `place`.
+- **What 30 fps changes**: AI and LOS are fine (checked: `see` rows identical row for row). The host sends enemy transforms at 15 Hz by time
+  (every second frame at 30 fps), the player transform is sent per frame, the mirror lerp is stable above ~12 fps. Use a higher cap
+  (`throttle fps=60` or `-FpsCap 0`) for: fast gunfire timing (shots are polled per frame), movement smoothness / doll error measurements,
+  anything timed in frames, and demo/stance harness runs. Tests that only read state are fine at 30. Held-key walking covers less ground
+  per real second at a low cap only if frames are skipped; keys are applied per frame.
+- Limits: with every logical processor busy at Normal priority (24 busy processes) BelowNormal instances lost their connection and did
+  not reconnect; with `-Priority Normal` they survived, and half the machine busy (12 processes) was fine at BelowNormal. Use `-Priority Normal` if
+  you run heavy builds beside a bench run. `netstats` (per instance) gives LiteNetLib packet and byte counters.
+- Loading is a little slower (about 7 s) and is the heaviest period either way.
+
+## Extra bench commands (sync/review work)
+`pdmg amount= sick= flags=` (host: send a fake enemy PlayerDamage packet to the client; flags 1 die-check, 2 enemy, 4 clamp), `netstop` / `netconnect` (drop and rejoin), `scenes`, `nofollow on=0|1` (stop SceneSync auto-follow, needed to test Apart), `npc` field `animAttack`, `fpscap` replies with the applied values. `netstats` now counts from node start (LiteNetLib statistics are enabled in the constructor; before, the first call enabled them and read 0). Live host/client diff: `scratchpad` scripts compare `npcs` of both peers (dead, alert, health, target, position).

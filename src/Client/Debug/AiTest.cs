@@ -174,6 +174,8 @@ namespace IronBlightMP.Debugging
             ("look", "look yaw=deg pitch=deg | npc=<id>", CmdLook),
             ("crouch", "crouch on=0|1", CmdCrouch),
             ("god", "god on=0|1", CmdGod),
+            ("netstats", "netstats  (LiteNetLib packet and byte counters since start)", CmdNetStats),
+            ("fpscap", "fpscap [n]  (frame-rate cap for this instance; 0 = off; no n = report)", CmdFpsCap),
             ("heal", "heal", CmdHeal),
             ("downed", "downed on=0|1", CmdDowned),
             ("demo", "demo step=<DemoInput script>", CmdDemo),
@@ -1060,6 +1062,21 @@ namespace IronBlightMP.Debugging
         {
             DebugMenu.GodMode = args.ReqBool("on");
             return new Dictionary<string, object> { ["god"] = DebugMenu.GodMode };
+        }
+
+        private static Dictionary<string, object> CmdFpsCap(Args args)
+        {
+            if (args.Has("n")) BenchThrottle.Set((int)args.Float("n", 0f));
+            else if (args.Has("fps")) BenchThrottle.Set((int)args.Float("fps", 0f));
+            BenchThrottle.Tick();   // apply now so the reply shows the values in force, not the previous ones
+            return new Dictionary<string, object> { ["cap"] = BenchThrottle.Cap, ["targetFrameRate"] = Application.targetFrameRate, ["vSyncCount"] = QualitySettings.vSyncCount, ["fps"] = F(Time.smoothDeltaTime > 0f ? 1f / Time.smoothDeltaTime : 0f) };
+        }
+
+        private static Dictionary<string, object> CmdNetStats(Args args)
+        {
+            var st = CoopNet.LiteStats;
+            if (st == null) throw new InvalidOperationException("no LiteNetLib node");
+            return new Dictionary<string, object> { ["packetsSent"] = st.PacketsSent, ["packetsReceived"] = st.PacketsReceived, ["bytesSent"] = st.BytesSent, ["bytesReceived"] = st.BytesReceived, ["packetLoss"] = st.PacketLoss };
         }
 
         private static Dictionary<string, object> CmdHeal(Args args)

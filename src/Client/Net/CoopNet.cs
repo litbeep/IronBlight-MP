@@ -14,6 +14,7 @@ namespace IronBlightMP.Net
     {
         private static NetNode _host;      // LiteNet host
         private static NetNode _client;    // LiteNet client
+        internal static LiteNetLib.NetStatistics LiteStats => (_host ?? _client)?.Stats;
         private static bool _running;
 
         private static bool _steam;        // Steam transport active

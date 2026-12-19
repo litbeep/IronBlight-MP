@@ -20,19 +20,26 @@
   save     Remember both players' spots in this scene: aitest.ps1 save name=stairwell
   load     Put both players back on saved spots. `load` without a name lists them.
   where    Report where each player stands now.
+  settle   Wait (timeout=10 s) until both players stand still and each doll is within 0.25 m on the other peer.
   compare  Join both peers' enemy lists by id and show where they disagree.
   watch    Sample `compare` repeatedly: aitest.ps1 watch seconds=10 every=0.5
   shot     Screenshot both windows: aitest.ps1 shot tag=name   (PNGs in scratchpad/ai/shots)
-  log      Problems in both Latest.log files (crash code, exceptions, errors, missing hooks).
+  throttle Change the running pair: aitest.ps1 throttle fps=60 [priority=Normal]; fps=0 removes the cap. No args reports it.
+  log      Problems in both Latest.log files (crash code, exceptions, errors, missing hooks, failed client Die()).
 
   Run `aitest.ps1 host help` for the in-game commands. Replies are printed as JSON.
+
+.PARAMETER FpsCap
+  `up` caps both instances at this frame rate (default 30; 0 = no throttling at all: no cap, normal priority, all cores).
+  -Cores N logical processors each (default 4, whole physical cores, slowest cores first, disjoint), -Priority (default
+  BelowNormal), -Prefer slow|fast. Only the processes `up` starts are limited.
 
 .PARAMETER HostEnv
   Extra IBMP_* variables for the host on `up`; -ClientEnv likewise for the client.
 #>
 param(
     [Parameter(Mandatory, Position = 0)]
-    [ValidateSet('up', 'down', 'host', 'client', 'both', 'spawn', 'layout', 'save', 'load', 'where', 'compare', 'watch', 'shot', 'log')]
+    [ValidateSet('up', 'down', 'host', 'client', 'both', 'spawn', 'layout', 'save', 'load', 'where', 'compare', 'watch', 'shot', 'log', 'throttle', 'settle')]
     [string]$Action,
     [Parameter(Position = 1, ValueFromRemainingArguments)] [string[]]$Rest = @(),
     [string]$HostDir = '',
@@ -43,7 +50,12 @@ param(
     [int]$HostCmdPort = 9151,
     [int]$ClientCmdPort = 9152,
     [string]$Desktop = 'ibmp_tests',
-    [int]$TimeoutSec = 180
+    [int]$TimeoutSec = 180,
+    # Background-instance throttle for `up` (so the owner's foreground game stays smooth). -FpsCap 0 = no throttling at all.
+    [int]$FpsCap = 30,
+    [int]$Cores = 4,                                   # logical processors per instance (whole physical cores)
+    [ValidateSet('BelowNormal', 'Idle', 'Normal')] [string]$Priority = 'BelowNormal',
+    [ValidateSet('slow', 'fast')] [string]$Prefer = 'slow'   # which cores the bench takes: slow = E-cores first
 )
 $ErrorActionPreference = 'Stop'
 
@@ -161,6 +173,23 @@ function Move-ToSpot([int]$CmdPort, [string]$Query, [string]$Face) {
     return $m.pos
 }
 
+# Wait for the real condition instead of a fixed sleep (a fixed 1.5 s is 45 frames at 30 fps but 6 at 4 fps under load):
+# both players on their feet where they were put, and each doll within 0.25 m of the other peer's player, in two samples
+# in a row. Returns when true, or warns after the timeout and carries on.
+function Wait-Settled([double]$TimeoutSec = 10) {
+    $deadline = (Get-Date).AddSeconds($TimeoutSec); $ok = 0; $prev = $null
+    while ((Get-Date) -lt $deadline) {
+        $hs = Send-Command $HostCmdPort 'state'; $cs = Send-Command $ClientCmdPort 'state'
+        $dh = if ($cs.avatars) { Get-Distance $hs.feet $cs.avatars[0].pos } else { 99 }   # the host's player vs its doll on the client
+        $dc = if ($hs.avatars) { Get-Distance $cs.feet $hs.avatars[0].pos } else { 99 }
+        $cur = "$($hs.feet -join ',')|$($cs.feet -join ',')"
+        if ($dh -lt 0.25 -and $dc -lt 0.25 -and $cur -eq $prev) { $ok++ } else { $ok = 0 }
+        if ($ok -ge 2) { return }
+        $prev = $cur; Start-Sleep -Milliseconds 250
+    }
+    Write-Warning "Players and dolls had not settled after $TimeoutSec s; carrying on."
+}
+
 function Show-Where {
     $h = Send-Command $HostCmdPort 'where'; $c = Send-Command $ClientCmdPort 'where'
     $hs = Send-Command $HostCmdPort 'state'; $cs = Send-Command $ClientCmdPort 'state'
@@ -191,7 +220,19 @@ switch ($Action) {
         $busy = @(Get-Process 'Iron Blight' -ErrorAction SilentlyContinue | Where-Object { $_.Path -in $exes })
         if ($busy) { throw "Already running from these folders (pid $($busy.Id -join ', ')). Use 'down' if they are test instances, or pass -HostDir/-ClientDir for other copies." }
 
-        & (Join-Path $PSScriptRoot 'launch-coop.ps1') -Hidden -Desktop $Desktop -Port $Port -HostDir $HostDir -ClientDir $ClientDir `
+        $limits = @{}
+        if ($FpsCap -gt 0) {
+            if (-not $HostEnv.ContainsKey('IBMP_FPS_CAP'))   { $HostEnv['IBMP_FPS_CAP']   = "$FpsCap" }
+            if (-not $ClientEnv.ContainsKey('IBMP_FPS_CAP')) { $ClientEnv['IBMP_FPS_CAP'] = "$FpsCap" }
+            . (Join-Path $PSScriptRoot 'bench-throttle.ps1')
+            if ($Cores -gt 0) {
+                $m = @(Get-BenchAffinity -LogicalPerInstance $Cores -Instances 2 -Prefer $Prefer)
+                $limits = @{ HostAffinity = [UInt64]$m[0]; ClientAffinity = [UInt64]$m[1] }
+                Write-Host ("Throttle: {0} fps, priority {1}, host cores 0x{2:X}, client cores 0x{3:X}" -f $FpsCap, $Priority, $m[0], $m[1])
+            }
+            $limits['Priority'] = $Priority
+        }
+        & (Join-Path $PSScriptRoot 'launch-coop.ps1') -Hidden -Desktop $Desktop -Port $Port -HostDir $HostDir -ClientDir $ClientDir @limits `
             -HostEnv ($HostEnv + @{ IBMP_AITEST_PORT = $HostCmdPort }) -ClientEnv ($ClientEnv + @{ IBMP_AITEST_PORT = $ClientCmdPort })
 
         $procs = @(Get-Process 'Iron Blight' | Where-Object { $_.Path -in $exes } | ForEach-Object { @{ id = $_.Id; start = $_.StartTime.ToFileTimeUtc() } })
@@ -210,6 +251,19 @@ switch ($Action) {
             Start-Sleep -Seconds 1
         }
         throw "Not ready after $TimeoutSec s. Last status: $last"
+    }
+    'throttle' {
+        # Live change of the frame cap (and priority) of the running pair: aitest.ps1 throttle fps=60 [priority=Normal|BelowNormal]; fps=0 = off.
+        $fps = Get-Arg 'fps' ''
+        if ($fps -ne '') { foreach ($cp in $HostCmdPort, $ClientCmdPort) { $r = Send-Command $cp "fpscap n=$fps"; ($r | ConvertTo-Json -Compress) } }
+        $pr = Get-Arg 'priority' ''
+        if ($pr) {
+            foreach ($s in $session.procs) {
+                $p = Get-Process -Id $s.id -ErrorAction SilentlyContinue
+                if ($p -and $p.StartTime.ToFileTimeUtc() -eq $s.start) { $p.PriorityClass = $pr; "pid $($s.id) priority $($p.PriorityClass)" }
+            }
+        }
+        if ($fps -eq '' -and -not $pr) { foreach ($cp in $HostCmdPort, $ClientCmdPort) { (Send-Command $cp 'fpscap') | ConvertTo-Json -Compress } }
     }
     'down'    { Stop-Session }
     'host'    { Send-Raw $HostCmdPort (Join-Command $Rest) }
@@ -269,12 +323,13 @@ switch ($Action) {
         $cq = $q[1]
         if ($cq -and $cq -notmatch '(^| )(ref|npc)=') { $cq = "ref=$($hostPos -join ',') $cq" }
         if ($cq) { $null = Move-ToSpot $ClientCmdPort "$cq seed=$($seed + 1)" $npc }
-        Start-Sleep -Milliseconds 1500   # let both players land and the dolls catch up, so the report shows the real result
+        Wait-Settled   # both players landed and the dolls caught up, so the report shows the real result
         Show-Where
         }
         finally { if ($npc -and (Get-Arg 'hold' 0) -ne '1') { $null = Send-Command $HostCmdPort 'ai on=1' } }
     }
     'where' { Show-Where }
+    'settle' { Wait-Settled ([double](Get-Arg 'timeout' 10)); 'settled' }
     'save' {
         $name = Get-Arg 'name' ''; if (-not $name) { throw 'save needs name=<name>' }
         $all = if (Test-Path $spotFile) { Get-Content -Raw $spotFile | ConvertFrom-Json -AsHashtable } else { @{} }
@@ -294,7 +349,7 @@ switch ($Action) {
             $m = Send-Command $x[0] "tp snap=0 at=$($x[1].pos -join ',') yaw=$($x[1].yaw)"
             if (-not $m.ok) { throw "tp: $($m.error)" }
         }
-        Start-Sleep -Milliseconds 1500
+        Wait-Settled
         Show-Where
     }
     'compare' { Compare-Peers | Format-Table -AutoSize | Out-String -Width 220 }
@@ -315,7 +370,7 @@ switch ($Action) {
     'log' {
         foreach ($d in $HostDir, $ClientDir) {
             $f = Join-Path $d 'MelonLoader\Latest.log'
-            $bad = @(Select-String -Path $f -Pattern '0x80131506|Exception|\[ERROR\]|method is null')
+            $bad = @(Select-String -Path $f -Pattern '0x80131506|Exception|\[ERROR\]|method is null|Die\(\) threw')
             "$f : $($bad.Count) problem line(s)"
             $bad | Select-Object -First 20 | ForEach-Object { "  $($_.LineNumber): $($_.Line)" }
         }

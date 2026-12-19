@@ -189,6 +189,7 @@ public class ModEntry : MelonMod
 
     public override void OnUpdate()
     {
+        Debugging.BenchThrottle.Tick(); // IBMP_FPS_CAP / `fpscap`: bench-only frame cap (no-op otherwise)
         if (System.Environment.GetEnvironmentVariable("IBMP_NATIVE_TEST") == "1") { Hooks.NativeDetourTest.TryInstall(); Hooks.NativeDetourTest.Tick(); }
         if (System.Environment.GetEnvironmentVariable("IBMP_MINIMAL") == "1") { TryAutoLoad(); return; }
         CoopNet.Poll();

@@ -42,7 +42,11 @@ param(
     [string]$Desktop = 'ibmp_tests',
     [int]$Width = 1280,
     [int]$Height = 720,
-    [int]$Gap = 24
+    [int]$Gap = 24,
+    # -Hidden only: process limits applied before the game's first instruction (see Start-OnHiddenDesktop). 0 / '' = none.
+    [UInt64]$HostAffinity = 0,
+    [UInt64]$ClientAffinity = 0,
+    [ValidateSet('', 'Idle', 'BelowNormal', 'Normal')] [string]$Priority = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -119,7 +123,7 @@ $rightX  = $leftX + $clientW + $frameW + $sideGap
 $topY    = $wa.Y + [int](($wa.Height - ($clientH + $frameH)) / 2)
 
 function Start-Instance {
-    param([string]$Dir, [hashtable]$EnvVars)
+    param([string]$Dir, [hashtable]$EnvVars, [UInt64]$Affinity = 0)
     foreach ($k in $EnvVars.Keys) { Set-Item "Env:$k" $EnvVars[$k] }
     $extra = if ($EnvVars.ContainsKey('IBMP_MODE') -and $EnvVars['IBMP_MODE'] -eq 'host') { $HostEnv } else { $ClientEnv }
     foreach ($k in $extra.Keys) { Set-Item "Env:$k" "$($extra[$k])" }
@@ -130,7 +134,7 @@ function Start-Instance {
     $unityArgs = @('-screen-fullscreen', '0', '-screen-width', "$clientW", '-screen-height', "$clientH")
     if ($Hidden) {
         $line = '"{0}" -screen-fullscreen 0 -screen-width {1} -screen-height {2}' -f (Join-Path $Dir $exeName), $Width, $Height
-        $procId = Start-OnHiddenDesktop -CommandLine $line -WorkDir $Dir -Desktop $Desktop
+        $procId = Start-OnHiddenDesktop -CommandLine $line -WorkDir $Dir -Desktop $Desktop -Priority $Priority -AffinityMask $Affinity
         $proc = Get-Process -Id $procId
     } else {
         $proc = Start-Process -FilePath (Join-Path $Dir $exeName) -WorkingDirectory $Dir -ArgumentList $unityArgs -PassThru
@@ -194,14 +198,14 @@ function Wait-HiddenWindow {
 Write-Host "Launching HOST (left)  from $hostDir  on port $Port ..."
 $hostProc = Start-Instance -Dir $hostDir -EnvVars @{
     IBMP_MODE = 'host'; IBMP_PORT = "$Port"; IBMP_AUTOLOAD = $autoVal; IBMP_DEBUG = '1'
-}
+} -Affinity $HostAffinity
 
 Start-Sleep -Seconds 1
 
 Write-Host "Launching CLIENT (right) from $clientDir -> 127.0.0.1:$Port ..."
 $clientProc = Start-Instance -Dir $clientDir -EnvVars @{
     IBMP_MODE = 'client'; IBMP_HOST = '127.0.0.1'; IBMP_PORT = "$Port"; IBMP_AUTOLOAD = $autoVal; IBMP_DEBUG = '1'
-}
+} -Affinity $ClientAffinity
 
 if ($Hidden) {
     Wait-HiddenWindow -Proc $hostProc -Label 'HOST'

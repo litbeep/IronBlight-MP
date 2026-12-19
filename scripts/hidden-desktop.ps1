@@ -34,6 +34,9 @@ public static class IbmpHiddenDesktop {
     [DllImport("kernel32.dll")] public static extern bool GetExitCodeProcess(IntPtr h, out uint code);
     [DllImport("kernel32.dll")] public static extern bool TerminateProcess(IntPtr h, uint code);
     [DllImport("kernel32.dll")] public static extern bool CloseHandle(IntPtr h);
+    [DllImport("kernel32.dll", SetLastError = true)] public static extern bool SetPriorityClass(IntPtr h, uint cls);
+    [DllImport("kernel32.dll", SetLastError = true)] public static extern bool SetProcessAffinityMask(IntPtr h, UIntPtr mask);
+    [DllImport("kernel32.dll", SetLastError = true)] public static extern uint ResumeThread(IntPtr h);
 
     delegate bool EnumProc(IntPtr h, IntPtr l);
     [DllImport("user32.dll")] static extern bool EnumDesktopWindows(IntPtr desk, EnumProc cb, IntPtr l);
@@ -70,7 +73,12 @@ function Start-OnHiddenDesktop {
         [string] $Desktop = 'ibmp_tests',
         [uint32] $Flags = 0,          # e.g. 0x08000000 CREATE_NO_WINDOW for cmd.exe wrappers
         [switch] $Wait,
-        [int] $TimeoutSec = 900
+        [int] $TimeoutSec = 900,
+        # Optional limits. When either is given the process is created suspended, limited, then resumed, so they are
+        # in place before the program's first instruction (Unity sizes its worker threads at startup). A limit that
+        # fails to apply is warned about and the process runs anyway; it is never left suspended.
+        [ValidateSet('', 'Idle', 'BelowNormal', 'Normal')] [string] $Priority = '',
+        [UInt64] $AffinityMask = 0
     )
     $desk = [IbmpHiddenDesktop]::CreateDesktop($Desktop, [IntPtr]::Zero, [IntPtr]::Zero, 0, $script:IbmpGenericAll, [IntPtr]::Zero)
     if ($desk -eq [IntPtr]::Zero) { throw "Could not make the desktop '$Desktop' (Windows error $([Runtime.InteropServices.Marshal]::GetLastWin32Error()))." }
@@ -80,10 +88,31 @@ function Start-OnHiddenDesktop {
         $si.lpDesktop = "WinSta0\$Desktop"
         $pi = New-Object IbmpHiddenDesktop+PROCESS_INFORMATION
         # [NullString]::Value: a PowerShell $null would reach Windows as an empty program name.
-        if (-not [IbmpHiddenDesktop]::CreateProcess([NullString]::Value, $CommandLine, [IntPtr]::Zero, [IntPtr]::Zero, $false, $Flags, [IntPtr]::Zero, $WorkDir, [ref]$si, [ref]$pi)) {
+        $limited = ($Priority -and $Priority -ne 'Normal') -or $AffinityMask -ne 0
+        $createFlags = if ($limited) { $Flags -bor 0x4 } else { $Flags }   # CREATE_SUSPENDED
+        if (-not [IbmpHiddenDesktop]::CreateProcess([NullString]::Value, $CommandLine, [IntPtr]::Zero, [IntPtr]::Zero, $false, $createFlags, [IntPtr]::Zero, $WorkDir, [ref]$si, [ref]$pi)) {
             throw "Could not start '$CommandLine' (Windows error $([Runtime.InteropServices.Marshal]::GetLastWin32Error()))."
         }
         $procId = $pi.dwProcessId
+        if ($limited) {
+            try {
+                if ($Priority -and $Priority -ne 'Normal') {
+                    $cls = @{ Idle = 0x40; BelowNormal = 0x4000 }[$Priority]
+                    if (-not [IbmpHiddenDesktop]::SetPriorityClass($pi.hProcess, [uint32]$cls)) { Write-Warning "pid ${procId}: could not set priority $Priority (Windows error $([Runtime.InteropServices.Marshal]::GetLastWin32Error()))." }
+                }
+                if ($AffinityMask -ne 0) {
+                    if (-not [IbmpHiddenDesktop]::SetProcessAffinityMask($pi.hProcess, [UIntPtr]$AffinityMask)) { Write-Warning "pid ${procId}: could not set affinity 0x$($AffinityMask.ToString('X')) (Windows error $([Runtime.InteropServices.Marshal]::GetLastWin32Error()))." }
+                }
+            }
+            catch { Write-Warning "pid ${procId}: applying limits failed: $($_.Exception.Message)" }
+            finally {
+                # Always resume, whatever happened above.
+                if ([IbmpHiddenDesktop]::ResumeThread($pi.hThread) -eq [uint32]::MaxValue) {
+                    Write-Warning "pid ${procId}: ResumeThread failed; stopping it so no suspended process is left behind."
+                    [IbmpHiddenDesktop]::TerminateProcess($pi.hProcess, 1) | Out-Null
+                }
+            }
+        }
         $code = $null
         if ($Wait) {
             if ([IbmpHiddenDesktop]::WaitForSingleObject($pi.hProcess, [uint32]($TimeoutSec * 1000)) -ne 0) {
