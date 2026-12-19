@@ -208,6 +208,30 @@ Consolidated 2026-12-18 from older per-subsystem notes.
 - Backpack upgrades intentionally not deduped (both players want capacity). Dropped items don't sync yet
   (vanilla dropped-weapon mag-refill bug — careful). Containers (`BoxItems`) untested.
 
+## 3D inventory on the doll — `Sync/InventorySync.cs`, `Sync/DollInventory.cs`
+Visual only: inventories stay per player. While a player has the pack or journal open, peers see a live copy of it
+at their doll. Kill-switch `IBMP_NO_INVENTORY_SYNC=1`.
+- **Three roots:** A `InventoryUI.inventoryBackpack` (always active; open = `isBackpackToggled || isMoving`),
+  B `BeltUI` (under the camera), C `ReadableSwapper.journalObject` (inactive when closed; can be open without the pack,
+  so A/B are only marked present when the pack itself is open).
+- **Generic node mirror:** each Transform is keyed by an FNV-1a path hash (name + same-name ordinal), so both sides
+  derive the same ids from the same hierarchy. Spawned content must stay OUT of the ordinals: slot models and the
+  journal page (`"<prefab>(Clone)"` under `readableParent`) travel as a slot name and are spawned on the peer from its
+  own assets (`Readable.prefab`, `AbstractInventoryItem.inventorySlotObject`, `PuzzleKey`).
+- **Wire:** `InventoryState` (38), reliable; diffs at 15 Hz, full snapshot on open and every 5 s; the host relays the body
+  verbatim. A non-full diff is ignored while the peer's pack is closed.
+- **Clones go on layer 0.** The originals' layers are drawn by `OverlayCam` on top of the world.
+- **Strip before activating:** clone under an inactive holder, or `Awake` on the copied scripts hijacks the singletons.
+- **Materials:** TMP "... Overlay" shaders ignore depth (text shows through bodies and walls), even as the font's
+  default material, so swap the shader on a copy. Some renderers have empty slots (RMB-93 pump → magenta): borrow from a
+  sibling. One-sided panels need `_Cull=0` copies.
+- Pack height follows the sender's look pitch at the moment of opening; that is how the game places it, not a sync bug.
+- Harness (`IBMP_DEMO_INPUT_SCRIPT`): `fill<small|medium|large>`, `keys`, `pages`, `nextpage`, `rmitem`, `t@inv`,
+  `btn<Attachments|Puzzle Keys|Inventory|Journal>`, `inv<label>` / `invt<label>` (dump, with tree), `jmats`. Viewer side:
+  `IBMP_DEMO_NEAR_RX=1`, `IBMP_DEMO_DIST`, `IBMP_DEMO_RAISE`, `IBMP_DEMO_WEAPON_YAW` (115-130 = over the shoulder).
+- The debug menu's "all puzzle keys" grants types without a `PuzzleKey` asset; the game's Tools page then throws in
+  `InventorySlot.SetSlotPuzzleKey`.
+
 ## Scenes & cutscenes — `Sync/SceneSync.cs`, `Sync/CutsceneSync.cs`
 
 - Each instance broadcasts its scene on load; a teammate in a different gameplay level is **followed** via

@@ -86,12 +86,29 @@ namespace IronBlightMP.Debugging
                 else if (t == "holster") { s.Op = "holster"; s.Wait = 0.1f; }
                 else if (t.StartsWith("eb")) { s.Op = "eb"; s.Arg = t.Substring(2); s.Wait = 0.1f; }
                 else if (t.StartsWith("eq")) { s.Op = "eq"; s.Arg = t.Substring(2); s.Wait = 0.1f; }
+                else if (t.StartsWith("btn")) { s.Op = "btn"; s.Arg = t.Substring(3); s.Wait = 0.3f; }
+                else if (t == "keys" || t == "rmitem" || t == "pages" || t == "jmats" || t == "nextpage") { s.Op = t; s.Wait = 0.3f; }
+                else if (t.StartsWith("fill")) { s.Op = "fill"; s.Arg = t.Substring(4); s.Wait = 0.5f; }
+                else if (t.StartsWith("invt")) { s.Op = "invt"; s.Arg = t.Substring(4); s.Wait = 0.1f; }
+                else if (t.StartsWith("inv")) { s.Op = "inv"; s.Arg = t.Substring(3); s.Wait = 0.1f; }
                 else if (t == "probe") { s.Op = "probe"; s.Wait = 0.1f; }
                 else if (t[0] == 't' || t[0] == 'd' || t[0] == 'u') { s.Op = t.Substring(0, 1); s.Arg = t.Substring(1); s.Wait = t[0] == 't' ? 0.3f : 0.05f; }
                 else { MelonLogger.Warning("[demo-input] bad step '" + t + "'"); continue; }
                 l.Add(s);
             }
             return l;
+        }
+
+        private static void GiveKeys(int max)
+        {
+            var pkh = PuzzleKeyHandler.instance;
+            for (int i = 0; i < pkh.puzzleKeys.Count && max > 0; i++)
+            {
+                var k = pkh.puzzleKeys[i];
+                if (k == null || pkh.ownedKeyTypes.Contains(k.keyType)) continue;
+                pkh.ownedKeyTypes.Add(k.keyType); max--;
+                MelonLogger.Msg($"[demo-input] key {k.keyType}");
+            }
         }
 
         private static void Run(Step s)
@@ -102,6 +119,15 @@ namespace IronBlightMP.Debugging
                 case "cap": MelonLogger.Msg($"[demo-input] CAP {s.Arg}"); break;
                 case "say": MelonLogger.Msg($"[demo-input] ---- {s.Arg} ----"); Dump(); break;
                 case "probe": Probe(); break;
+                case "btn": Sync.InventoryProbe.PressTab(s.Arg); break;   // inventory header tab: btnAttachments / btnPuzzle Keys / btnInventory / btnJournal
+                case "pages": { var rs = ReadableSwapper.instance; for (int i = 0; i < rs.allReadables.Count && i < 3; i++) rs.ownedReadables.Add(rs.allReadables[i]); MelonLogger.Msg($"[demo-input] journal pages owned={rs.ownedReadables.Count} of {rs.allReadables.Count}"); break; }
+                case "jmats": Sync.InventoryProbe.DumpJournalMats(); break;
+                case "nextpage": ReadableSwapper.instance.NextReadable(); break;
+                case "keys": GiveKeys(8); break;   // only keys with a PuzzleKey asset: the debug menu's "all" makes the Tools page throw
+                case "rmitem": PlayerInventory.instance.items.RemoveAt(0); InventoryUI.instance.ResetSlots(); break;   // live slot change while open
+                case "fill": Fill(s.Arg); break;   // fill[small|medium|large]: pack size + one of each loose item
+                case "inv": Sync.InventoryProbe.Dump(s.Arg, false); break;      // 3D inventory state + slots
+                case "invt": Sync.InventoryProbe.Dump(s.Arg, true); break;      // ... plus the full hierarchy
                 case "grant": GrantAll(); break;
                 case "qs": { var a = s.Arg.Split(':'); QuickSlot(int.Parse(a[0]), int.Parse(a[1])); break; }
                 case "addrs": Addrs(); break;
@@ -221,6 +247,22 @@ namespace IronBlightMP.Debugging
             var sbq = new StringBuilder("[demo-input] granted all weapons + ammo; quickSlotGuns:");
             for (int i = 0; i < inv.quickSlotGuns.Length; i++) sbq.Append(' ').Append(inv.quickSlotGuns[i] != null ? inv.quickSlotGuns[i].name : "<null>");
             MelonLogger.Msg(sbq.ToString());
+        }
+
+        private static void Fill(string size)
+        {
+            var inv = PlayerInventory.instance;
+            inv.backpackType = size == "large" ? PlayerInventory.Backpack.large : size == "medium" ? PlayerInventory.Backpack.medium : PlayerInventory.Backpack.small;
+            inv.items.Clear();
+            foreach (var o in Resources.FindObjectsOfTypeAll(Il2CppInterop.Runtime.Il2CppType.Of<AbstractInventoryItem>()))
+            {
+                var it = o.TryCast<AbstractInventoryItem>();
+                if (it == null || it.inventorySlotObject == null) continue;
+                MelonLogger.Msg($"[demo-input] item asset '{it.name}' type={it.GetIl2CppType().Name} slotObj={it.inventorySlotObject.name}");
+                if (it.TryCast<Gun>() == null && inv.items.Count < 5) inv.items.Add(it);
+            }
+            DebugMenu.GrantAllWeapons();
+            MelonLogger.Msg($"[demo-input] filled pack '{inv.backpackType}' with {inv.items.Count} items");
         }
 
         private static void DemoGrantAll() { DebugMenu.GrantAllWeapons(); }
@@ -400,6 +442,9 @@ namespace IronBlightMP.Debugging
 
         private static InputAction FindAction(string name)
         {
+            if (name == "@inv") return InventoryUI.instance?.inventorySub?.action;   // open/close the 3D inventory
+            if (name == "@swapl") return InventoryUI.instance?.swapLeftSub?.action;
+            if (name == "@swap") return InventoryUI.instance?.swapRightSub?.action;  // next inventory menu page
             if (name.StartsWith("@"))
             {
                 GunHandler sel = null;

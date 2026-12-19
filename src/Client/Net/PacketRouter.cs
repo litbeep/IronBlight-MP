@@ -94,6 +94,23 @@ namespace IronBlightMP.Net
                     if (isHost) CoopNet.SendWeaponState(wid, wflags, wattach, wkey, peerId);
                     break;
                 }
+                case PacketType.InventoryState:
+                {
+                    if (reader.AvailableBytes < 8) { log("truncated InventoryState header"); break; }
+                    int isrc = reader.GetInt();
+                    int ilen = reader.GetInt();
+                    if (ilen < 0 || ilen > reader.AvailableBytes || ilen > 2 * 1024 * 1024)
+                    {
+                        log($"invalid InventoryState length {ilen} (avail={reader.AvailableBytes})");
+                        break;
+                    }
+                    byte[] ibody = new byte[ilen];
+                    if (ilen > 0) reader.GetBytes(ibody, ilen);
+                    int ikey = (!isHost && isrc >= 0) ? isrc : peerId;
+                    Sync.InventorySync.ApplyRemote(ikey, ibody);
+                    if (isHost) CoopNet.SendInventory(ibody, ilen, ikey, peerId);
+                    break;
+                }
                 case PacketType.FpAnim:
                 {
                     byte fwid = reader.GetByte();

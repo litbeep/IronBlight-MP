@@ -194,8 +194,10 @@ public class ModEntry : MelonMod
         CoopNet.Poll();
         PlayerSync.Tick();            // broadcast our transform
         PlayerSync.UpdateAvatars();   // interpolate remote avatars
+        Sync.InventorySync.UpdateVisuals(UnityEngine.Time.unscaledDeltaTime); // remote 3D inventory visuals
         Sync.FpRigProbe.Tick();
         Sync.WeaponSync.Tick();       // poll + broadcast the equipped weapon (state/flags/attachments)
+        Sync.InventorySync.Tick();    // poll + broadcast local 3D inventory when open
         Debugging.DemoInput.Tick();   // IBMP_DEMO_INPUT=1: scripted real-input harness (dev)
         Sync.LocalShadowSync.Tick();  // invisible shadow-caster body so you see your OWN shadow
         PlayerSync.PruneDisconnected(); // drop avatars of peers who left/crashed (+ "left" notice)

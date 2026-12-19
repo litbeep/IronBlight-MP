@@ -81,6 +81,19 @@ namespace IronBlightMP.Sync
             return null;
         }
 
+        public static bool TryGetAvatarTarget(int key, out Vector3 pos, out float yaw)
+        {
+            if (_avatars.TryGetValue(key, out Avatar a) && a != null && a.Go != null)
+            {
+                pos = a.TargetPos;
+                yaw = a.TargetYaw;
+                return true;
+            }
+            pos = Vector3.zero;
+            yaw = 0f;
+            return false;
+        }
+
         // Peers we've announced a "joined" message for. Kept ACROSS scene loads (which destroy/respawn
         // avatars) so re-spawning a doll in a new scene doesn't re-fire "joined"; cleared only when a peer
         // actually leaves or the local session ends.
@@ -163,6 +176,30 @@ namespace IronBlightMP.Sync
             if (ph.Speed > 0f) stance |= StanceMoving;
         }
 
+        /// <summary>Local player's feet world position and horizontal aim yaw (deg).</summary>
+        internal static void LocalFeetAndYaw(out Vector3 pos, out float yaw)
+        {
+            var p = Player.instance;
+            if (p == null) { pos = Vector3.zero; yaw = 0f; return; }
+
+            var t = p.transform;
+            pos = t.position;
+            var cc = p.GetComponent<CharacterController>();
+            if (cc != null)
+                pos.y += (cc.center.y - cc.height * 0.5f) * t.lossyScale.y;
+
+            // In FPS mode, the player GameObject transform doesn't rotate with the mouse;
+            // Camera.main / p.mainCam tracks the player's true horizontal aim heading (yaw).
+            yaw = t.eulerAngles.y;
+            if (Camera.main != null)
+                yaw = Camera.main.transform.eulerAngles.y;
+            else
+            {
+                var cam = p.GetComponentInChildren<Camera>();
+                if (cam != null) yaw = cam.transform.eulerAngles.y;
+            }
+        }
+
         /// <summary>Broadcast the local player's transform and stance flags (throttled). Call every frame.</summary>
         public static void Tick()
         {
@@ -172,23 +209,8 @@ namespace IronBlightMP.Sync
             if (Time.time - _lastSend < SendInterval) return;
             _lastSend = Time.time;
 
-            var t = p.transform;
-            Vector3 pos = t.position;
-            var cc = p.GetComponent<CharacterController>();
-            if (cc != null)
-                pos.y += (cc.center.y - cc.height * 0.5f) * t.lossyScale.y;
-
-            // In FPS mode, the player GameObject transform doesn't rotate with the mouse;
-            // Camera.main / p.mainCam tracks the player's true horizontal aim heading (yaw).
-            float yaw = t.eulerAngles.y;
+            LocalFeetAndYaw(out Vector3 pos, out float yaw);
             float pitch = 0f;
-            if (Camera.main != null)
-                yaw = Camera.main.transform.eulerAngles.y;
-            else
-            {
-                var cam = p.GetComponentInChildren<Camera>();
-                if (cam != null) yaw = cam.transform.eulerAngles.y;
-            }
 
             // Beam pitch comes from the flashlight's ACTUAL forward, not the camera: the game damps the
             // flashlight so it barely tilts even at full look-up. Fall back to camera pitch if unequipped.
@@ -329,6 +351,7 @@ namespace IronBlightMP.Sync
             _avatars.Remove(key);
             WeaponSync.Forget(key);
             FpAnimSync.Forget(key);
+            InventorySync.Forget(key);
             _knownPeers.Remove(key);           // allow a fresh "joined" if they reconnect
             _seenAt.Remove(key);
             if (wasAnnounced)                  // only say "left" if we ever announced their "joined"
@@ -364,6 +387,7 @@ namespace IronBlightMP.Sync
             ClearAvatars();
             WeaponSync.Reset();
             FpAnimSync.Reset();
+            InventorySync.Reset();
             _knownPeers.Clear();
             _peerNames.Clear();
             _seenAt.Clear();
@@ -483,6 +507,7 @@ namespace IronBlightMP.Sync
             var cc = p.GetComponent<CharacterController>();
             if (cc != null) feet.y += (cc.center.y - cc.height * 0.5f) * p.transform.lossyScale.y;
             Vector3 pos = cam.transform.position + f * dist; pos.y = feet.y;
+            if (float.TryParse(Environment.GetEnvironmentVariable("IBMP_DEMO_RAISE"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float rv)) pos.y += rv;
             float yawFace = cam.transform.eulerAngles.y + 180f;       // facing the camera
             a.TargetPos = pos; a.Go.transform.position = pos;
             a.TargetYaw = yawFace + WeaponSync.DemoYaw() - 0f;
@@ -566,6 +591,7 @@ namespace IronBlightMP.Sync
                 if (a.Go != null) UnityEngine.Object.Destroy(a.Go);
             _avatars.Clear();
             _avatarDamageables.Clear();
+            InventorySync.ClearVisuals();
         }
 
         /// <summary>Nearest remote-avatar position to <paramref name="from"/>. False if no avatars.</summary>

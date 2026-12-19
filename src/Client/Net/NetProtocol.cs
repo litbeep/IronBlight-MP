@@ -5,7 +5,7 @@ namespace IronBlightMP.Net
     {
         /// <summary>Connection key — clients must present this to be accepted (also a coarse
         /// version gate: bump it on breaking protocol changes so mismatched builds bounce).</summary>
-        public const string Key = "ironblight-mp/4";
+        public const string Key = "ironblight-mp/5";
 
         /// <summary>Default listen/connect port for direct LiteNetLib connections.</summary>
         public const int DefaultPort = 47600;
@@ -55,6 +55,7 @@ namespace IronBlightMP.Net
         LevelLoadBegin = 35,    // either → other: I just STARTED loading level <scene> — follow now, don't wait for PlayerScene
         WeaponState = 36,       // either → other: equipped weapon (id, flags, attachment bits, sourceKey); host relays
         FpAnim = 37,            // either → other: FP weapon animator sample (weapon id, sourceKey, per-animator/layer state hash + time); host relays
+        InventoryState = 38,    // either → other: 3D inventory state (open/closed, root poses, node diffs, sourceKey); host relays
         CutsceneTime = 34,      // host → client: ~1 Hz cutscene timeline heartbeat (name, idx, elapsed, timeScale) for catch-up/drift correction
     }
 }

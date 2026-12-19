@@ -192,6 +192,17 @@ namespace IronBlightMP.Net
             Deliver(w, true, exceptPeerId);
         }
 
+        public static void SendInventory(byte[] body, int length, int sourceKey = -1, int exceptPeerId = -1)
+        {
+            if (!_running || body == null || length < 0 || length > body.Length) return;
+            var w = new NetDataWriter();
+            w.Put((byte)PacketType.InventoryState);
+            w.Put(sourceKey);
+            w.Put(length);
+            if (length > 0) w.Put(body, 0, length);
+            Deliver(w, true, exceptPeerId);
+        }
+
         public static void BeginFpAnim(NetDataWriter w, byte wid, int sourceKey, byte n)
         {
             w.Put((byte)PacketType.FpAnim); w.Put(wid); w.Put(sourceKey); w.Put(n);
