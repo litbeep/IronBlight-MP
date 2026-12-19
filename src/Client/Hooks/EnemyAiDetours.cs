@@ -43,6 +43,9 @@ namespace IronBlightMP.Hooks
 
         private static bool _uhtDone, _zrDone, _csDone, _disabled;
 
+        internal static int CsCalls, ZrCalls, UhtCalls;
+        internal static bool AllInstalled => _uhtDone && _zrDone && _csDone;
+
         public static void TryInstall()
         {
             if (_disabled) return;
@@ -106,6 +109,7 @@ namespace IronBlightMP.Hooks
 
         private static void UhtDetour(IntPtr self, float noiseRadius, IntPtr mi)
         {
+            UhtCalls++;
             bool runOriginal = true;
             try { runOriginal = NPC_UpdateHeadlessTarget_Patch.HandleUpdateHeadlessTarget(); }
             catch (Exception e) { MelonLogger.Error("[enemy-ai] UpdateHeadlessTarget shim threw: " + e); }
@@ -115,6 +119,7 @@ namespace IronBlightMP.Hooks
         private static void ZrDetour(IntPtr self, float damage, float projectileSpeed, float delay,
             int projectilesPerShot, float timeBetweenProjectiles, IntPtr mi)
         {
+            ZrCalls++;
             try { NPC_ZombieRanged_Patch.HandleZombieRanged(new NPC(self), damage, projectileSpeed, delay, projectilesPerShot, timeBetweenProjectiles); }
             catch (Exception e) { MelonLogger.Error("[enemy-ai] ZombieRanged shim threw: " + e); }
             if (_zrOrig != null) _zrOrig(self, damage, projectileSpeed, delay, projectilesPerShot, timeBetweenProjectiles, mi); // always run vanilla
@@ -122,6 +127,7 @@ namespace IronBlightMP.Hooks
 
         private static bool CsDetour(IntPtr self, IntPtr targetPosition, byte isInfiniteFOV, byte onlyCheckBack, byte bypassHeadless, IntPtr mi)
         {
+            CsCalls++;
             try
             {
                 Vector3 tp = default;

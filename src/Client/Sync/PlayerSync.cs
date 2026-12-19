@@ -94,6 +94,15 @@ namespace IronBlightMP.Sync
             return false;
         }
 
+        internal static IEnumerable<(int key, GameObject go, Vector3 target)> DebugAvatars()
+        {
+            foreach (var kv in _avatars)
+            {
+                if (kv.Value != null && kv.Value.Go != null)
+                    yield return (kv.Key, kv.Value.Go, kv.Value.TargetPos);
+            }
+        }
+
         // Peers we've announced a "joined" message for. Kept ACROSS scene loads (which destroy/respawn
         // avatars) so re-spawning a doll in a new scene doesn't re-fire "joined"; cleared only when a peer
         // actually leaves or the local session ends.

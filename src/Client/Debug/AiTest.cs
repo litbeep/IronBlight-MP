@@ -1,0 +1,1376 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Net;
+using System.Net.Sockets;
+using System.Reflection;
+using System.Text;
+using System.Text.Json;
+using Il2Cpp;
+using MelonLoader;
+using MelonLoader.Utils;
+using UnityEngine;
+using UnityEngine.AI;
+using UnityEngine.InputSystem;
+using IronBlightMP.Hooks;
+using IronBlightMP.Net;
+using IronBlightMP.Sync;
+using InputKey = UnityEngine.InputSystem.Key;
+using UnitySceneManager = UnityEngine.SceneManagement.SceneManager;
+
+namespace IronBlightMP.Debugging
+{
+    /// <summary>
+    /// Dev-only loopback TCP command server (IBMP_AITEST_PORT) for deterministic AI and co-op testing.
+    /// Runs strictly on the Unity main thread inside Tick(); inert when IBMP_AITEST_PORT is unset.
+    /// </summary>
+    internal static unsafe class AiTest
+    {
+        private static readonly int Port = ParsePort();
+        private const int MaxClientBuffer = 65536;
+        private const int EventCapacity = 2000;
+        private const float ScanInterval = 1f / 30f;
+
+        private sealed class ClientConn
+        {
+            public TcpClient Tcp;
+            public NetworkStream Stream;
+            public byte[] Buf = new byte[4096];
+            public int Len;
+        }
+
+        private sealed class Args
+        {
+            private readonly Dictionary<string, string> _kv;
+            public Args(Dictionary<string, string> kv) { _kv = kv; }
+            public bool Has(string k) => _kv.ContainsKey(k);
+            public string Str(string k, string def = null) => _kv.TryGetValue(k, out string v) ? v : def;
+            public string ReqStr(string k) => _kv.TryGetValue(k, out string v) && v.Length > 0 ? v : throw new ArgumentException($"missing {k}");
+
+            public bool TryFloat(string k, out float val)
+            {
+                if (_kv.TryGetValue(k, out string s))
+                {
+                    if (!float.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out val))
+                        throw new ArgumentException($"invalid float for {k}: '{s}'");
+                    return true;
+                }
+                val = 0f;
+                return false;
+            }
+
+            public float Float(string k, float def) => TryFloat(k, out float v) ? v : def;
+            public float ReqFloat(string k) => TryFloat(k, out float v) ? v : throw new ArgumentException($"missing {k}");
+
+            public int Int(string k, int def)
+            {
+                if (!_kv.TryGetValue(k, out string s)) return def;
+                if (!int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out int v))
+                    throw new ArgumentException($"invalid int for {k}: '{s}'");
+                return v;
+            }
+
+            public bool Bool(string k, bool def)
+            {
+                if (!_kv.TryGetValue(k, out string s)) return def;
+                if (s == "1" || s.Equals("true", StringComparison.OrdinalIgnoreCase) || s.Equals("on", StringComparison.OrdinalIgnoreCase)) return true;
+                if (s == "0" || s.Equals("false", StringComparison.OrdinalIgnoreCase) || s.Equals("off", StringComparison.OrdinalIgnoreCase)) return false;
+                throw new ArgumentException($"invalid bool for {k}: '{s}'");
+            }
+
+            public bool ReqBool(string k) => _kv.ContainsKey(k) ? Bool(k, false) : throw new ArgumentException($"missing {k}");
+
+            public Vector3 ReqVec3(string k)
+            {
+                string s = ReqStr(k);
+                string[] p = s.Split(',');
+                if (p.Length != 3
+                    || !float.TryParse(p[0], NumberStyles.Float, CultureInfo.InvariantCulture, out float x)
+                    || !float.TryParse(p[1], NumberStyles.Float, CultureInfo.InvariantCulture, out float y)
+                    || !float.TryParse(p[2], NumberStyles.Float, CultureInfo.InvariantCulture, out float z))
+                    throw new ArgumentException($"invalid vector for {k}: '{s}' (expected x,y,z)");
+                return new Vector3(x, y, z);
+            }
+        }
+
+        private struct EventRec
+        {
+            public int Seq, Frame;
+            public long T;
+            public string Kind, Id, Name;
+            public object From, To;
+            public bool HasPos;
+            public Vector3 Pos;
+        }
+
+        private struct NpcSnap
+        {
+            public string Id, Name, Target;
+            public bool Alert, Attack, AttackDoor, InRange, Dead;
+            public float Health;
+            public Vector3 Pos;
+            public int Stamp;
+        }
+
+        private struct AvatarSnap { public string Name; public Vector3 Pos; public int Stamp; }
+
+        private struct PrefabEntry
+        {
+            public string Name, Variant;
+            public bool InManagerList;
+            public NPC Npc;
+        }
+
+        private static TcpListener _listener;
+        private static bool _started, _failed;
+        private static readonly List<ClientConn> _clients = new List<ClientConn>();
+        private static readonly byte[] _rxScratch = new byte[4096];
+
+        private static readonly List<NPC> _npcBuf = new List<NPC>();
+        private static readonly List<NPCSpawner> _spawnerBuf = new List<NPCSpawner>();
+        private static readonly HashSet<int> _seenIds = new HashSet<int>();
+        private static readonly List<Transform> _targetsBuf = new List<Transform>();
+        private static readonly List<int> _staleKeys = new List<int>();
+        private static readonly HashSet<InputKey> _heldKeys = new HashSet<InputKey>();
+
+        private static readonly EventRec[] _ring = new EventRec[EventCapacity];
+        private static int _seq, _eventCount, _scanStamp;
+        private static float _lastScanAt = -1f;
+        private static string _lastScene;
+        private static bool _hasPlayerSnap, _lastPlayerDowned;
+        private static float _lastPlayerHealth;
+        private static readonly Dictionary<int, NpcSnap> _npcSnaps = new Dictionary<int, NpcSnap>();
+        private static readonly Dictionary<int, AvatarSnap> _avatarSnaps = new Dictionary<int, AvatarSnap>();
+
+        private static StreamWriter _traceWriter;
+        private static string _traceFile;
+        private static float _traceHz = 10f, _traceLastAt = -1f;
+        private static int _traceSamples;
+        private static readonly HashSet<string> _traceSeenAlive = new HashSet<string>(StringComparer.Ordinal);
+
+        private static PropertyInfo[] _npcFieldProps;
+        private static IntPtr _npcTakeDamagePtr, _canSeeTargetPtr, _canSeeTargetInternalPtr;
+
+        private static readonly (string Name, string Usage, Func<Args, Dictionary<string, object>> Handler)[] CommandDefs =
+        {
+            ("ping", "ping", CmdPing),
+            ("state", "state", CmdState),
+            ("npcs", "npcs [alive=1] [radius=N]", CmdNpcs),
+            ("npc", "npc id=<id|prefix|nearest>", CmdNpc),
+            ("prefabs", "prefabs", CmdPrefabs),
+            ("spawners", "spawners [free=1] [radius=N]", CmdSpawners),
+            ("setprefab", "setprefab spawner=<id|prefix|nearest> prefab=<name|variant>", CmdSetPrefab),
+            ("spawn", "spawn [spawner=<id>] [at=x,y,z] [yaw=deg]", CmdSpawn),
+            ("place", "place id=<id> at=x,y,z [yaw=deg]", CmdPlace),
+            ("kill", "kill id=<id> | all=1", CmdKill),
+            ("damage", "damage id=<id> amount=<N>", CmdDamage),
+            ("alert", "alert id=<id>", CmdAlert),
+            ("calm", "calm id=<id> | all=1", CmdCalm),
+            ("ai", "ai on=0|1  (0 = freeze every enemy while setting up)", CmdAi),
+            ("tp", "tp at=x,y,z | npc=<id> dist=N [angle=deg] | spawner=<id> dist=N [angle=deg] [yaw=] [pitch=] [face=<id>] [snap=1]", CmdTp),
+            ("points", "points [ref=x,y,z | npc=<id>] [where=indoor|outdoor] [los=clear|blocked] [min=] [max=] [reach=1] [samefloor=1] [npcclear=N] [sort=near|far] [count=5] [seed=1] | describe=x,y,z", CmdPoints),
+            ("where", "where", CmdWhere),
+            ("look", "look yaw=deg pitch=deg | npc=<id>", CmdLook),
+            ("crouch", "crouch on=0|1", CmdCrouch),
+            ("god", "god on=0|1", CmdGod),
+            ("heal", "heal", CmdHeal),
+            ("downed", "downed on=0|1", CmdDowned),
+            ("demo", "demo step=<DemoInput script>", CmdDemo),
+            ("key", "key name=<Key> down=0|1", CmdKey),
+            ("keys", "keys [release=1]", CmdKeys),
+            ("see", "see id=<id>", CmdSee),
+            ("scene", "scene name=<sceneName>", CmdScene),
+            ("mark", "mark text=\"...\"", CmdMark),
+            ("events", "events [since=<seq>] [id=<prefix>] [max=200]", CmdEvents),
+            ("trace", "trace on=1 [hz=10] [file=path] | on=0", CmdTrace),
+            ("help", "help", CmdHelp),
+        };
+
+        private static readonly Dictionary<string, Func<Args, Dictionary<string, object>>> Commands = BuildCommands();
+
+        private static Dictionary<string, Func<Args, Dictionary<string, object>>> BuildCommands()
+        {
+            var d = new Dictionary<string, Func<Args, Dictionary<string, object>>>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < CommandDefs.Length; i++) d[CommandDefs[i].Name] = CommandDefs[i].Handler;
+            return d;
+        }
+
+        private static int ParsePort()
+        {
+            string s = Environment.GetEnvironmentVariable("IBMP_AITEST_PORT");
+            return int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out int p) && p >= 1 && p <= 65535 ? p : 0;
+        }
+
+        // ---- Lifecycle & TCP pump --------------------------------------------------------------
+
+        public static void Tick()
+        {
+            if (Port == 0 || _failed) return;
+            try
+            {
+                if (!_started)
+                {
+                    _started = true;
+                    try
+                    {
+                        _listener = new TcpListener(IPAddress.Loopback, Port);
+                        _listener.Start();
+                        MelonLogger.Msg($"[aitest] listening on 127.0.0.1:{Port}");
+                    }
+                    catch (Exception e)
+                    {
+                        _failed = true;
+                        _listener = null;
+                        MelonLogger.Error($"[aitest] failed to bind 127.0.0.1:{Port}: {e.Message}");
+                        return;
+                    }
+                }
+
+                DemoInput.ReleaseTick();
+
+                while (_listener != null && _listener.Pending())
+                {
+                    var tc = _listener.AcceptTcpClient();
+                    tc.NoDelay = true;
+                    tc.SendTimeout = 1000;
+                    _clients.Add(new ClientConn { Tcp = tc, Stream = tc.GetStream() });
+                }
+
+                for (int i = _clients.Count - 1; i >= 0; i--) PumpClient(i);
+                ScanEvents();
+                TickTrace();
+            }
+            catch (Exception e) { MelonLogger.Warning("[aitest] tick error: " + e.Message); }
+        }
+
+        public static void Stop()
+        {
+            if (Port == 0) return;
+            try { CloseTrace(); } catch { }
+            try { ReleaseAllHeldKeys(); } catch { }
+            for (int i = _clients.Count - 1; i >= 0; i--) DropClient(i);
+            try { _listener?.Stop(); } catch { }
+            _listener = null;
+        }
+
+        private static void PumpClient(int idx)
+        {
+            var c = _clients[idx];
+            try
+            {
+                if (!c.Tcp.Connected || (c.Tcp.Client.Poll(0, SelectMode.SelectRead) && c.Tcp.Available == 0))
+                {
+                    DropClient(idx);
+                    return;
+                }
+
+                while (c.Tcp.Available > 0)
+                {
+                    int n = c.Stream.Read(_rxScratch, 0, _rxScratch.Length);
+                    if (n <= 0 || c.Len + n > MaxClientBuffer) { DropClient(idx); return; }
+                    if (c.Len + n > c.Buf.Length)
+                        Array.Resize(ref c.Buf, Math.Min(MaxClientBuffer, Math.Max(c.Buf.Length * 2, c.Len + n)));
+                    Buffer.BlockCopy(_rxScratch, 0, c.Buf, c.Len, n);
+                    c.Len += n;
+                }
+
+                while (c.Len > 0)
+                {
+                    int nl = Array.IndexOf(c.Buf, (byte)'\n', 0, c.Len);
+                    if (nl < 0) break;
+                    int lineLen = nl > 0 && c.Buf[nl - 1] == (byte)'\r' ? nl - 1 : nl;
+                    string line = Encoding.UTF8.GetString(c.Buf, 0, lineLen);
+                    int rem = c.Len - (nl + 1);
+                    if (rem > 0) Buffer.BlockCopy(c.Buf, nl + 1, c.Buf, 0, rem);
+                    c.Len = rem;
+
+                    byte[] payload = Encoding.UTF8.GetBytes(ExecuteLine(line) + "\n");
+                    c.Stream.Write(payload, 0, payload.Length);
+                    c.Stream.Flush();
+                }
+            }
+            catch { DropClient(idx); }
+        }
+
+        private static void DropClient(int idx)
+        {
+            var c = _clients[idx];
+            _clients.RemoveAt(idx);
+            try { c.Stream?.Close(); } catch { }
+            try { c.Tcp?.Close(); } catch { }
+        }
+
+        // ---- Line parser & dispatch ------------------------------------------------------------
+
+        private static string ExecuteLine(string line)
+        {
+            long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            int frame = Time.frameCount;
+            try
+            {
+                ParseLine(line, out string cmd, out Args args);
+                if (!Commands.TryGetValue(cmd, out var handler))
+                    throw new ArgumentException($"unknown command '{cmd}'");
+                var body = handler(args) ?? new Dictionary<string, object>();
+                var reply = new Dictionary<string, object>(body.Count + 3) { ["ok"] = true, ["t"] = nowMs, ["frame"] = frame };
+                foreach (var kv in body) reply[kv.Key] = kv.Value;
+                return JsonSerializer.Serialize(reply);
+            }
+            catch (Exception e)
+            {
+                return JsonSerializer.Serialize(new Dictionary<string, object> { ["ok"] = false, ["error"] = e.Message, ["t"] = nowMs, ["frame"] = frame });
+            }
+        }
+
+        private static void ParseLine(string line, out string cmd, out Args args)
+        {
+            int i = 0, len = line != null ? line.Length : 0;
+            while (i < len && char.IsWhiteSpace(line[i])) i++;
+            if (i >= len) throw new ArgumentException("empty command");
+            int cmdStart = i;
+            while (i < len && !char.IsWhiteSpace(line[i])) i++;
+            cmd = line.Substring(cmdStart, i - cmdStart).ToLowerInvariant();
+
+            var kv = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            while (i < len)
+            {
+                while (i < len && char.IsWhiteSpace(line[i])) i++;
+                if (i >= len) break;
+                int ks = i;
+                while (i < len && line[i] != '=' && !char.IsWhiteSpace(line[i])) i++;
+                if (i >= len || line[i] != '=' || i == ks)
+                    throw new ArgumentException($"expected key=value near '{line.Substring(ks)}'");
+                string key = line.Substring(ks, i - ks);
+                i++;
+
+                string val;
+                if (i >= len) val = "";
+                else if (line[i] == '"')
+                {
+                    i++;
+                    var sb = new StringBuilder();
+                    bool closed = false;
+                    while (i < len)
+                    {
+                        if (line[i] == '\\' && i + 1 < len && (line[i + 1] == '"' || line[i + 1] == '\\')) { sb.Append(line[i + 1]); i += 2; }
+                        else if (line[i] == '"') { i++; closed = true; break; }
+                        else { sb.Append(line[i]); i++; }
+                    }
+                    if (!closed) throw new ArgumentException($"unterminated quote for '{key}'");
+                    val = sb.ToString();
+                }
+                else
+                {
+                    int vs = i;
+                    while (i < len && !char.IsWhiteSpace(line[i])) i++;
+                    val = line.Substring(vs, i - vs);
+                }
+                kv[key] = val;
+            }
+            args = new Args(kv);
+        }
+
+        // ---- Formatting, identity & enumeration helpers ----------------------------------------
+
+        private static object F(float v) => float.IsNaN(v) || float.IsInfinity(v) ? (object)null : Math.Round((double)v, 3);
+        private static object[] V(Vector3 v) => new object[] { F(v.x), F(v.y), F(v.z) };
+        private static string Role() => CoopNet.IsHost ? "host" : CoopNet.IsClient ? "client" : "none";
+        private static bool SafeIsDead(NPC npc) { if (npc == null) return true; try { return npc.GetIsDead(); } catch { return true; } }
+
+        private static string NpcId(NPC npc)
+        {
+            if (npc == null) return "";
+            if (npc.spawner != null)
+            {
+                string g = EnemySync.GetSpawnerGuid(npc.spawner);
+                if (!string.IsNullOrEmpty(g)) return g;
+            }
+            return "iid:" + npc.GetInstanceID();
+        }
+
+        private static string DescribeTarget(Transform t)
+        {
+            if (t == null) return "none";
+            var p = Player.instance;
+            if (p != null && (t == p.transform || t.IsChildOf(p.transform))) return "local";
+            for (var cur = t; cur != null; cur = cur.parent)
+                if (cur.name != null && cur.name.StartsWith("IBMP_RemotePlayer_", StringComparison.Ordinal))
+                    return "avatar:" + cur.name;
+            return "other:" + (t.name ?? "");
+        }
+
+        private static void EnumerateNpcs(List<NPC> dst)
+        {
+            dst.Clear();
+            _seenIds.Clear();
+            var mgr = NPCManager.instance;
+            if (mgr == null) return;
+            var spawners = mgr.npcSpawnersWithInactive ?? mgr.npcSpawners;
+            if (spawners != null)
+                for (int i = 0; i < spawners.Count; i++)
+                {
+                    var n = spawners[i] != null ? spawners[i].npcInstance : null;
+                    if (n != null && _seenIds.Add(n.GetInstanceID())) dst.Add(n);
+                }
+            var list = mgr.npcs;
+            if (list != null)
+                for (int i = 0; i < list.Count; i++)
+                {
+                    var n = list[i];
+                    if (n != null && _seenIds.Add(n.GetInstanceID())) dst.Add(n);
+                }
+        }
+
+        private static void EnumerateSpawners(List<NPCSpawner> dst)
+        {
+            dst.Clear();
+            var mgr = NPCManager.instance;
+            var spawners = mgr != null ? (mgr.npcSpawnersWithInactive ?? mgr.npcSpawners) : null;
+            if (spawners == null) return;
+            for (int i = 0; i < spawners.Count; i++)
+                if (spawners[i] != null) dst.Add(spawners[i]);
+        }
+
+        private static NPC ResolveNpc(string idArg)
+        {
+            if (string.IsNullOrEmpty(idArg)) throw new ArgumentException("missing id");
+            EnumerateNpcs(_npcBuf);
+            if (idArg.Equals("nearest", StringComparison.OrdinalIgnoreCase))
+            {
+                var p = Player.instance ?? throw new InvalidOperationException("no local player for nearest");
+                Vector3 pp = p.transform.position;
+                NPC best = null; float bestSq = float.MaxValue;
+                for (int i = 0; i < _npcBuf.Count; i++)
+                {
+                    var n = _npcBuf[i];
+                    if (SafeIsDead(n)) continue;
+                    float d = (n.transform.position - pp).sqrMagnitude;
+                    if (d < bestSq) { bestSq = d; best = n; }
+                }
+                return best ?? throw new InvalidOperationException("no living npc found");
+            }
+
+            NPC exact = null, prefix = null; int count = 0;
+            for (int i = 0; i < _npcBuf.Count; i++)
+            {
+                string nid = NpcId(_npcBuf[i]);
+                if (string.Equals(nid, idArg, StringComparison.Ordinal)) { exact = _npcBuf[i]; break; }
+                if (nid.StartsWith(idArg, StringComparison.OrdinalIgnoreCase)) { prefix = _npcBuf[i]; count++; }
+            }
+            if (exact != null) return exact;
+            if (count == 1) return prefix;
+            if (count > 1) throw new ArgumentException($"ambiguous npc id prefix '{idArg}' ({count} matches)");
+            throw new ArgumentException($"npc not found: '{idArg}'");
+        }
+
+        private static NPCSpawner ResolveSpawner(string arg)
+        {
+            if (string.IsNullOrEmpty(arg)) throw new ArgumentException("missing spawner");
+            EnumerateSpawners(_spawnerBuf);
+            if (arg.Equals("nearest", StringComparison.OrdinalIgnoreCase))
+            {
+                var p = Player.instance ?? throw new InvalidOperationException("no local player for nearest");
+                Vector3 pp = p.transform.position;
+                NPCSpawner best = null; float bestSq = float.MaxValue;
+                for (int i = 0; i < _spawnerBuf.Count; i++)
+                {
+                    float d = (_spawnerBuf[i].transform.position - pp).sqrMagnitude;
+                    if (d < bestSq) { bestSq = d; best = _spawnerBuf[i]; }
+                }
+                return best ?? throw new InvalidOperationException("no spawner found");
+            }
+
+            var direct = EnemySync.FindSpawner(arg);
+            if (direct != null) return direct;
+            NPCSpawner prefix = null; int count = 0;
+            for (int i = 0; i < _spawnerBuf.Count; i++)
+            {
+                string sid = EnemySync.GetSpawnerGuid(_spawnerBuf[i]) ?? "";
+                if (sid.StartsWith(arg, StringComparison.OrdinalIgnoreCase)) { prefix = _spawnerBuf[i]; count++; }
+            }
+            if (count == 1) return prefix;
+            if (count > 1) throw new ArgumentException($"ambiguous spawner prefix '{arg}' ({count} matches)");
+            throw new ArgumentException($"spawner not found: '{arg}'");
+        }
+
+        private static bool IsFreeSpawner(NPCSpawner s)
+            => s != null && s.npcPrefab != null && !s.isSpawned && s.npcInstance == null && !s.isStartDead;
+
+        private static List<PrefabEntry> CollectPrefabs()
+        {
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            var found = new List<PrefabEntry>();
+            void Add(NPC npc, bool inList)
+            {
+                if (npc == null || string.IsNullOrEmpty(npc.name) || !seen.Add(npc.name)) return;
+                found.Add(new PrefabEntry { Name = npc.name, Variant = npc.npcVariant.ToString(), InManagerList = inList, Npc = npc });
+            }
+            var mgr = NPCManager.instance;
+            if (mgr != null && mgr.prefabs != null)
+                for (int i = 0; i < mgr.prefabs.Count; i++) Add(mgr.prefabs[i], true);
+            EnumerateSpawners(_spawnerBuf);
+            for (int i = 0; i < _spawnerBuf.Count; i++) Add(_spawnerBuf[i].npcPrefab, false);
+            return found;
+        }
+
+        private static Transform GetCamTransform()
+        {
+            var pm = PlayerMovement.instance;
+            if (pm != null && pm.playerCamera != null) return pm.playerCamera.transform;
+            return Camera.main != null ? Camera.main.transform : null;
+        }
+
+        private static float SignedPitch(Transform camT) { float x = camT.eulerAngles.x; return x > 180f ? x - 360f : x; }
+
+        private static List<object> BuildAvatarsList()
+        {
+            var list = new List<object>();
+            foreach (var (key, go, target) in PlayerSync.DebugAvatars())
+                list.Add(new Dictionary<string, object> { ["key"] = key, ["name"] = go.name, ["pos"] = V(go.transform.position), ["target"] = V(target) });
+            return list;
+        }
+
+        private static Dictionary<string, object> NpcSummary(NPC npc, Vector3? playerPos)
+        {
+            string id = NpcId(npc);
+            Vector3 pos = npc.transform.position;
+            var target = npc.npcTarget;
+            var agent = npc.agent;
+            bool agentOn = agent != null && agent.enabled;
+            float agentSpeed = agentOn && agent.isOnNavMesh ? agent.velocity.magnitude : 0f;
+
+            var d = new Dictionary<string, object>
+            {
+                ["id"] = id, ["name"] = npc.name, ["variant"] = npc.npcVariant.ToString(),
+                ["pos"] = V(pos), ["yaw"] = F(npc.transform.eulerAngles.y), ["health"] = F(npc.health),
+                ["dead"] = SafeIsDead(npc), ["alert"] = npc.IsAlert, ["target"] = DescribeTarget(target),
+                ["targetDist"] = target != null ? F(Vector3.Distance(pos, target.position)) : null,
+                ["playerInRange"] = npc.isPlayerInRange, ["inAttackRange"] = npc.isInAttackRange,
+                ["attacking"] = npc.isAttackingPlayer, ["attackingDoor"] = npc.isAttackingDoor,
+                ["canAttack"] = npc.canAttack, ["forgetTimer"] = F(npc.forgetTimer), ["sound"] = F(npc.soundMeter),
+                ["animMoveSpeed"] = F(npc.animationMoveSpeed), ["agentOn"] = agentOn, ["agentSpeed"] = F(agentSpeed),
+                ["dist"] = playerPos.HasValue ? F(Vector3.Distance(pos, playerPos.Value)) : null,
+            };
+            if (CoopNet.IsClient && EnemySync.TryGetMirror(id, out Vector3 mt, out float myaw, out bool mdead))
+                d["mirror"] = new Dictionary<string, object> { ["target"] = V(mt), ["yaw"] = F(myaw), ["dead"] = mdead, ["lag"] = F(Vector3.Distance(pos, mt)) };
+            return d;
+        }
+
+        // ---- Native method helpers (avoid il2cpp_value_box crash on float/Vector3 args) --------
+
+        private static IntPtr ResolveNpcTakeDamage()
+        {
+            if (_npcTakeDamagePtr == IntPtr.Zero)
+                _npcTakeDamagePtr = NativeHooks.ResolveNative(typeof(NPC), nameof(NPC.TakeDamage), new Type[] { typeof(float) }, "NPC.TakeDamage");
+            return _npcTakeDamagePtr;
+        }
+
+        private static IntPtr ResolveCanSeeTarget()
+        {
+            if (_canSeeTargetPtr == IntPtr.Zero)
+                _canSeeTargetPtr = NativeHooks.ResolveNative(typeof(NPC), nameof(NPC.CanSeeTarget), new Type[] { typeof(Vector3), typeof(bool), typeof(bool), typeof(bool) }, "NPC.CanSeeTarget");
+            return _canSeeTargetPtr;
+        }
+
+        private static IntPtr ResolveCanSeeTargetInternal()
+        {
+            if (_canSeeTargetInternalPtr == IntPtr.Zero)
+                _canSeeTargetInternalPtr = NativeHooks.ResolveNative(typeof(NPC), "CanSeeTargetInternal", new Type[] { typeof(Vector3), typeof(bool), typeof(bool), typeof(bool) }, "NPC.CanSeeTargetInternal");
+            return _canSeeTargetInternalPtr;
+        }
+
+        private static bool CallCanSeeNative(IntPtr fnPtr, IntPtr self, Vector3 pos)
+        {
+            float* v = stackalloc float[3];
+            v[0] = pos.x; v[1] = pos.y; v[2] = pos.z;
+            return ((delegate* unmanaged[Cdecl]<IntPtr, IntPtr, byte, byte, byte, IntPtr, byte>)fnPtr)(self, (IntPtr)v, 0, 0, 0, IntPtr.Zero) != 0;
+        }
+
+        // ---- Command handlers ------------------------------------------------------------------
+
+        private static Dictionary<string, object> CmdPing(Args args)
+        {
+            EnumerateNpcs(_npcBuf);
+            int alive = 0;
+            for (int i = 0; i < _npcBuf.Count; i++) if (!SafeIsDead(_npcBuf[i])) alive++;
+            return new Dictionary<string, object>
+            {
+                ["role"] = Role(), ["scene"] = UnitySceneManager.GetActiveScene().name ?? "",
+                ["inGame"] = Player.instance != null, ["hasPeer"] = CoopNet.HasPeer, ["sameScene"] = SceneSync.SameScene,
+                ["detours"] = EnemyAiDetours.AllInstalled, ["aiPaused"] = AiPaused, ["npcCount"] = _npcBuf.Count, ["aliveCount"] = alive,
+            };
+        }
+
+        private static Dictionary<string, object> CmdState(Args args)
+        {
+            var p = Player.instance;
+            var pm = PlayerMovement.instance;
+            var camT = GetCamTransform();
+            object yaw = camT != null ? F(camT.eulerAngles.y) : (p != null ? F(p.transform.eulerAngles.y) : null);
+            return new Dictionary<string, object>
+            {
+                ["pos"] = p != null ? V(p.transform.position) : null, ["feet"] = p != null ? V(PlayerFeet()) : null, ["yaw"] = yaw,
+                ["pitch"] = camT != null ? F(SignedPitch(camT)) : null, ["camPos"] = camT != null ? V(camT.position) : null,
+                ["health"] = p != null ? F(p.health) : null, ["isCrouch"] = pm != null && pm.isCrouch,
+                ["isDead"] = p != null && p.IsDead, ["isDowned"] = DownedState.IsDowned,
+                ["remoteDowned"] = ReviveSystem.RemoteDowned, ["god"] = DebugMenu.GodMode,
+                ["canMove"] = pm != null && pm.canMove, ["avatars"] = BuildAvatarsList(),
+                ["localScene"] = SceneSync.LocalScene, ["remoteScene"] = SceneSync.RemoteScene,
+                ["counters"] = new Dictionary<string, object>
+                {
+                    ["canSeeTarget"] = EnemyAiDetours.CsCalls,
+                    ["zombieRanged"] = EnemyAiDetours.ZrCalls,
+                    ["updateHeadlessTarget"] = EnemyAiDetours.UhtCalls,
+                },
+            };
+        }
+
+        private static Dictionary<string, object> CmdNpcs(Args args)
+        {
+            bool onlyAlive = args.Bool("alive", false);
+            bool hasRadius = args.TryFloat("radius", out float radius);
+            var p = Player.instance;
+            Vector3? pp = p != null ? p.transform.position : (Vector3?)null;
+            if (hasRadius && !pp.HasValue) throw new InvalidOperationException("no local player for radius");
+
+            EnumerateNpcs(_npcBuf);
+            var rows = new List<(float dist, string id, NPC npc)>(_npcBuf.Count);
+            for (int i = 0; i < _npcBuf.Count; i++)
+            {
+                var n = _npcBuf[i];
+                if (onlyAlive && SafeIsDead(n)) continue;
+                float d = pp.HasValue ? Vector3.Distance(n.transform.position, pp.Value) : 0f;
+                if (hasRadius && d > radius) continue;
+                rows.Add((d, NpcId(n), n));
+            }
+            rows.Sort((a, b) => pp.HasValue ? a.dist.CompareTo(b.dist) : string.CompareOrdinal(a.id, b.id));
+            var list = new List<object>(rows.Count);
+            for (int i = 0; i < rows.Count; i++) list.Add(NpcSummary(rows[i].npc, pp));
+            return new Dictionary<string, object> { ["npcs"] = list };
+        }
+
+        private static Dictionary<string, object> CmdNpc(Args args)
+        {
+            var npc = ResolveNpc(args.ReqStr("id"));
+            var p = Player.instance;
+            var d = NpcSummary(npc, p != null ? p.transform.position : (Vector3?)null);
+            d["headlessTarget"] = DescribeTarget(npc.npcTargetHeadless);
+
+            if (_npcFieldProps == null)
+            {
+                var all = typeof(NPC).GetProperties(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly);
+                var keep = new List<PropertyInfo>();
+                for (int i = 0; i < all.Length; i++)
+                {
+                    var pr = all[i];
+                    if (!pr.CanRead || pr.GetIndexParameters().Length != 0) continue;
+                    var pt = pr.PropertyType;
+                    if (pt == typeof(bool) || pt == typeof(int) || pt == typeof(float) || pt == typeof(string) || pt == typeof(Vector3) || pt.IsEnum)
+                        keep.Add(pr);
+                }
+                _npcFieldProps = keep.ToArray();
+            }
+
+            var fields = new Dictionary<string, object>(_npcFieldProps.Length);
+            for (int i = 0; i < _npcFieldProps.Length; i++)
+            {
+                var pr = _npcFieldProps[i];
+                try
+                {
+                    object val = pr.GetValue(npc);
+                    fields[pr.Name] = val == null ? null
+                        : val is float fv ? F(fv)
+                        : val is Vector3 vv ? V(vv)
+                        : pr.PropertyType.IsEnum ? val.ToString() : val;
+                }
+                catch { }
+            }
+            d["fields"] = fields;
+            return d;
+        }
+
+        private static Dictionary<string, object> CmdPrefabs(Args args)
+        {
+            var prefabs = CollectPrefabs();
+            var list = new List<object>(prefabs.Count);
+            for (int i = 0; i < prefabs.Count; i++)
+                list.Add(new Dictionary<string, object> { ["name"] = prefabs[i].Name, ["variant"] = prefabs[i].Variant, ["inManagerList"] = prefabs[i].InManagerList });
+            return new Dictionary<string, object> { ["prefabs"] = list };
+        }
+
+        private static Dictionary<string, object> CmdSpawners(Args args)
+        {
+            bool onlyFree = args.Bool("free", false);
+            bool hasRadius = args.TryFloat("radius", out float radius);
+            var p = Player.instance;
+            Vector3? pp = p != null ? p.transform.position : (Vector3?)null;
+            if (hasRadius && !pp.HasValue) throw new InvalidOperationException("no local player for radius");
+
+            EnumerateSpawners(_spawnerBuf);
+            var rows = new List<(float dist, string id, NPCSpawner s)>(_spawnerBuf.Count);
+            for (int i = 0; i < _spawnerBuf.Count; i++)
+            {
+                var s = _spawnerBuf[i];
+                if (onlyFree && !IsFreeSpawner(s)) continue;
+                float d = pp.HasValue ? Vector3.Distance(s.transform.position, pp.Value) : 0f;
+                if (hasRadius && d > radius) continue;
+                rows.Add((d, EnemySync.GetSpawnerGuid(s) ?? "", s));
+            }
+            rows.Sort((a, b) => pp.HasValue ? a.dist.CompareTo(b.dist) : string.CompareOrdinal(a.id, b.id));
+
+            var list = new List<object>(rows.Count);
+            for (int i = 0; i < rows.Count; i++)
+            {
+                var s = rows[i].s;
+                var pc = s.npcPrefab;
+                string variant = pc != null ? pc.npcVariant.ToString() : (s.npcInstance != null ? s.npcInstance.npcVariant.ToString() : null);
+                list.Add(new Dictionary<string, object>
+                {
+                    ["id"] = rows[i].id, ["name"] = s.name, ["pos"] = V(s.transform.position),
+                    ["dist"] = pp.HasValue ? F(rows[i].dist) : null, ["prefab"] = s.npcPrefab != null ? s.npcPrefab.name : null,
+                    ["variant"] = variant, ["spawned"] = s.isSpawned, ["alive"] = s.npcInstance != null && !SafeIsDead(s.npcInstance),
+                    ["startDead"] = s.isStartDead, ["wave"] = s.isWaveNPC,
+                });
+            }
+            return new Dictionary<string, object> { ["spawners"] = list };
+        }
+
+        private static Dictionary<string, object> CmdSetPrefab(Args args)
+        {
+            var spawner = ResolveSpawner(args.ReqStr("spawner"));
+            if (spawner.isSpawned || spawner.npcInstance != null) throw new InvalidOperationException("spawner already spawned");
+
+            string want = args.ReqStr("prefab");
+            var prefabs = CollectPrefabs();
+            PrefabEntry? chosen = null;
+            for (int i = 0; i < prefabs.Count; i++)
+                if (string.Equals(prefabs[i].Name, want, StringComparison.OrdinalIgnoreCase)) { chosen = prefabs[i]; break; }
+            if (!chosen.HasValue)
+                for (int i = 0; i < prefabs.Count; i++)
+                    if (string.Equals(prefabs[i].Variant, want, StringComparison.OrdinalIgnoreCase)) { chosen = prefabs[i]; break; }
+            if (!chosen.HasValue) throw new ArgumentException($"prefab not found: '{want}'");
+            var c = chosen.Value;
+            spawner.npcPrefab = c.Npc;
+            return new Dictionary<string, object> { ["spawner"] = EnemySync.GetSpawnerGuid(spawner), ["prefab"] = c.Name, ["variant"] = c.Variant };
+        }
+
+        private static Dictionary<string, object> CmdSpawn(Args args)
+        {
+            if (CoopNet.IsClient) throw new InvalidOperationException("spawn is host/none only");
+            bool hasAt = args.Has("at");
+            Vector3 sampledPos = Vector3.zero;
+            if (hasAt)
+            {
+                if (!NavMesh.SamplePosition(args.ReqVec3("at"), out NavMeshHit hit, 5f, NavMesh.AllAreas))
+                    throw new InvalidOperationException("no NavMesh within 5m of at=");
+                sampledPos = hit.position;
+            }
+
+            NPCSpawner spawner;
+            if (args.Has("spawner"))
+            {
+                spawner = ResolveSpawner(args.Str("spawner"));
+                if (spawner.npcPrefab == null) throw new InvalidOperationException("spawner has no npcPrefab");
+                if (spawner.isSpawned || spawner.npcInstance != null) throw new InvalidOperationException("spawner already spawned");
+            }
+            else
+            {
+                Vector3 refPos = hasAt ? sampledPos
+                    : Player.instance != null ? Player.instance.transform.position
+                    : throw new InvalidOperationException("no local player and no at= specified");
+                EnumerateSpawners(_spawnerBuf);
+                spawner = null; float bestSq = float.MaxValue;
+                for (int i = 0; i < _spawnerBuf.Count; i++)
+                {
+                    if (!IsFreeSpawner(_spawnerBuf[i])) continue;
+                    float d = (_spawnerBuf[i].transform.position - refPos).sqrMagnitude;
+                    if (d < bestSq) { bestSq = d; spawner = _spawnerBuf[i]; }
+                }
+                if (spawner == null) throw new InvalidOperationException("no free spawner found");
+            }
+
+            Vector3 spawnerPos = spawner.transform.position;
+            NPC npc = spawner.SpawnNPC() ?? throw new InvalidOperationException("SpawnNPC returned null");
+            bool hasYaw = args.TryFloat("yaw", out float yaw);
+            if (hasAt) PlaceNpcAt(npc, sampledPos, hasYaw ? yaw : (float?)null);
+            else if (hasYaw) SetYaw(npc.transform, yaw);
+
+            return new Dictionary<string, object>
+            {
+                ["id"] = NpcId(npc), ["name"] = npc.name, ["variant"] = npc.npcVariant.ToString(),
+                ["pos"] = V(npc.transform.position), ["spawnerPos"] = V(spawnerPos),
+            };
+        }
+
+        private static void PlaceNpcAt(NPC npc, Vector3 sampledPos, float? yaw)
+        {
+            var agent = npc.agent;
+            if (agent != null && agent.enabled) agent.Warp(sampledPos);
+            else npc.transform.position = sampledPos;
+            if (yaw.HasValue) SetYaw(npc.transform, yaw.Value);
+        }
+
+        private static void SetYaw(Transform t, float yaw) { var e = t.eulerAngles; t.eulerAngles = new Vector3(e.x, yaw, e.z); }
+
+        private static Dictionary<string, object> CmdPlace(Args args)
+        {
+            var npc = ResolveNpc(args.ReqStr("id"));
+            Vector3 at = args.ReqVec3("at");
+            bool sampled = NavMesh.SamplePosition(at, out NavMeshHit hit, 5f, NavMesh.AllAreas);
+            if (!sampled && npc.agent != null && npc.agent.enabled)
+                throw new InvalidOperationException("no NavMesh within 5m of at=");
+            bool hasYaw = args.TryFloat("yaw", out float yaw);
+            PlaceNpcAt(npc, sampled ? hit.position : at, hasYaw ? yaw : (float?)null);
+            return new Dictionary<string, object> { ["id"] = NpcId(npc), ["pos"] = V(npc.transform.position), ["yaw"] = F(npc.transform.eulerAngles.y) };
+        }
+
+        private static Dictionary<string, object> CmdKill(Args args)
+        {
+            if (CoopNet.IsClient) throw new InvalidOperationException("kill is host/none only");
+            if (args.Bool("all", false))
+            {
+                EnumerateNpcs(_npcBuf);
+                int count = 0;
+                for (int i = 0; i < _npcBuf.Count; i++) if (!SafeIsDead(_npcBuf[i])) { _npcBuf[i].Die(); count++; }
+                return new Dictionary<string, object> { ["count"] = count };
+            }
+            var npc = ResolveNpc(args.ReqStr("id"));
+            int killed = 0;
+            if (!SafeIsDead(npc)) { npc.Die(); killed = 1; }
+            return new Dictionary<string, object> { ["id"] = NpcId(npc), ["count"] = killed };
+        }
+
+        private static Dictionary<string, object> CmdDamage(Args args)
+        {
+            var npc = ResolveNpc(args.ReqStr("id"));
+            float amount = args.ReqFloat("amount");
+            IntPtr ptr = ResolveNpcTakeDamage();
+            if (ptr == IntPtr.Zero) throw new InvalidOperationException("NPC.TakeDamage native ptr unavailable");
+            float before = npc.health;
+            ((delegate* unmanaged[Cdecl]<IntPtr, float, IntPtr, void>)ptr)(npc.Pointer, amount, IntPtr.Zero);
+            return new Dictionary<string, object> { ["id"] = NpcId(npc), ["before"] = F(before), ["after"] = F(npc.health) };
+        }
+
+        private static Dictionary<string, object> CmdAlert(Args args)
+        {
+            var npc = ResolveNpc(args.ReqStr("id"));
+            npc.GetAlert(true, false, false);
+            return new Dictionary<string, object> { ["id"] = NpcId(npc), ["alert"] = npc.IsAlert };
+        }
+
+        private static Dictionary<string, object> CmdCalm(Args args)
+        {
+            if (args.Bool("all", false))
+            {
+                var mgr = NPCManager.instance ?? throw new InvalidOperationException("no NPCManager");
+                mgr.CalmDown();
+                return new Dictionary<string, object> { ["all"] = true };
+            }
+            var npc = ResolveNpc(args.ReqStr("id"));
+            npc.GetCalm(true);
+            return new Dictionary<string, object> { ["id"] = NpcId(npc), ["alert"] = npc.IsAlert };
+        }
+
+        /// <summary>Enemies stand still and don't think (checked by the NPC.Update prefix), so a setup can't drift before the test starts.</summary>
+        internal static bool AiPaused { get; private set; }
+
+        private static Dictionary<string, object> CmdAi(Args args)
+        {
+            if (CoopNet.IsClient) throw new InvalidOperationException("ai is host/none only");
+            AiPaused = !args.ReqBool("on");
+            EnumerateNpcs(_npcBuf);
+            for (int i = 0; i < _npcBuf.Count; i++)
+            {
+                var agent = _npcBuf[i].agent;
+                if (agent == null || !agent.enabled || !agent.isOnNavMesh) continue;
+                agent.isStopped = AiPaused;
+                if (AiPaused) agent.velocity = Vector3.zero;
+            }
+            return new Dictionary<string, object> { ["ai"] = !AiPaused };
+        }
+
+        private static Dictionary<string, object> CmdTp(Args args)
+        {
+            var p = Player.instance ?? throw new InvalidOperationException("no local player");
+            Vector3 dst;
+            if (args.Has("at")) dst = args.ReqVec3("at");
+            else if (args.Has("npc")) dst = OffsetFromForward(ResolveNpc(args.Str("npc")).transform, args.Float("dist", 0f), args.Float("angle", 0f));
+            else if (args.Has("spawner")) dst = OffsetFromForward(ResolveSpawner(args.Str("spawner")).transform, args.Float("dist", 0f), args.Float("angle", 0f));
+            else throw new ArgumentException("tp requires at=, npc=, or spawner=");
+
+            var pm = PlayerMovement.instance;
+            var cc = pm != null ? pm.playerController : null;
+            if (args.Bool("snap", true))
+            {
+                // Relative to an enemy the spot must be real: snapping through a wall or to another storey would fake the setup.
+                if (!NavMesh.SamplePosition(dst, out NavMeshHit hit, args.Has("at") ? 4f : 1.5f, NavMesh.AllAreas))
+                    throw new InvalidOperationException("no floor at the requested spot");
+                dst = hit.position + Vector3.up * (0.05f - FeetOffset());
+            }
+
+            bool prevEnabled = cc != null && cc.enabled;
+            if (cc != null) cc.enabled = false;
+            try { p.transform.position = dst; }
+            finally { if (cc != null) cc.enabled = prevEnabled; }
+
+            if (args.Has("face")) LookAtNpc(ResolveNpc(args.Str("face")));
+            bool hasYaw = args.TryFloat("yaw", out float yaw);
+            bool hasPitch = args.TryFloat("pitch", out float pitch);
+            if (hasYaw || hasPitch) ApplyLook(hasYaw ? yaw : (float?)null, hasPitch ? pitch : (float?)null);
+
+            var camT = GetCamTransform();
+            return new Dictionary<string, object>
+            {
+                ["pos"] = V(p.transform.position),
+                ["yaw"] = F(camT != null ? camT.eulerAngles.y : p.transform.eulerAngles.y),
+                ["pitch"] = camT != null ? F(SignedPitch(camT)) : null,
+            };
+        }
+
+        // ---- Finding places for the players ------------------------------------------------------
+
+        /// <summary>The player's transform sits at waist height; floors, dolls and enemies are all measured at the feet.</summary>
+        private static Vector3 PlayerFeet() => Player.instance.transform.position + Vector3.up * FeetOffset();
+
+        private static float FeetOffset()
+        {
+            var cc = PlayerMovement.instance != null ? PlayerMovement.instance.playerController : null;
+            return cc != null ? (cc.center.y - cc.height * 0.5f) * cc.transform.lossyScale.y : 0f;
+        }
+
+        private static List<Vector3> LivingNpcPositions()
+        {
+            EnumerateNpcs(_npcBuf);
+            var l = new List<Vector3>(_npcBuf.Count);
+            for (int i = 0; i < _npcBuf.Count; i++) if (!SafeIsDead(_npcBuf[i])) l.Add(_npcBuf[i].transform.position);
+            return l;
+        }
+
+        private static Dictionary<string, object> SpotDict(AiTestPoints.Spot s)
+        {
+            if (s == null) return new Dictionary<string, object> { ["onFloor"] = false };
+            return new Dictionary<string, object>
+            {
+                ["onFloor"] = true, ["pos"] = V(s.Pos), ["indoor"] = s.Indoor, ["ceiling"] = s.Ceiling >= 0f ? F(s.Ceiling) : null,
+                ["dist"] = F(s.Dist), ["pathLength"] = s.PathLength >= 0f ? F(s.PathLength) : null,
+                ["clear"] = s.Clear, ["blocker"] = s.Blocker, ["nearestNpc"] = s.NearestNpc < float.MaxValue ? F(s.NearestNpc) : null,
+            };
+        }
+
+        private static Dictionary<string, object> CmdPoints(Args args)
+        {
+            Vector3 from = args.Has("ref") ? args.ReqVec3("ref")
+                : args.Has("npc") ? ResolveNpc(args.Str("npc")).transform.position
+                : Player.instance != null ? PlayerFeet()
+                : throw new InvalidOperationException("no local player and no ref=");
+            var npcs = LivingNpcPositions();
+            int mask = AiTestPoints.SightMask();
+            if (args.Has("describe"))
+            {
+                var spot = AiTestPoints.Describe(args.ReqVec3("describe"), from, npcs, mask, needRoom: false);
+                if (spot != null) spot.PathLength = AiTestPoints.PathLength(from, spot.Pos);
+                return SpotDict(spot);
+            }
+
+            var found = AiTestPoints.Find(new AiTestPoints.Query
+            {
+                Ref = from, Where = Choice(args, "where", "indoor", "outdoor"), Los = Choice(args, "los", "clear", "blocked"),
+                Sort = Choice(args, "sort", "near", "far"), Min = args.Float("min", 0f), Max = args.Float("max", float.MaxValue),
+                NpcClear = args.Float("npcclear", 0f), ReachOnly = args.Bool("reach", false), SameFloor = args.Bool("samefloor", false),
+                Count = Math.Clamp(args.Int("count", 5), 1, 100), Seed = args.Int("seed", 1),
+            }, npcs, mask);
+            var list = new List<object>(found.Count);
+            for (int i = 0; i < found.Count; i++) list.Add(SpotDict(found[i]));
+            return new Dictionary<string, object> { ["ref"] = V(from), ["points"] = list };
+        }
+
+        private static string Choice(Args args, string key, string a, string b)
+        {
+            string v = args.Str(key);
+            if (v != null && v != a && v != b) throw new ArgumentException($"{key} must be {a} or {b}");
+            return v;
+        }
+
+        private static Dictionary<string, object> CmdWhere(Args args)
+        {
+            if (Player.instance == null) throw new InvalidOperationException("no local player");
+            Vector3 pos = PlayerFeet();
+            return SpotDict(AiTestPoints.Describe(pos, pos, LivingNpcPositions(), AiTestPoints.SightMask(), needRoom: false));
+        }
+
+        private static Vector3 OffsetFromForward(Transform origin, float dist, float angleDeg)
+        {
+            Vector3 fwd = origin.forward; fwd.y = 0f;
+            fwd = fwd.sqrMagnitude < 1e-4f ? Vector3.forward : fwd.normalized;
+            return origin.position + (Quaternion.Euler(0f, angleDeg, 0f) * fwd) * dist;
+        }
+
+        private static void ApplyLook(float? yaw, float? pitch)
+        {
+            var p = Player.instance;
+            var cam = PlayerCamera.instance;
+            Transform body = cam != null && cam.playerBody != null ? cam.playerBody.transform : p != null ? p.transform : null;
+            if (yaw.HasValue && body != null) SetYaw(body, yaw.Value);
+            if (pitch.HasValue && cam != null)
+            {
+                float clamped = Mathf.Clamp(pitch.Value, -89f, 89f);
+                cam.rotationX = clamped;
+                if (cam.transform != body) { var le = cam.transform.localEulerAngles; cam.transform.localEulerAngles = new Vector3(clamped, le.y, le.z); }
+            }
+        }
+
+        private static void LookAtNpc(NPC npc)
+        {
+            var p = Player.instance;
+            Vector3 aim = npc.eye != null ? npc.eye.position : npc.transform.position + Vector3.up * 1.5f;
+            var camT = GetCamTransform();
+            Vector3 d = aim - (camT != null ? camT.position : p.transform.position + Vector3.up * 1.6f);
+            float yaw = Mathf.Atan2(d.x, d.z) * Mathf.Rad2Deg;
+            if (yaw < 0f) yaw += 360f;
+            ApplyLook(yaw, -Mathf.Atan2(d.y, Mathf.Sqrt(d.x * d.x + d.z * d.z)) * Mathf.Rad2Deg);
+        }
+
+        private static Dictionary<string, object> CmdLook(Args args)
+        {
+            var p = Player.instance ?? throw new InvalidOperationException("no local player");
+            if (args.Has("npc")) LookAtNpc(ResolveNpc(args.Str("npc")));
+            else
+            {
+                bool hasYaw = args.TryFloat("yaw", out float yaw);
+                bool hasPitch = args.TryFloat("pitch", out float pitch);
+                if (!hasYaw && !hasPitch) throw new ArgumentException("look requires yaw=, pitch=, or npc=");
+                ApplyLook(hasYaw ? yaw : (float?)null, hasPitch ? pitch : (float?)null);
+            }
+            var cam = PlayerCamera.instance;
+            var body = cam != null && cam.playerBody != null ? cam.playerBody.transform : p.transform;
+            var camT = GetCamTransform();
+            return new Dictionary<string, object> { ["yaw"] = F(body.eulerAngles.y), ["pitch"] = F(cam != null ? cam.rotationX : (camT != null ? SignedPitch(camT) : 0f)) };
+        }
+
+        private static Dictionary<string, object> CmdCrouch(Args args)
+        {
+            var pm = PlayerMovement.instance ?? throw new InvalidOperationException("no PlayerMovement");
+            bool want = args.ReqBool("on");
+            if (pm.isCrouch != want) { if (want) pm.CrouchPressed(); else pm.CrouchReleased(); }
+            return new Dictionary<string, object> { ["isCrouch"] = pm.isCrouch };
+        }
+
+        private static Dictionary<string, object> CmdGod(Args args)
+        {
+            DebugMenu.GodMode = args.ReqBool("on");
+            return new Dictionary<string, object> { ["god"] = DebugMenu.GodMode };
+        }
+
+        private static Dictionary<string, object> CmdHeal(Args args)
+        {
+            var p = Player.instance ?? throw new InvalidOperationException("no local player");
+            p.health = p.baseHealth > 0f ? p.baseHealth : 100f;
+            return new Dictionary<string, object> { ["health"] = F(p.health) };
+        }
+
+        private static Dictionary<string, object> CmdDowned(Args args)
+        {
+            if (Player.instance == null) throw new InvalidOperationException("no local player");
+            if (args.ReqBool("on")) DownedState.EnterDowned(); else DownedState.Revive();
+            return new Dictionary<string, object> { ["isDowned"] = DownedState.IsDowned };
+        }
+
+        private static Dictionary<string, object> CmdDemo(Args args)
+        {
+            string step = args.ReqStr("step");
+            DemoInput.RunStep(step);
+            return new Dictionary<string, object> { ["step"] = step };
+        }
+
+        private static Dictionary<string, object> CmdKey(Args args)
+        {
+            string name = args.ReqStr("name");
+            bool down = args.ReqBool("down");
+            if (!Enum.TryParse<InputKey>(name, true, out InputKey key) || !Enum.IsDefined(typeof(InputKey), key) || key == InputKey.None)
+                throw new ArgumentException($"unknown key '{name}'");
+            var kb = Keyboard.current ?? throw new InvalidOperationException("no Keyboard.current");
+            DemoInput.EnsureIgnoreFocus();
+            DemoInput.SetControl(kb[key], down);
+            if (down) _heldKeys.Add(key); else _heldKeys.Remove(key);
+            return new Dictionary<string, object> { ["name"] = key.ToString(), ["down"] = down, ["held"] = _heldKeys.Count };
+        }
+
+        private static int ReleaseAllHeldKeys()
+        {
+            int count = _heldKeys.Count;
+            if (count == 0) return 0;
+            var kb = Keyboard.current;
+            if (kb != null) foreach (var k in _heldKeys) { try { DemoInput.SetControl(kb[k], false); } catch { } }
+            _heldKeys.Clear();
+            return count;
+        }
+
+        private static Dictionary<string, object> CmdKeys(Args args)
+        {
+            if (args.Bool("release", false))
+                return new Dictionary<string, object> { ["released"] = ReleaseAllHeldKeys(), ["held"] = new List<object>() };
+            var held = new List<object>(_heldKeys.Count);
+            foreach (var k in _heldKeys) held.Add(k.ToString());
+            return new Dictionary<string, object> { ["held"] = held };
+        }
+
+        private static Dictionary<string, object> CmdSee(Args args)
+        {
+            var npc = ResolveNpc(args.ReqStr("id"));
+            PlayerSync.PopulatePlayerTargets(_targetsBuf);
+            Transform eye = npc.eye != null ? npc.eye : npc.transform;
+            Vector3 eyePos = eye.position, eyeFwd = eye.forward;
+            float sightRange = npc.sightRange, sightAngle = npc.sightAngle;
+            int obstacleMask = npc.obstacleMask;
+            IntPtr csPtr = ResolveCanSeeTarget(), csiPtr = ResolveCanSeeTargetInternal();
+
+            var results = new List<object>(_targetsBuf.Count);
+            bool savedCache = npc._cachedCanSeePlayer;
+            float savedNext = npc._nextLOSCheckTime;
+            try
+            {
+                for (int i = 0; i < _targetsBuf.Count; i++)
+                {
+                    var t = _targetsBuf[i];
+                    if (t == null) continue;
+                    Vector3 tpos = t.position, dir = tpos - eyePos;
+                    float dist = dir.magnitude;
+                    float angle = dist > 1e-4f ? Vector3.Angle(eyeFwd, dir) : 0f;
+
+                    object coop = null, vanilla = null;
+                    if (csPtr != IntPtr.Zero) { npc._nextLOSCheckTime = 0f; coop = CallCanSeeNative(csPtr, npc.Pointer, tpos); }
+                    if (csiPtr != IntPtr.Zero) { npc._nextLOSCheckTime = 0f; vanilla = CallCanSeeNative(csiPtr, npc.Pointer, tpos); }
+
+                    string blocker = null;
+                    if (dist > 0.01f && Physics.Raycast(eyePos, dir / dist, out RaycastHit hit, dist, obstacleMask))
+                    {
+                        var col = hit.collider;
+                        blocker = $"{(col != null ? col.transform.root.name + "/" + col.gameObject.name : "?")} ({(col != null ? LayerMask.LayerToName(col.gameObject.layer) : "?")})";
+                    }
+                    results.Add(new Dictionary<string, object>
+                    {
+                        ["who"] = DescribeTarget(t), ["dist"] = F(dist), ["angle"] = F(angle),
+                        ["sightRange"] = F(sightRange), ["sightAngle"] = F(sightAngle),
+                        ["coop"] = coop, ["vanilla"] = vanilla, ["blocker"] = blocker,
+                    });
+                }
+            }
+            finally { npc._cachedCanSeePlayer = savedCache; npc._nextLOSCheckTime = savedNext; }
+            return new Dictionary<string, object> { ["id"] = NpcId(npc), ["targets"] = results };
+        }
+
+        private static Dictionary<string, object> CmdScene(Args args)
+        {
+            string name = args.ReqStr("name");
+            var mm = MainMenu.instance;
+            if (mm != null) mm.OnLoadLevel(name); else UnitySceneManager.LoadScene(name);
+            return new Dictionary<string, object> { ["scene"] = name };
+        }
+
+        private static Dictionary<string, object> CmdMark(Args args)
+        {
+            string text = args.ReqStr("text");
+            MelonLogger.Msg($"[aitest] MARK {text}");
+            var p = Player.instance;
+            int seq = PushEvent("mark", null, null, null, text, p != null, p != null ? p.transform.position : Vector3.zero);
+            return new Dictionary<string, object> { ["seq"] = seq, ["text"] = text };
+        }
+
+        private static Dictionary<string, object> CmdEvents(Args args)
+        {
+            int since = args.Int("since", 0);
+            string idFilter = args.Str("id", null);
+            int max = Math.Clamp(args.Int("max", 200), 1, EventCapacity);
+
+            var list = new List<object>();
+            int lastSeq = since;
+            if (_eventCount > 0)
+            {
+                int start = Math.Max(_seq - _eventCount + 1, since + 1);
+                for (int s = start; s <= _seq && list.Count < max; s++)
+                {
+                    ref var ev = ref _ring[(s - 1) % EventCapacity];
+                    if (!string.IsNullOrEmpty(idFilter) && (ev.Id == null || !ev.Id.StartsWith(idFilter, StringComparison.OrdinalIgnoreCase)))
+                        continue;
+                    lastSeq = ev.Seq;
+                    list.Add(new Dictionary<string, object>
+                    {
+                        ["seq"] = ev.Seq, ["t"] = ev.T, ["frame"] = ev.Frame, ["kind"] = ev.Kind,
+                        ["id"] = ev.Id, ["name"] = ev.Name, ["from"] = ev.From, ["to"] = ev.To,
+                        ["pos"] = ev.HasPos ? V(ev.Pos) : null,
+                    });
+                }
+            }
+            return new Dictionary<string, object> { ["events"] = list, ["next"] = list.Count >= max ? lastSeq : Math.Max(since, _seq) };
+        }
+
+        private static Dictionary<string, object> CmdTrace(Args args)
+        {
+            if (!args.ReqBool("on"))
+            {
+                string prevFile = _traceFile; int samples = _traceSamples;
+                CloseTrace();
+                return new Dictionary<string, object> { ["tracing"] = false, ["samples"] = samples, ["file"] = prevFile };
+            }
+            CloseTrace();
+            _traceHz = Mathf.Clamp(args.Float("hz", 10f), 0.1f, 120f);
+            string file = args.Str("file", null);
+            if (string.IsNullOrEmpty(file)) file = Path.Combine(MelonEnvironment.UserDataDirectory, $"aitest-{Role()}.jsonl");
+            string dir = Path.GetDirectoryName(file);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+
+            _traceWriter = new StreamWriter(file, false, Encoding.UTF8);
+            _traceFile = file; _traceSamples = 0; _traceLastAt = -1f;
+            _traceSeenAlive.Clear();
+            EnumerateNpcs(_npcBuf);
+            for (int i = 0; i < _npcBuf.Count; i++) if (!SafeIsDead(_npcBuf[i])) _traceSeenAlive.Add(NpcId(_npcBuf[i]));
+            return new Dictionary<string, object> { ["tracing"] = true, ["hz"] = F(_traceHz), ["file"] = _traceFile };
+        }
+
+        private static Dictionary<string, object> CmdHelp(Args args)
+        {
+            var d = new Dictionary<string, object>(CommandDefs.Length);
+            for (int i = 0; i < CommandDefs.Length; i++) d[CommandDefs[i].Name] = CommandDefs[i].Usage;
+            return new Dictionary<string, object> { ["commands"] = d };
+        }
+
+        // ---- Event ring buffer & throttled state scanner ---------------------------------------
+
+        private static int PushEvent(string kind, string id, string name, object from, object to, bool hasPos, Vector3 pos)
+        {
+            int seq = ++_seq;
+            _ring[(seq - 1) % EventCapacity] = new EventRec
+            {
+                Seq = seq, Frame = Time.frameCount, T = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                Kind = kind, Id = id, Name = name, From = from, To = to, HasPos = hasPos, Pos = pos,
+            };
+            if (_eventCount < EventCapacity) _eventCount++;
+            return seq;
+        }
+
+        private static void ScanEvents()
+        {
+            float now = Time.unscaledTime;
+            if (_lastScanAt >= 0f && now - _lastScanAt < ScanInterval) return;
+            _lastScanAt = now;
+            _scanStamp++;
+
+            string curScene = UnitySceneManager.GetActiveScene().name ?? "";
+            if (_lastScene != curScene)
+            {
+                if (_lastScene != null) PushEvent("scene", null, null, _lastScene, curScene, false, Vector3.zero);
+                _lastScene = curScene;
+                AiPaused = false;
+                _npcSnaps.Clear();
+            }
+
+            EnumerateNpcs(_npcBuf);
+            for (int i = 0; i < _npcBuf.Count; i++)
+            {
+                var n = _npcBuf[i];
+                int iid = n.GetInstanceID();
+                string id = NpcId(n), name = n.name, target = DescribeTarget(n.npcTarget);
+                Vector3 pos = n.transform.position;
+                bool alert = n.IsAlert, attack = n.isAttackingPlayer, attackDoor = n.isAttackingDoor, inRange = n.isInAttackRange, dead = SafeIsDead(n);
+                float health = n.health;
+
+                if (!_npcSnaps.TryGetValue(iid, out var prev))
+                    PushEvent("spawn", id, name, null, n.npcVariant.ToString(), true, pos);
+                else
+                {
+                    if (prev.Alert != alert) PushEvent("alert", id, name, prev.Alert, alert, true, pos);
+                    if (prev.Target != target) PushEvent("target", id, name, prev.Target, target, true, pos);
+                    if (prev.Attack != attack) PushEvent("attack", id, name, prev.Attack, attack, true, pos);
+                    if (prev.AttackDoor != attackDoor) PushEvent("attackDoor", id, name, prev.AttackDoor, attackDoor, true, pos);
+                    if (prev.InRange != inRange) PushEvent("inRange", id, name, prev.InRange, inRange, true, pos);
+                    if (prev.Dead != dead) PushEvent("dead", id, name, prev.Dead, dead, true, pos);
+                    if (Mathf.Abs(prev.Health - health) > 0.001f) PushEvent("health", id, name, F(prev.Health), F(health), true, pos);
+                }
+                _npcSnaps[iid] = new NpcSnap { Id = id, Name = name, Target = target, Alert = alert, Attack = attack, AttackDoor = attackDoor, InRange = inRange, Dead = dead, Health = health, Pos = pos, Stamp = _scanStamp };
+            }
+
+            _staleKeys.Clear();
+            foreach (var kv in _npcSnaps) if (kv.Value.Stamp != _scanStamp) _staleKeys.Add(kv.Key);
+            for (int i = 0; i < _staleKeys.Count; i++)
+            {
+                var prev = _npcSnaps[_staleKeys[i]];
+                PushEvent("despawn", prev.Id, prev.Name, null, null, true, prev.Pos);
+                _npcSnaps.Remove(_staleKeys[i]);
+            }
+
+            var p = Player.instance;
+            if (p != null)
+            {
+                float hp = p.health; bool downed = DownedState.IsDowned; Vector3 ppos = p.transform.position;
+                if (_hasPlayerSnap)
+                {
+                    if (Mathf.Abs(_lastPlayerHealth - hp) > 0.001f) PushEvent("playerHealth", null, null, F(_lastPlayerHealth), F(hp), true, ppos);
+                    if (_lastPlayerDowned != downed) PushEvent("playerDowned", null, null, _lastPlayerDowned, downed, true, ppos);
+                }
+                _hasPlayerSnap = true; _lastPlayerHealth = hp; _lastPlayerDowned = downed;
+            }
+            else _hasPlayerSnap = false;
+
+            foreach (var (key, go, _) in PlayerSync.DebugAvatars())
+            {
+                Vector3 apos = go.transform.position;
+                if (!_avatarSnaps.ContainsKey(key)) PushEvent("avatar", key.ToString(CultureInfo.InvariantCulture), go.name, null, "add", true, apos);
+                _avatarSnaps[key] = new AvatarSnap { Name = go.name, Pos = apos, Stamp = _scanStamp };
+            }
+            _staleKeys.Clear();
+            foreach (var kv in _avatarSnaps) if (kv.Value.Stamp != _scanStamp) _staleKeys.Add(kv.Key);
+            for (int i = 0; i < _staleKeys.Count; i++)
+            {
+                int key = _staleKeys[i];
+                var prev = _avatarSnaps[key];
+                PushEvent("avatar", key.ToString(CultureInfo.InvariantCulture), prev.Name, "present", "remove", true, prev.Pos);
+                _avatarSnaps.Remove(key);
+            }
+        }
+
+        // ---- JSONL trace sampler ---------------------------------------------------------------
+
+        private static void CloseTrace()
+        {
+            if (_traceWriter != null) { try { _traceWriter.Flush(); _traceWriter.Dispose(); } catch { } _traceWriter = null; }
+            _traceFile = null; _traceSamples = 0; _traceLastAt = -1f; _traceSeenAlive.Clear();
+        }
+
+        private static void TickTrace()
+        {
+            if (_traceWriter == null) return;
+            float now = Time.unscaledTime;
+            if (_traceLastAt >= 0f && now - _traceLastAt < 1f / _traceHz) return;
+            _traceLastAt = now;
+
+            var p = Player.instance;
+            var camT = GetCamTransform();
+            Vector3? pp = p != null ? p.transform.position : (Vector3?)null;
+            object playerObj = p != null ? new Dictionary<string, object>
+            {
+                ["pos"] = V(p.transform.position),
+                ["yaw"] = F(camT != null ? camT.eulerAngles.y : p.transform.eulerAngles.y),
+                ["health"] = F(p.health),
+            } : null;
+
+            EnumerateNpcs(_npcBuf);
+            var npcs = new List<object>(_npcBuf.Count);
+            for (int i = 0; i < _npcBuf.Count; i++)
+            {
+                var n = _npcBuf[i];
+                string id = NpcId(n);
+                if (!SafeIsDead(n)) { _traceSeenAlive.Add(id); npcs.Add(NpcSummary(n, pp)); }
+                else if (_traceSeenAlive.Contains(id)) npcs.Add(NpcSummary(n, pp));
+            }
+
+            var sample = new Dictionary<string, object>
+            {
+                ["t"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), ["frame"] = Time.frameCount,
+                ["player"] = playerObj, ["avatars"] = BuildAvatarsList(), ["npcs"] = npcs,
+            };
+            try { _traceWriter.WriteLine(JsonSerializer.Serialize(sample)); _traceWriter.Flush(); _traceSamples++; }
+            catch (Exception e) { MelonLogger.Warning("[aitest] trace write failed, stopping trace: " + e.Message); CloseTrace(); }
+        }
+    }
+}

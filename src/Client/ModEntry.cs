@@ -225,6 +225,7 @@ public class ModEntry : MelonMod
         Sync.MuzzleProbe.Tick();      // muzzle VFX & audio probe (IBMP_MUZZLE_PROBE=1)
         Debugging.DebugHotkeys.Tick(); // dev hotkeys (IBMP_DEBUG=1)
         Debugging.DebugMenu.Tick();    // F1 in-game debug menu
+        Debugging.AiTest.Tick();       // IBMP_AITEST_PORT: dev-only TCP test command server
         TryAutoLoad();
     }
 
@@ -270,6 +271,7 @@ public class ModEntry : MelonMod
 
     public override void OnApplicationQuit()
     {
+        Debugging.AiTest.Stop();
         CoopNet.Stop();
     }
 

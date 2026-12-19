@@ -46,20 +46,37 @@ namespace IronBlightMP.Debugging
             float now = Time.time;
             if (_playerSince < 0f) _playerSince = now;
             if (now - _playerSince < float.Parse(Environment.GetEnvironmentVariable("IBMP_DEMO_INPUT_DELAY") ?? "40")) return;
-            if (!_settingsDone)
-            {
-                _settingsDone = true;
-                try { InputSystem.settings.backgroundBehavior = InputSettings.BackgroundBehavior.IgnoreFocus; MelonLogger.Msg("[demo-input] backgroundBehavior=IgnoreFocus"); }
-                catch (Exception e) { MelonLogger.Warning("[demo-input] settings: " + e.Message); }
-            }
+            EnsureIgnoreFocus();
             if (_steps == null) { _steps = Parse(Script()); _next = now; MelonLogger.Msg($"[demo-input] script: {_steps.Count} steps"); }
-            Verify();
+            ReleaseTick();
             Sync.InventoryProbe.TrackTick();
-            if (_releaseAt > 0f && now >= _releaseAt) { SetAction(_releaseAction, false); _releaseAt = -1f; }
             if (_idx >= _steps.Count || now < _next) return;
             var s = _steps[_idx++];
             try { Run(s); } catch (Exception e) { MelonLogger.Warning($"[demo-input] step {s.Op}{s.Arg}: {e}"); }
             _next = now + s.Wait;
+        }
+
+        internal static void EnsureIgnoreFocus()
+        {
+            if (_settingsDone) return;
+            _settingsDone = true;
+            try { InputSystem.settings.backgroundBehavior = InputSettings.BackgroundBehavior.IgnoreFocus; MelonLogger.Msg("[demo-input] backgroundBehavior=IgnoreFocus"); }
+            catch (Exception e) { MelonLogger.Warning("[demo-input] settings: " + e.Message); }
+        }
+
+        /// <summary>Complete pending tap releases and verification logs; safe to call when On is false.</summary>
+        internal static void ReleaseTick()
+        {
+            Verify();
+            if (_releaseAt > 0f && Time.time >= _releaseAt) { SetAction(_releaseAction, false); _releaseAt = -1f; }
+        }
+
+        /// <summary>Parse and immediately run a DemoInput step string for external dev drivers.</summary>
+        internal static void RunStep(string step)
+        {
+            EnsureIgnoreFocus();
+            var steps = Parse(step ?? "");
+            for (int i = 0; i < steps.Count; i++) Run(steps[i]);
         }
 
         private static string Script()
@@ -521,7 +538,7 @@ namespace IronBlightMP.Debugging
             finally { Marshal.FreeHGlobal(mem); }
         }
 
-        private static unsafe void SetControl(InputControl c, bool down)
+        internal static unsafe void SetControl(InputControl c, bool down)
         {
             var dev = c.device;
             var sb = c.stateBlock;

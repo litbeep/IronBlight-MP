@@ -204,6 +204,21 @@ namespace IronBlightMP.Sync
 
         public static void Clear() => _mirrors.Clear();
 
+        internal static bool TryGetMirror(string guid, out Vector3 targetPos, out float targetYaw, out bool dead)
+        {
+            if (!string.IsNullOrEmpty(guid) && _mirrors.TryGetValue(guid, out Mirror m) && m != null)
+            {
+                targetPos = m.TargetPos;
+                targetYaw = m.TargetYaw;
+                dead = m.Dead;
+                return true;
+            }
+            targetPos = Vector3.zero;
+            targetYaw = 0f;
+            dead = false;
+            return false;
+        }
+
         /// <summary>Host: apply damage the client reported, to the authoritative NPC for this spawner
         /// GUID. The resulting death (if any) mirrors back to clients via the NpcTransform dead flag.</summary>
         public static void ApplyRemoteDamage(string guid, float amount)
@@ -238,7 +253,7 @@ namespace IronBlightMP.Sync
             return npc;
         }
 
-        private static NPCSpawner FindSpawner(string guid)
+        internal static NPCSpawner FindSpawner(string guid)
         {
             var mgr = NPCManager.instance;
             if (mgr == null) return null;
@@ -299,6 +314,7 @@ namespace IronBlightMP.Sync
 
         private static bool Prefix(NPC __instance)
         {
+            if (Debugging.AiTest.AiPaused) return false;
             if (CoopNet.IsClient) return SceneSync.Apart; // suppress (puppet) when together/unknown; run own AI only when apart
 
             // Host AI: evaluate nearest player target each frame
@@ -379,7 +395,7 @@ namespace IronBlightMP.Sync
         // Updates, so re-asserting the target here still overrides vanilla's revert-to-local-player.
         public static void HostRetargetTick()
         {
-            if (!CoopNet.IsHost) return;
+            if (!CoopNet.IsHost || Debugging.AiTest.AiPaused) return;
             var mgr = NPCManager.instance;
             if (mgr == null) return;
 
