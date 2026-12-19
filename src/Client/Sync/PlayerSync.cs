@@ -141,6 +141,11 @@ namespace IronBlightMP.Sync
             ("sprint forward",      0f,   3.5f, StanceSprint,  0f),
             ("idle",                0f,   0f,   0,             0f),
             ("turn in place",       0f,   0f,   0,           120f),
+            ("diagonal back-right",-135f, 1.8f, 0,             0f),
+            ("diagonal back-left",  135f, 1.8f, 0,             0f),
+            ("crouch back",         180f, 1.0f, StanceCrouch,  0f),
+            ("crouch strafe left",   90f, 1.0f, StanceCrouch,  0f),
+            ("crouch back-right",  -135f, 1.0f, StanceCrouch,  0f),
         };
         private const float DemoPhaseSeconds = 6f;
         private const float DemoRadius = 1.8f;
@@ -239,7 +244,7 @@ namespace IronBlightMP.Sync
             {
                 DemoStances(pos, ref pos, ref yaw, ref stance);
             }
-            else if (DemoWalk)
+            else if (DemoWalk && !DemoStancesRx)
             {
                 float ang = Time.time;
                 pos += new Vector3(Mathf.Cos(ang) * 3f, 0f, Mathf.Sin(ang) * 3f); // around our FEET
@@ -437,6 +442,7 @@ namespace IronBlightMP.Sync
                 if (a.Driver != null)
                 {
                     Vector3 wv = (tr.position - prevPos) / dt;
+                    if (DemoStancesRx) DemoStanceRx(tr.eulerAngles.y, ref wv, ref isMovingExplicit, ref isSprinting, ref isCrouch);
                     a.Driver.Update(dt, wv, tr.eulerAngles.y, isMovingExplicit, isSprinting, isCrouch);
                     if (DollStateLog && Time.time - _lastStateLog >= 0.5f)
                     {
@@ -513,6 +519,24 @@ namespace IronBlightMP.Sync
             a.TargetYaw = yawFace + WeaponSync.DemoYaw() - 0f;
         }
 
+        // Dev (receiver side, with IBMP_DEMO_NEAR_RX=1): IBMP_DEMO_WALK=stances plays the phases on the parked doll, which
+        // stays in front of the camera instead of walking a circle.
+        private static bool DemoStancesRx => DemoWalkMode == "stances" && Debugging.DemoInput.NearRx;
+        private static void DemoStanceRx(float yaw, ref Vector3 vel, ref bool moving, ref bool sprint, ref bool crouch)
+        {
+            int phase = (int)(Time.time / DemoPhaseSeconds) % DemoPhases.Length;
+            var ph = DemoPhases[phase];
+            if (phase != _demoPhase)
+            {
+                _demoPhase = phase;
+                MelonLogger.Msg($"[demo] phase {phase} '{ph.Name}'");
+            }
+            vel = Quaternion.Euler(0f, yaw - ph.YawOffset, 0f) * Vector3.forward * ph.Speed;
+            moving = ph.Speed > 0f;
+            sprint = (ph.Stance & StanceSprint) != 0;
+            crouch = (ph.Stance & StanceCrouch) != 0;
+        }
+
         private static void DriveAnimatorLocomotion(Animator anim, float animSpeed)
         {
             if (anim == null) return;
@@ -568,7 +592,7 @@ namespace IronBlightMP.Sync
             foreach (var a in _avatars.Values)
             {
                 if (a.Go == null || a.Driver == null) continue;
-                try { a.Driver.RestoreBoneScale(); a.Driver.GroundFeet(Time.deltaTime); } catch (Exception) { }
+                try { a.Driver.RestoreBoneScale(); a.Driver.GroundFeet(Time.deltaTime); a.Driver.RelaxArms(a.Weapon != null ? a.Weapon.ArmsBusy : 0f); } catch (Exception) { }
                 if (a.Weapon != null)
                 {
                     try { a.Weapon.LateTick(Time.deltaTime, a.Pitch, a.Driver.Downed || ReviveSystem.RemoteDowned); FollowMuzzle(a); }

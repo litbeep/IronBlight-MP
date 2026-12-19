@@ -415,7 +415,7 @@ namespace IronBlightMP.Sync
             Vector3 relP = fp.RelPos + fp.AimDelta * ak + fp.Off;
             relP += new Vector3(0f, 0.004f * _kick, -0.035f * _kick);   // recoil kick (HandShake space)
             Vector3 pos = eyePos + eyeRot * (relP * s);
-            if (!_fpActive) { fp.Go.transform.SetPositionAndRotation(pos, rot); fp.Go.SetActive(true); _fpActive = true; }
+            if (!_fpActive) { _supportPull = Vector3.zero; fp.Go.transform.SetPositionAndRotation(pos, rot); fp.Go.SetActive(true); _fpActive = true; }
             fp.Go.transform.SetPositionAndRotation(pos, rot);
             Vector3 pl = _root.lossyScale;
             float inv = SafeInv((Mathf.Abs(pl.x) + Mathf.Abs(pl.y) + Mathf.Abs(pl.z)) / 3f);
@@ -451,6 +451,8 @@ namespace IronBlightMP.Sync
                     MelonLogger.Msg($"[fpanim-diag] receiver L0 now {si0.fullPathHash} clip={cn} t={si0.normalizedTime:F2} | handL={fp.HandL.position} | {FpAnimSync.ParamString(a0)}");
                 }
             }
+
+            PullIntoReach(fp, dt);
 
             // Left/right arms onto the FP hand bones.
             float reachErr = 0f;
@@ -580,6 +582,43 @@ namespace IronBlightMP.Sync
                 try { for (int l = 0; l < a.layerCount; l++) { var si = a.GetCurrentAnimatorStateInfo(l); sb.Append($"\n    cur L{l} '{a.GetLayerName(l)}' w={a.GetLayerWeight(l):F2} short={si.shortNameHash} full={si.fullPathHash} t={si.normalizedTime:F2} len={si.length:F2} loop={si.loop}"); } } catch (Exception) { }
             }
             MelonLogger.Msg(sb.ToString());
+        }
+
+        private const float MaxReachPull = 0.45f;
+        private Vector3 _supportPull;   // doll yaw frame
+
+        /// <summary>The rig hangs off the doll's eye, which a hunched (crouch-walking) body pushes further forward than its
+        /// arms reach: the gun then floats ahead of the hands. Move the rig towards the shoulders until the wrists get there.</summary>
+        private void PullIntoReach(FpRig fp, float dt)
+        {
+            if (_rArm == null || _rFore == null || _rHand == null || fp.HandR == null) return;
+            Vector3 shift = OutOfReach(_rArm, _rFore, _rHand, fp.HandR.position);   // the gun hand comes first, every frame
+            Vector3 extra = Vector3.zero;
+            if (_lArm != null && _lFore != null && _lHand != null && fp.HandL != null)
+            {
+                // The support hand may ask for a little more. Not when it is far out (reload, one-handed clip, the SR-3M's
+                // foregrip): closing that gap would push the stock through the head.
+                float miss = OutOfReach(_lArm, _lFore, _lHand, fp.HandL.position + shift).magnitude;
+                float k = 1f - Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.2f, 0.35f, miss));
+                for (int i = 0; i < 3 && k > 0f; i++)
+                    extra += OutOfReach(_lArm, _lFore, _lHand, fp.HandL.position + shift + extra) * k;
+            }
+            // Eased, so a support hand that leaves or returns cannot make the gun jump.
+            Quaternion yaw = Quaternion.Euler(0f, _root.eulerAngles.y, 0f);
+            _supportPull = Vector3.Lerp(_supportPull, Quaternion.Inverse(yaw) * extra, 1f - Mathf.Exp(-12f * dt));
+            shift += yaw * _supportPull;
+            shift += OutOfReach(_rArm, _rFore, _rHand, fp.HandR.position + shift);
+            shift = Vector3.ClampMagnitude(shift, MaxReachPull);
+            if (shift.sqrMagnitude > 1e-8f) fp.Go.transform.position += shift;
+        }
+
+        /// <summary>Vector that brings <paramref name="target"/> back to just inside the arm's length (zero if already there).</summary>
+        private static Vector3 OutOfReach(Transform upper, Transform fore, Transform hand, Vector3 target)
+        {
+            float len = Vector3.Distance(upper.position, fore.position) + Vector3.Distance(fore.position, hand.position);
+            Vector3 d = upper.position - target;
+            float m = d.magnitude;
+            return m > len * 0.98f ? d * ((m - len * 0.98f) / m) : Vector3.zero;
         }
 
         /// <summary>Doll arm IK onto the FP weapon hand; returns the remaining wrist error (m).</summary>

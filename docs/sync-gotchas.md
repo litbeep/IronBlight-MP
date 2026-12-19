@@ -101,10 +101,15 @@ Consolidated 2026-12-18 from older per-subsystem notes.
     `Rotation` > ±0.21 = turn in place. No attack/death/stagger anims (downed = crouch + tint).
   - Crouch clips bend the knees but keep the hips at standing height (FP lowers the body elsewhere):
     `Driver.GroundFeet` (LateUpdate) drops the model so the lowest foot bone meets the synced feet.
-    Crouch-clip arms flail outward (never authored to be seen); cosmetic, not fixed.
+  - **`Walking Backwards` and every crouch clip hold an invisible rifle** (arms, twisted torso, tilted head).
+    `DollRelaxedArms` replaces that in LateUpdate, before the weapon rig: arm poses sampled once from `Idle` /
+    `Standard Walk` (`AnimationClip.SampleAnimation`, bones restored after), swung against the feet. Follow the animator's own cross-fade
+    (`GetAnimatorTransitionInfo`), not a timer, or the rifle pose flashes up on the way in and out. Turn the torso first,
+    then level it: turning swings the hunch sideways. Tune with `IBMP_RELAXED_ARMS="elbow,outward,forward,swing"`.
   - Dev check: `IBMP_DEMO_WALK=stances` (scripted phases, `[demo] phase` lines) + `IBMP_DOLL_STATE_LOG=1`
     (`[doll-state]` per-layer state, weights, ground offset `dy`). Verified 2026-12-18: all 11 phases
-    land in the right state.
+    land in the right state. Set it on the RECEIVER with `IBMP_DEMO_NEAR_RX=1` to play the phases on a doll parked in
+    front of the camera.
 - **Held weapon (player-body doll only)** — `Sync/WeaponSync.cs` (state) + `Sync/DollWeaponRig.cs` (visual + IK).
   - `WeaponState` (36): id byte (`WeaponSync.Defs`, 0 = none/consumable), flags ushort (drawn/aim/reload/holster/swing/melee),
     attachment byte, sourceKey; polled from the 11 `GunHandler`s under the Player (active one = activeInHierarchy), sent on
@@ -120,6 +125,9 @@ Consolidated 2026-12-18 from older per-subsystem notes.
   - Dev: `IBMP_DEMO_WEAPON=1` (+ `_ONLY=1,2`, `_YAW=180` to see the right arm, `_PITCH`, `_ATTACH=1`) on the sender.
   - sourceKey `-1` = unset (0 is a valid peer key); the host always keys by `peerId`, never a client-sent key.
     `WeaponSync.FlushBeforeShot()` sends a changed WeaponState right before each PlayerShot.
+  - The FP rig hangs off the doll's eye, which a hunched body pushes beyond arm's length (gun floated up to 0.33 m ahead of
+    the hands): `PullIntoReach` moves the rig back until the gun hand reaches. The support hand's share is eased
+    and dropped when it is far out (reloads, the SR-3M foregrip): those left-hand misses are expected. Check `reachErr=` in the `[fprig]` log lines.
   - FP-rig merge (`Sync/DollWeaponRigFp.cs`, `Sync/FpAnimSync.cs`; `IBMP_DOLL_FPRIG`: unset/`all` = every firearm (ids 1-8),
     `0` = procedural, `1,2` = list; melee stays procedural): clone the FP weapon rig (keep Transform/Animator/renderers, hide
     `Arms_Mesh*`, `fireEvents=false`), place it by its camera-relative pose at the doll's eye, IK body arms onto `Hand_L/R`, aim

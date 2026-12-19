@@ -41,6 +41,8 @@ namespace IronBlightMP.Sync
         private readonly List<Touched> _touched = new List<Touched>();
 
         public Transform Muzzle => FpMuzzle ?? _muzzle;
+        /// <summary>0-1: how far a held weapon or the journal has taken over the arms.</summary>
+        public float ArmsBusy => Mathf.Max(_w, _journalW);
         public bool GunVisible => (_fpActive && _fpCur != null && _w > 0.05f) || (_pivot != null && _w > 0.05f && _gunInst != null);
 
         // Tunables (doll-root yaw frame, metres).

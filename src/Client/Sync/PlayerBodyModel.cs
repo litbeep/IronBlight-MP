@@ -271,6 +271,7 @@ namespace IronBlightMP.Sync
                         if (b != null && Array.IndexOf(FootBoneNames, b.name) >= 0) feet.Add(b);
                 _feet = feet.ToArray();
                 _model = anim.transform;
+                _relaxed = new DollRelaxedArms(anim, _bones);
             }
 
             private readonly Transform[] _bones;
@@ -299,6 +300,24 @@ namespace IronBlightMP.Sync
                 float target = Mathf.Clamp(lp.y - errLocal, _baseLocalY - 1.0f / sy, _baseLocalY + 0.15f / sy);
                 lp.y = Mathf.Lerp(lp.y, target, k);
                 _model.localPosition = lp;
+            }
+
+            private static readonly int HashWalkBack = Animator.StringToHash("Standard Walk Back");
+            private readonly DollRelaxedArms _relaxed;
+            private bool _moving;
+
+            /// <summary>Call from LateUpdate after GroundFeet, before the weapon rig. The backward and crouch clips hold an
+            /// invisible rifle; swap in relaxed arms while one of them shows.</summary>
+            /// <param name="armsBusy">0-1: how far a held weapon or the journal has taken over the arms</param>
+            public void RelaxArms(float armsBusy)
+            {
+                if (_relaxed == null || _anim == null || _anim.layerCount < 2) return;
+                // Share of the backward clip in the pose right now, followed through the animator's own cross-fade.
+                float back = _anim.GetCurrentAnimatorStateInfo(1).shortNameHash == HashWalkBack ? 1f : 0f;
+                if (_anim.IsInTransition(1))
+                    back = Mathf.Lerp(back, _anim.GetNextAnimatorStateInfo(1).shortNameHash == HashWalkBack ? 1f : 0f,
+                        _anim.GetAnimatorTransitionInfo(1).normalizedTime);
+                _relaxed.Apply(Time.deltaTime, Mathf.Max(back, _wCrouch) * (1f - _wSprint), _wCrouch, _moving ? 1f - armsBusy : 0f);
             }
 
             private static readonly string[] StateNames =
@@ -334,7 +353,25 @@ namespace IronBlightMP.Sync
                     float w = l == 1 ? 1f : (l == 2 ? _wCrouch : _wSprint);
                     sb.Append($"{LayerNames[l]}({w:F2})={st}  ");
                 }
+                DescribeArm(sb, "L"); DescribeArm(sb, "R");
                 return sb.ToString();
+            }
+
+            // Wrist relative to its shoulder in the doll's frame (outward, up, forward; metres) and the elbow bend.
+            private void DescribeArm(System.Text.StringBuilder sb, string side)
+            {
+                if (_bones == null || _model == null || _model.parent == null) return;
+                Transform up = null, fore = null, hand = null;
+                string p = side == "L" ? "mixamorig:Left" : "mixamorig:Right";
+                foreach (var b in _bones)
+                {
+                    if (b == null) continue;
+                    if (b.name == p + "Arm") up = b; else if (b.name == p + "ForeArm") fore = b; else if (b.name == p + "Hand") hand = b;
+                }
+                if (up == null || fore == null || hand == null) return;
+                Vector3 d = Quaternion.Inverse(_model.parent.rotation) * (hand.position - up.position);
+                if (side == "L") d.x = -d.x;
+                sb.Append($"arm{side}=({d.x:F2},{d.y:F2},{d.z:F2}) elbow={Vector3.Angle(fore.position - up.position, hand.position - fore.position):F0}  ");
             }
 
             /// <summary>Call from LateUpdate: mixamo bones rest at scale 1; the clips' scale-0 keys are undone.</summary>
@@ -367,6 +404,7 @@ namespace IronBlightMP.Sync
                 _vel = Vector3.Lerp(_vel, lv, 1f - Mathf.Exp(-8f * dt));
                 float sp = new Vector2(_vel.x, _vel.z).magnitude;
                 bool isMoving = moving || sp > 0.3f;
+                _moving = isMoving;
                 if (sp > 0.2f) _dir = new Vector2(_vel.x / sp, _vel.z / sp);
 
                 float k = 1f - Mathf.Exp(-10f * dt);
