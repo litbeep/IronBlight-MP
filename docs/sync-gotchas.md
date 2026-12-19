@@ -390,3 +390,15 @@ at their doll. Kill-switch `IBMP_NO_INVENTORY_SYNC=1`.
   via `SaveSystem.SaveModifiers`. Enemy scaling needs no sync (host-run), but reload/movement/death rules are
   client-enforced → push the host's flags one-shot at join, before the world spawns (SkyCoop:
   `m_ExperienceMode` in `DataStr.SaveSlotSync`, applied in `ForcedCreateSave`).
+
+## Enemy sight of the stand-in body — `PlayerSync.CreateDoll`
+- Enemies' `obstacleMask` (0x0101004B = Default, TransparentFX, Ground, NPC, Door, SoundGoThrough) contains NPC (6), so a doll collider on 6 blocks its own sight line: enemies never saw the client.
+- The doll's Body/Head colliders sit on layer **"Critter" (31)**, looked up by name (`PlayerSync.HitLayer`); visuals/root stay on NPC (6). 31 is in `GunHandler.shootLayers` and `meleeLayerMask` (so host guns and melee hit it via the game's own code) and in no enemy `obstacleMask`; Projectile collides with 31 and not 6.
+- Why not Ignore Raycast (2) or a trigger on 6: 2 is in no shot/melee mask; a trigger on 6 fixes sight and guns but host melee ignores triggers.
+- Layer 6 vs the player CharacterController is ignored by the physics matrix, 31 is not, so `CreateDoll` calls `Physics.IgnoreCollision(cc, col)` per collider. `DecalSync` blood rays also skip `HitLayer`.
+- `UpdateAvatars` re-applies the ignore (`ReapplyPlayerIgnore`) when the controller was missing at creation, was replaced or re-enabled; walking into the doll was verified after teleports, down/up on both sides and scene reloads. The local `GunHandler.laserHitLayers` gets the layer added (`SyncLaserMask`) so laser dots stop on a teammate.
+- `AuditEnemyMasks` (host, from `EnemySync.HostTick`, never throws) logs an error if any enemy mask ever contains `HitLayer`. Re-check after game patches.
+- The bench `see` blocker column ignores triggers (like the game's LOS check).
+- Known, not caused by the layer (same with the doll on NPC): `GunHandler.TryShoot` throws a NullReferenceException (il2cpp trampoline error in the log) after most shots that hit the doll; enemy melee on the doll is now delivered by `MeleeProxy` (see "Enemy melee on a stand-in"); non-soldier ranged enemies shoot the doll, soldiers use the force-fire path.
+- Fixed: enemies alerted by us stood still because our prefix forced `isPlayerInRange` (see "Enemy chase and `isPlayerInRange`" in the Enemies section).
+

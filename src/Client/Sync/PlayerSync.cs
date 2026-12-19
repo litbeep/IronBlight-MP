@@ -41,6 +41,11 @@ namespace IronBlightMP.Sync
             public bool EffectsInitialized;
 
             public float LastSeen;   // Time.time of the most recent transform from this peer (heartbeat)
+
+            // Hit colliders (layer HitLayer) and the local controller they last ignored; see ReapplyPlayerIgnore
+            public Collider BodyCol, HeadCol;
+            public CharacterController IgnoredCc;
+            public bool IgnoredCcEnabled;
         }
 
         private static readonly Dictionary<int, Avatar> _avatars = new Dictionary<int, Avatar>();
@@ -284,6 +289,12 @@ namespace IronBlightMP.Sync
                     catch (Exception e) { MelonLogger.Warning("[weapon] rig init failed: " + e.Message); }
                 }
                 _avatars[key] = a;
+                foreach (var c in a.Go.GetComponentsInChildren<Collider>(true))
+                {
+                    if (c == null || c.gameObject.layer != HitLayer) continue;
+                    if (c.gameObject.name == "Body") a.BodyCol = c; else if (c.gameObject.name == "Head") a.HeadCol = c;
+                }
+                ReapplyPlayerIgnore(a);
                 a.Go.transform.position = pos;
                 a.Go.transform.rotation = Quaternion.Euler(0f, yaw, 0f);
                 MelonLogger.Msg($"[sync] spawned remote avatar for peer {key} (hasAnimator={a.Animator != null}, model={(a.IsPlayerModel ? "player" : "soldier")})");
@@ -420,6 +431,8 @@ namespace IronBlightMP.Sync
             if (_seenAt.Count > _knownPeers.Count)
                 foreach (int key in _seenAt.Keys) TryAnnounceJoin(key);
 
+            SyncLaserMask();
+
             float dt = Time.deltaTime;
             if (dt <= 0f) return;
 
@@ -428,6 +441,7 @@ namespace IronBlightMP.Sync
               try
               {
                 if (a.Go == null) continue;
+                ReapplyPlayerIgnore(a);
                 var tr = a.Go.transform;
 
                 if ((WeaponSync.DemoActive || Debugging.DemoInput.NearRx) && DemoNear) DemoPlaceNear(a);
@@ -624,6 +638,7 @@ namespace IronBlightMP.Sync
                 if (a.Go != null) UnityEngine.Object.Destroy(a.Go);
             _avatars.Clear();
             _avatarDamageables.Clear();
+            _auditedNpcs.Clear(); _nextMaskAudit = 0f;
             InventorySync.ClearVisuals();
         }
 
@@ -1084,11 +1099,124 @@ namespace IronBlightMP.Sync
             return null;
         }
 
-        private static int GetShootableLayer()
+        // The doll's visuals (and everything parented under the root) stay on the NPC layer so they render
+        // and light like before. Only the Body/Head hit colliders move to HitLayer, because the enemies'
+        // sight rays (NPC.obstacleMask: Default, TransparentFX, Ground, NPC, Door, SoundGoThrough) stop at a
+        // solid collider on NPC and the stand-in then hides itself. "Critter" (31) is the one layer that is in
+        // GunHandler.shootLayers AND meleeLayerMask (so the host's guns and melee still hit the stand-in
+        // through the game's own code) and in no enemy's obstacleMask. Looked up by name once; no re-picking.
+        // Measurements: docs/sync-gotchas.md "Enemy sight of the doll".
+        private const string HitLayerName = "Critter";
+        private static int _hitLayer = -2;
+        internal static int HitLayer
+        {
+            get
+            {
+                if (_hitLayer == -2)
+                {
+                    _hitLayer = LayerMask.NameToLayer(HitLayerName);
+                    if (_hitLayer < 0)
+                    {
+                        MelonLogger.Error($"[sync] layer '{HitLayerName}' not found in this game build; the doll's hit colliders stay on NPC, so enemies will not see it. Re-check the layer table (docs/sync-gotchas.md, Enemy sight of the stand-in body).");
+                        _hitLayer = GetVisualLayer();
+                    }
+                }
+                return _hitLayer;
+            }
+        }
+
+        private static float _nextLaserFix;
+        private static bool _laserLogged;
+
+        /// <summary>Weapon laser sights ray-cast against GunHandler.laserHitLayers, which has NPC (6) but not the doll's hit
+        /// layer, so the dot would pass through a teammate. Add the layer to the local mask (once the GunHandler exists).</summary>
+        private static void SyncLaserMask()
+        {
+            if (Time.time < _nextLaserFix) return;
+            _nextLaserFix = Time.time + 1f;
+            try
+            {
+                var gh = GunHandler.instance;
+                if (gh == null) return;
+                int layer = HitLayer;
+                if (layer == GetVisualLayer()) return;
+                var m = gh.laserHitLayers;
+                int bit = 1 << layer;
+                if ((m.value & bit) != 0) return;
+                m.value |= bit;
+                gh.laserHitLayers = m;
+                if (!_laserLogged) { _laserLogged = true; MelonLogger.Msg($"[sync] laser sight mask now 0x{m.value:X8} (includes the doll hit layer {layer})"); }
+            }
+            catch (Exception e) { MelonLogger.Warning("[sync] laser mask fix failed: " + e.Message); }
+        }
+
+        /// <summary>The local player's CharacterController, or null before the player exists.</summary>
+        private static CharacterController LocalController()
+        {
+            var pm = PlayerMovement.instance;
+            var cc = pm != null ? pm.playerController : null;
+            if (cc == null && Player.instance != null) cc = Player.instance.GetComponent<CharacterController>();
+            return cc;
+        }
+
+        /// <summary>Make the local CharacterController ignore the doll's hit colliders (layer 31 collides with it; the old
+        /// NPC layer did not, and walking through a teammate must stay possible). Idempotent. Called from UpdateAvatars
+        /// whenever the controller was missing at creation, was replaced, or was re-enabled, since Unity can drop an ignore
+        /// when a collider is disabled or recreated.</summary>
+        private static void ReapplyPlayerIgnore(Avatar a)
+        {
+            if (a == null) return;
+            try
+            {
+                var cc = LocalController();
+                if (cc == null) return; // retried every frame until it exists
+                bool enabled = cc.enabled;
+                if (a.IgnoredCc != null && a.IgnoredCc == cc && (a.IgnoredCcEnabled || !enabled)) { a.IgnoredCcEnabled = enabled; return; }
+                if (a.BodyCol != null) Physics.IgnoreCollision(cc, a.BodyCol, true);
+                if (a.HeadCol != null) Physics.IgnoreCollision(cc, a.HeadCol, true);
+                a.IgnoredCc = cc; a.IgnoredCcEnabled = enabled;
+            }
+            catch (Exception e) { MelonLogger.Warning("[sync] IgnoreCollision(player, doll) failed: " + e.Message); }
+        }
+
+        private static int GetVisualLayer()
         {
             int npcLayer = LayerMask.NameToLayer("NPC");
-            if (npcLayer >= 0) return npcLayer;
-            return 6; // Default NPC layer in Iron Blight
+            return npcLayer >= 0 ? npcLayer : 6; // Default NPC layer in Iron Blight
+        }
+
+        private static readonly HashSet<int> _auditedNpcs = new HashSet<int>();
+        private static float _nextMaskAudit;
+
+        /// <summary>Error (once per enemy) if any enemy's sight mask contains the doll's hit layer, which would make the
+        /// doll block its own line of sight again. Host only, called from EnemySync.HostTick; throttled to 5 s once
+        /// the NPC manager exists. Never throws.</summary>
+        internal static void AuditEnemyMasks()
+        {
+            try
+            {
+                if (!CoopNet.IsHost || Time.time < _nextMaskAudit) return;
+                var mgr = NPCManager.instance;
+                if (mgr == null) return;
+                _nextMaskAudit = Time.time + 5f;
+                int layer = HitLayer;
+                if (layer == GetVisualLayer()) return; // fallback layer, already reported
+                var spawners = mgr.npcSpawnersWithInactive ?? mgr.npcSpawners;
+                if (spawners != null)
+                    for (int i = 0; i < spawners.Count; i++) { var s = spawners[i]; if (s != null) AuditNpc(s.npcInstance, layer); }
+                var list = mgr.npcs;
+                if (list != null)
+                    for (int i = 0; i < list.Count; i++) AuditNpc(list[i], layer);
+            }
+            catch (Exception e) { MelonLogger.Warning("[sync] enemy mask audit failed: " + e.Message); }
+        }
+
+        private static void AuditNpc(NPC npc, int layer)
+        {
+            if (npc == null || !_auditedNpcs.Add(npc.GetInstanceID())) return;
+            int mask = npc.obstacleMask;
+            if (((mask >> layer) & 1) == 1)
+                MelonLogger.Error($"[sync] enemy '{npc.name}' ({npc.npcVariant}) has obstacleMask 0x{mask:X8} containing the doll hit layer {layer} ('{LayerMask.LayerToName(layer)}'): it will not see remote players. Pick another layer.");
         }
 
         private static GameObject CreateDoll(int key, out Animator animator, out bool isPlayerModel)
@@ -1097,9 +1225,9 @@ namespace IronBlightMP.Sync
             isPlayerModel = false;
             var root = new GameObject("IBMP_RemotePlayer_" + key);
             root.tag = "Player";
-            int hitLayer = GetShootableLayer();
-            root.layer = hitLayer;
-            MelonLogger.Msg($"[sync] Avatar hit layer resolved to {hitLayer} (shootLayers mask={(GunHandler.instance != null ? GunHandler.instance.shootLayers.value : 0)})");
+            int hitLayer = HitLayer;
+            root.layer = GetVisualLayer();
+            MelonLogger.Msg($"[sync] Avatar hit layer = {hitLayer} ('{LayerMask.LayerToName(hitLayer)}'), visuals on {root.layer} ('{LayerMask.LayerToName(root.layer)}')");
 
             // 1. Perception and combat hit colliders (Body and Head nodes for NPC targeting & friendly fire)
             var body = new GameObject("Body");
@@ -1143,6 +1271,8 @@ namespace IronBlightMP.Sync
             headDmg.isHead = true;
             headDmg.damageMult = 2.0f;
             RegisterAvatarDamageable(headDmg, key);
+
+            // The hit colliders collide with the local CharacterController; ReapplyPlayerIgnore (UpdateAvatars) handles it.
 
             // 2. Opt-in visual model extraction: find rigged visual mesh in memory
             var visual = BuildVisualModel(root.transform, out animator, out isPlayerModel);

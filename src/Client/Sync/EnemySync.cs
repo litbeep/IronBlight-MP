@@ -77,6 +77,7 @@ namespace IronBlightMP.Sync
             if (!CoopNet.IsHost) return;
             if (Time.time - _lastSend < SendInterval) return;
             _lastSend = Time.time;
+            PlayerSync.AuditEnemyMasks();
 
             var mgr = NPCManager.instance;
             if (mgr == null) return;

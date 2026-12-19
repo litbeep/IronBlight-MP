@@ -1160,7 +1160,7 @@ namespace IronBlightMP.Debugging
                     if (csiPtr != IntPtr.Zero) { npc._nextLOSCheckTime = 0f; vanilla = CallCanSeeNative(csiPtr, npc.Pointer, tpos); }
 
                     string blocker = null;
-                    if (dist > 0.01f && Physics.Raycast(eyePos, dir / dist, out RaycastHit hit, dist, obstacleMask))
+                    if (dist > 0.01f && Physics.Raycast(eyePos, dir / dist, out RaycastHit hit, dist, obstacleMask, QueryTriggerInteraction.Ignore))
                     {
                         var col = hit.collider;
                         blocker = $"{(col != null ? col.transform.root.name + "/" + col.gameObject.name : "?")} ({(col != null ? LayerMask.LayerToName(col.gameObject.layer) : "?")})";

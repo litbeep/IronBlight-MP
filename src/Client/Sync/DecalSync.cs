@@ -101,7 +101,7 @@ namespace IronBlightMP.Sync
                 (bulletDir + Vector3.down * 0.6f).normalized
             };
 
-            int mask = ~((1 << 6) | (1 << 10) | (1 << 2)); // Ignore NPC (6), PlayerBody (10), IgnoreRaycast (2)
+            int mask = ~((1 << 6) | (1 << 10) | (1 << 2) | (1 << PlayerSync.HitLayer)); // Ignore NPC (6), PlayerBody (10), IgnoreRaycast (2) and the doll's hit layer
 
             for (int i = 0; i < rayDirs.Length; i++)
             {
