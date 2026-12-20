@@ -147,6 +147,7 @@ namespace IronBlightMP.Sync
         public static void HostTick()
         {
             if (!CoopNet.IsHost) return;
+            EnemyFacing.Correct();
             EnemyHost.SampleAnims();
             if (Time.time < _lastSend + SendInterval) return;
             // carry the remainder, so the average rate is the target even when frames are long (30 fps gives 20 Hz, not 15)
@@ -761,7 +762,7 @@ namespace IronBlightMP.Sync
 
         public static void Clear()
         {
-            GibSync.Clear(); _mirrors.Clear(); _byNpc.Clear(); _forcedClip.Clear(); _byId.Clear(); _epoch = 0;
+            GibSync.Clear(); EnemyFacing.Clear(); _mirrors.Clear(); _byNpc.Clear(); _forcedClip.Clear(); _byId.Clear(); _epoch = 0;
             _spawnerGuidCache.Clear(); _standaloneGuidCache.Clear(); _spawnerByGuid.Clear(); _standaloneByGuid.Clear();
             _nextSpawnerScan = _nextStandaloneScan = 0;
             _needRoster = true; _lastRosterReq = 0;
@@ -974,6 +975,7 @@ namespace IronBlightMP.Sync
                             __instance.npcTargetHeadless = best;
                         }
 
+                        EnemyFacing.Before(__instance, best);
                         float dist = Mathf.Sqrt(bestDistSq);
                         if (NpcRangeTrigger.UsesTrigger(__instance))
                         {
