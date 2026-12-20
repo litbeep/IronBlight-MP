@@ -365,6 +365,24 @@ namespace IronBlightMP.Net
             Either(w, true);
         }
 
+        public static void SendBulletImpacts(System.Collections.Generic.IList<IronBlightMP.Sync.ImpactSync.Entry> impacts, int sourceKey = -1, int exceptPeerId = -1)
+        {
+            if (!_running || impacts == null || impacts.Count == 0) return;
+            int count = impacts.Count > IronBlightMP.Sync.ImpactSync.MaxBatch ? IronBlightMP.Sync.ImpactSync.MaxBatch : impacts.Count;
+            var w = new NetDataWriter();
+            w.Put((byte)PacketType.BulletImpacts);
+            w.Put(sourceKey);
+            w.Put((byte)count);
+            for (int i = 0; i < count; i++)
+            {
+                var e = impacts[i];
+                w.Put(e.Kind);
+                w.Put(e.Pos.x); w.Put(e.Pos.y); w.Put(e.Pos.z);
+                w.Put(e.Rot.x); w.Put(e.Rot.y); w.Put(e.Rot.z); w.Put(e.Rot.w);
+            }
+            Deliver(w, true, exceptPeerId);
+        }
+
         public static void SendSurfaceDecal(byte surfaceType, UnityEngine.Vector3 pos, UnityEngine.Vector3 normal, UnityEngine.Vector3 holeSize, int exceptPeerId = -1)
         {
             if (!_running) return;
@@ -402,11 +420,12 @@ namespace IronBlightMP.Net
         // is correct for 2-player). The host re-stamps this with the origin peer id when relaying.
         // exceptPeerId: pass the origin transport peer id when the HOST is relaying, so the packet
         // isn't echoed back to the client that fired it (default -1 = normal origination).
-        public static void SendCasingEjection(byte casingType, UnityEngine.Vector3 pos, UnityEngine.Quaternion rot, UnityEngine.Vector3 vel, UnityEngine.Vector3 angVel, int sourceKey = 0, int exceptPeerId = -1)
+        public static void SendCasingEjection(byte weaponId, byte casingType, UnityEngine.Vector3 pos, UnityEngine.Quaternion rot, UnityEngine.Vector3 vel, UnityEngine.Vector3 angVel, int sourceKey = 0, int exceptPeerId = -1)
         {
             if (!_running) return;
             var w = new NetDataWriter();
             w.Put((byte)PacketType.CasingEjection);
+            w.Put(weaponId);
             w.Put(casingType);
             w.Put(pos.x); w.Put(pos.y); w.Put(pos.z);
             w.Put(rot.x); w.Put(rot.y); w.Put(rot.z); w.Put(rot.w);
@@ -427,11 +446,12 @@ namespace IronBlightMP.Net
             Deliver(w, reliable, exceptPeerId);
         }
 
-        public static void SendMagazineEjection(bool isExtended, UnityEngine.Vector3 pos, UnityEngine.Quaternion rot, UnityEngine.Vector3 vel, int sourceKey = 0, int exceptPeerId = -1)
+        public static void SendMagazineEjection(byte weaponId, bool isExtended, UnityEngine.Vector3 pos, UnityEngine.Quaternion rot, UnityEngine.Vector3 vel, int sourceKey = 0, int exceptPeerId = -1)
         {
             if (!_running) return;
             var w = new NetDataWriter();
             w.Put((byte)PacketType.MagazineEjection);
+            w.Put(weaponId);
             w.Put(isExtended);
             w.Put(pos.x); w.Put(pos.y); w.Put(pos.z);
             w.Put(rot.x); w.Put(rot.y); w.Put(rot.z); w.Put(rot.w);

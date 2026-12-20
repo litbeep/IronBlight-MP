@@ -5,7 +5,7 @@ namespace IronBlightMP.Net
     {
         /// <summary>Connection key — clients must present this to be accepted (also a coarse
         /// version gate: bump it on breaking protocol changes so mismatched builds bounce).</summary>
-        public const string Key = "ironblight-mp/12";
+        public const string Key = "ironblight-mp/13";
 
         /// <summary>Default listen/connect port for direct LiteNetLib connections.</summary>
         public const int DefaultPort = 47600;
@@ -63,6 +63,7 @@ namespace IronBlightMP.Net
         NpcSettled = 43,        // host → clients, reliable: corpse came to rest (final root pose, animator state hash + normalized time)
         NpcStagger = 44,        // client → host, reliable: this client's hit staggers that enemy (guid, OnStagger's two bools)
         Gib = 45,               // either way: burst / blood effect / blood decal / chunk rest (Sync/GibSync.cs)
+        BulletImpacts = 46,     // either → other: batched bullet impacts (kind, pos, rot) from ImpactSync; host relays
         CutsceneTime = 34,      // host → client: ~1 Hz cutscene timeline heartbeat (name, idx, elapsed, timeScale) for catch-up/drift correction
     }
 }

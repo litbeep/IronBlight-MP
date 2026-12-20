@@ -43,6 +43,8 @@ namespace IronBlightMP.Sync
             _lastShotCount = sc;
 
             OnLocalShot(gun);
+            ImpactProbe.OnLocalShot(gun);
+            ImpactSync.OnLocalShot(gun);
         }
 
         private static void OnLocalShot(GunHandler __instance)
@@ -91,11 +93,7 @@ namespace IronBlightMP.Sync
                                 MelonLogger.Msg($"[decal] broadcast NPC blood splatter: '{col.name}' at {hit.point}");
                                 DecalSync.SpawnBloodSplatterDecals(hit.point, ray.direction, broadcast: true, spawnLocal: false);
                             }
-                            else
-                            {
-                                MelonLogger.Msg($"[decal] synced shot surface decal: '{col.name}' (layer {col.gameObject.layer} '{LayerMask.LayerToName(col.gameObject.layer)}', surfType={surfType}, pos={hit.point})");
-                                CoopNet.SendSurfaceDecal(surfType, hit.point, hit.normal, Vector3.one);
-                            }
+                            // Surface bullet impacts (concrete/metal/water, pellets, penetration) are now captured by ImpactSync.
                         }
                     }
                 }

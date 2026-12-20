@@ -187,6 +187,35 @@ namespace IronBlightMP.Net
                     }
                     break;
                 }
+                case PacketType.BulletImpacts:
+                {
+                    if (reader.AvailableBytes < 5) break;
+                    int impSrc = reader.GetInt();
+                    byte impCount = reader.GetByte();
+                    if (impCount == 0 || impCount > Sync.ImpactSync.MaxBatch) break;
+                    int needed = impCount * (1 + 7 * 4);
+                    if (reader.AvailableBytes < needed) break;
+                    var entries = new Sync.ImpactSync.Entry[impCount];
+                    for (int i = 0; i < impCount; i++)
+                    {
+                        byte kind = reader.GetByte();
+                        float px = reader.GetFloat(), py = reader.GetFloat(), pz = reader.GetFloat();
+                        float rx = reader.GetFloat(), ry = reader.GetFloat(), rz = reader.GetFloat(), rw = reader.GetFloat();
+                        entries[i] = new Sync.ImpactSync.Entry
+                        {
+                            Kind = kind,
+                            Pos = new UnityEngine.Vector3(px, py, pz),
+                            Rot = new UnityEngine.Quaternion(rx, ry, rz, rw)
+                        };
+                    }
+                    int impKey = (!isHost && impSrc >= 0) ? impSrc : peerId;
+                    Sync.ImpactSync.ApplyRemoteImpacts(impKey, entries, impCount);
+                    if (isHost)
+                    {
+                        CoopNet.SendBulletImpacts(entries, impKey, peerId);
+                    }
+                    break;
+                }
                 case PacketType.SurfaceDecal:
                 {
                     byte surfaceType = reader.GetByte();
@@ -231,6 +260,7 @@ namespace IronBlightMP.Net
                 }
                 case PacketType.CasingEjection:
                 {
+                    byte weaponId = reader.GetByte();
                     byte casingType = reader.GetByte();
                     float px = reader.GetFloat(), py = reader.GetFloat(), pz = reader.GetFloat();
                     float rx = reader.GetFloat(), ry = reader.GetFloat(), rz = reader.GetFloat(), rw = reader.GetFloat();
@@ -244,17 +274,18 @@ namespace IronBlightMP.Net
                     // 0 = "direct sender"; resolve to the transport peer id so the spawn attaches
                     // to the shooter's avatar (correct for 2-player and for host<->client direct).
                     int routeKey = srcKey != 0 ? srcKey : peerId;
-                    Sync.EjectionSync.ApplyRemoteCasing(routeKey, casingType, pos, rot, vel, angVel);
+                    Sync.EjectionSync.ApplyRemoteCasing(routeKey, weaponId, casingType, pos, rot, vel, angVel);
                     if (isHost)
                     {
                         // Relay to the OTHER clients (never back to the origin peerId), stamping the
                         // origin's key so downstream clients can still identify the shooter.
-                        CoopNet.SendCasingEjection(casingType, pos, rot, vel, angVel, routeKey, peerId);
+                        CoopNet.SendCasingEjection(weaponId, casingType, pos, rot, vel, angVel, routeKey, peerId);
                     }
                     break;
                 }
                 case PacketType.MagazineEjection:
                 {
+                    byte magWeaponId = reader.GetByte();
                     bool isExtended = reader.GetBool();
                     float px = reader.GetFloat(), py = reader.GetFloat(), pz = reader.GetFloat();
                     float rx = reader.GetFloat(), ry = reader.GetFloat(), rz = reader.GetFloat(), rw = reader.GetFloat();
@@ -264,10 +295,10 @@ namespace IronBlightMP.Net
                     var vel = new UnityEngine.Vector3(vx, vy, vz);
                     int magSrcKey = reader.AvailableBytes >= 4 ? reader.GetInt() : 0;
                     int magRouteKey = magSrcKey != 0 ? magSrcKey : peerId;
-                    Sync.EjectionSync.ApplyRemoteMagazine(magRouteKey, isExtended, pos, rot, vel);
+                    Sync.EjectionSync.ApplyRemoteMagazine(magRouteKey, magWeaponId, isExtended, pos, rot, vel);
                     if (isHost)
                     {
-                        CoopNet.SendMagazineEjection(isExtended, pos, rot, vel, magRouteKey, peerId);
+                        CoopNet.SendMagazineEjection(magWeaponId, isExtended, pos, rot, vel, magRouteKey, peerId);
                     }
                     break;
                 }

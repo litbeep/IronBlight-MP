@@ -23,6 +23,7 @@ namespace IronBlightMP.Sync
             public Animator[] Anims;
             public string[] AnimPaths;
             public Transform HandL, HandR, ForeL, ForeR, UpperL, UpperR, MidL, MidR, ThumbL, ThumbR, Muzzle;
+            public Transform Eject, MagEject;
             public Vector3 RelPos; public Quaternion RelRot; public float RelScale = 1f;
             public Vector3 AimDelta;   // HandShake-space offset from hip to aimed (WeaponModelRecoil.aimingPosition - normalPosition)
             public Dictionary<string, int> StateByName = new Dictionary<string, int>();
@@ -105,6 +106,8 @@ namespace IronBlightMP.Sync
         }
 
         public Transform FpMuzzle => (_fpActive && _fpCur != null) ? _fpCur.Muzzle : null;
+        public Transform FpEject => (_fpActive && _fpCur != null) ? _fpCur.Eject : null;
+        public Transform FpMagEject => (_fpActive && _fpCur != null) ? _fpCur.MagEject : null;
 
         private static Transform FindBone(FpRig fp, string n)
         {
@@ -289,6 +292,26 @@ namespace IronBlightMP.Sync
                 mz.transform.localPosition = new Vector3(muzzleRel.m03, muzzleRel.m13, muzzleRel.m23);
                 mz.transform.localRotation = muzzleRel.rotation;
                 fp.Muzzle = mz.transform;
+
+                // Eject / mag eject anchors (map by relative path if inside the cloned rig, else create at relative pose).
+                Transform MapOrCreateEject(Transform ghEject, string fallbackName)
+                {
+                    if (ghEject == null) return null;
+                    if (ghEject == src || ghEject.IsChildOf(src))
+                    {
+                        string relPath = PathOf(ghEject, src);
+                        var mapped = ghEject == src ? clone.transform : clone.transform.Find(relPath);
+                        if (mapped != null) return mapped;
+                    }
+                    Matrix4x4 eRel = src.worldToLocalMatrix * ghEject.localToWorldMatrix;
+                    var goE = new GameObject(fallbackName);
+                    goE.transform.SetParent(clone.transform, false);
+                    goE.transform.localPosition = new Vector3(eRel.m03, eRel.m13, eRel.m23);
+                    goE.transform.localRotation = eRel.rotation;
+                    return goE.transform;
+                }
+                fp.Eject = MapOrCreateEject(gh.ejectTransform, "IBMP_Eject");
+                fp.MagEject = MapOrCreateEject(gh.magEjectTransform, "IBMP_MagEject");
 
                 // Park under the doll root, pose it, then activate.
                 clone.SetActive(false);

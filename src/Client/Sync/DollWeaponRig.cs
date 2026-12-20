@@ -26,11 +26,18 @@ namespace IronBlightMP.Sync
 
         private GameObject _pivot;              // origin = grip point, +Z = barrel, +Y = up
         private Transform _muzzle;              // child of pivot at the barrel tip
+        private Transform _procEject;           // procedural fallback casing eject point
+        private Transform _procMagEject;        // procedural fallback mag eject point
         private GameObject _gunInst;
         private WeaponDef _def;
         private byte _builtId;
         private byte _builtAttach = 255;
         private byte _stAttach;
+
+        private Vector3 _lastRootPos;
+        private Vector3 _vel;
+        private bool _hasLastRootPos;
+        private static readonly Dictionary<int, DollWeaponRig> _rigs = new Dictionary<int, DollWeaponRig>();
 
         private float _w, _aim, _reload, _kick, _swingT = -1f;
         private bool _prevSwingFlag;
@@ -41,6 +48,35 @@ namespace IronBlightMP.Sync
         private readonly List<Touched> _touched = new List<Touched>();
 
         public Transform Muzzle => FpMuzzle ?? _muzzle;
+        public Transform EjectPoint => FpEject ?? _procEject;
+        public Transform MagEjectPoint => FpMagEject ?? _procMagEject;
+
+        internal static bool TryGetEjectPoint(int peerKey, GameObject avatar, bool mag, out Transform point, out Vector3 dollVel)
+        {
+            point = null;
+            dollVel = Vector3.zero;
+            DollWeaponRig rig = null;
+            if (_rigs.TryGetValue(peerKey, out var r) && r != null && r._root != null && (avatar == null || r._root == avatar.transform))
+            {
+                rig = r;
+            }
+            else if (avatar != null)
+            {
+                foreach (var kv in _rigs)
+                {
+                    if (kv.Value != null && kv.Value._root == avatar.transform)
+                    {
+                        rig = kv.Value;
+                        break;
+                    }
+                }
+            }
+            if (rig == null) return false;
+            point = mag ? rig.MagEjectPoint : rig.EjectPoint;
+            if (point == null) return false;
+            dollVel = rig._vel;
+            return true;
+        }
         /// <summary>0-1: how far a held weapon or the journal has taken over the arms.</summary>
         public float ArmsBusy => Mathf.Max(_w, _journalW);
         public bool GunVisible => (_fpActive && _fpCur != null && _w > 0.05f) || (_pivot != null && _w > 0.05f && _gunInst != null);
@@ -62,6 +98,7 @@ namespace IronBlightMP.Sync
             _rMid = B("mixamorig:RightHandMiddle1"); _rThumb = B("mixamorig:RightHandThumb1");
             _lArm = B("mixamorig:LeftArm"); _lFore = B("mixamorig:LeftForeArm"); _lHand = B("mixamorig:LeftHand");
             _lMid = B("mixamorig:LeftHandMiddle1"); _lThumb = B("mixamorig:LeftHandThumb1");
+            _rigs[key] = this;
             MelonLogger.Msg($"[weapon] rig for peer {key}: bones R={(_rArm != null && _rFore != null && _rHand != null)} L={(_lArm != null && _lFore != null && _lHand != null)} spine={(_spine != null)}/{(_spine1 != null)}/{(_spine2 != null)} head={(_head != null)}");
         }
 
@@ -82,6 +119,13 @@ namespace IronBlightMP.Sync
             }
             _touched.Clear();
             if (dt <= 0f) dt = 0.016f;
+            if (_root != null)
+            {
+                if (_hasLastRootPos && dt > 1e-4f)
+                    _vel = Vector3.Lerp(_vel, (_root.position - _lastRootPos) / dt, 0.35f);
+                _lastRootPos = _root.position;
+                _hasLastRootPos = true;
+            }
 
             // While the journal weight is above 0, the journal owns the doll's arms and hides held weapons.
             if (JournalTick(dt, downed)) return;
@@ -468,6 +512,14 @@ namespace IronBlightMP.Sync
                 var m = new GameObject("IBMP_WeaponMuzzle");
                 m.transform.SetParent(_pivot.transform, false);
                 _muzzle = m.transform;
+                var ej = new GameObject("IBMP_ProcEject");
+                ej.transform.SetParent(_pivot.transform, false);
+                ej.transform.localPosition = new Vector3(0.03f, 0.05f, 0.05f);
+                _procEject = ej.transform;
+                var mej = new GameObject("IBMP_ProcMagEject");
+                mej.transform.SetParent(_pivot.transform, false);
+                mej.transform.localPosition = new Vector3(0f, -0.05f, 0.02f);
+                _procMagEject = mej.transform;
                 _pivot.SetActive(false);
                 _wasHidden = true;
             }

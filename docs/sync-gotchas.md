@@ -340,6 +340,26 @@ at their doll. Kill-switch `IBMP_NO_INVENTORY_SYNC=1`.
 - Blood projection casts 5 rays (trajectory, horizontal spread, floor) within 4 m; decals offset along the
   normal (`0.006 + rand(0.001..0.008)`) to avoid z-fighting.
 - Host must not echo decal relays back to the originating client (`SendToAllExcept`).
+- **Bullet impacts (`Sync/ImpactSync.cs`, packet `BulletImpacts`)**: the game never calls `Surface.CreateBulletHole` for
+  shots (0 calls in 51 real shots). It instantiates `GunHandler.decal|metalDecal|waterDecal` = `WFX_BImpact Concrete`
+  (smoke + debris + child `Decal` DecalProjector) / `WFX_BImpact Metal` (sparks + `Decal`) / `BigSplash`, **parented to the
+  hit object** (never use `transform.root` to find the impact). Penetration and every shotgun pellet produce their own
+  impact. The sender diffs live impact roots (instance ids of the `WFX_BImpact*` parent of each DecalProjector, plus
+  `BigSplash(Clone)` ancestors) against a baseline on the shot frame and the next, keeps those in the camera cone/muzzle
+  ray (enemy shots spawn the same prefabs), and sends the survivors one frame later. The receiver resolves the prefabs
+  by name (`Resources.FindObjectsOfTypeAll`; `GunHandler`/`PrefabHandler.instance` are null on a cold client and
+  `Surface.GetDecalToUse()` NREs), parents to the solid collider behind the point (triggers and NPC/player layers
+  excluded), and plays FMOD `Bullet Decal` / `Bullet Decal Metal` / `Bullet Decal Water`. The old crosshair-ray
+  `SurfaceDecal` send in `CombatSync` is gone (one hole per shot, no spread/pellets/penetration).
+- **Casings / mags from the doll's gun** (`EjectionSync`): eject transforms live inside the FP rig
+  (`.../BulletEjectTransform`, `ShellEjectTransform`, `Bolt/EjectTransform`, OTs-20 `Cylinder/EjectTransform`) except
+  TT-33/MP5, whose `EjectTransform`/`MagEjectTransform` hang directly under the handler: the rig clone gets
+  `IBMP_Eject`/`IBMP_MagEject` anchors at the recorded pose. Packets carry the weapon id and velocities in the eject
+  frame; the receiver uses that weapon's own `bulletPrefab`/`jammedBullet`/`pumpShotgunLastShell`/mag prefab. Casing
+  prefabs keep their Rigidbody + collider on the `Model` CHILD: use `GetComponentInChildren`, never add a root one.
+- Dev: `IBMP_IMPACT_PROBE=1` logs the impact prefabs, FMOD impact sound names and each handler's eject paths. Bench
+  `newobjs` under-counts impacts (`FindObjectsOfType<Transform>`); trust `[impact] sent/applied` lines instead.
+  Demo bypass-equip shots can throw a `GunHandler.TryShoot` NRE before the ejection (bench artifact).
 
 ## Flashlight — `Sync/FlashlightSync.cs`
 

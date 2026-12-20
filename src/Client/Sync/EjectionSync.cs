@@ -218,23 +218,44 @@ namespace IronBlightMP.Sync
             return _cachedMagNormal;
         }
 
-        public static void ApplyRemoteCasing(int peerKey, byte casingType, Vector3 pos, Quaternion rot, Vector3 vel, Vector3 angVel)
+        public static void ApplyRemoteCasing(int peerKey, byte weaponId, byte casingType, Vector3 pos, Quaternion rot, Vector3 localVel, Vector3 localAngVel)
         {
             if (SceneSync.Apart) return;
 
             try
             {
-                var template = ResolveCasingPrefab(casingType);
+                GameObject template = null;
+                if (weaponId != 0)
+                {
+                    var gh = WeaponSync.HandlerFor(weaponId);
+                    if (gh != null)
+                    {
+                        if (casingType == (byte)CasingType.Jammed && gh.jammedBullet != null) template = gh.jammedBullet;
+                        else if (casingType == (byte)CasingType.Shotgun && gh.pumpShotgunLastShell != null) template = gh.pumpShotgunLastShell;
+                        else if (gh.bulletPrefab != null) template = gh.bulletPrefab;
+                    }
+                }
+                if (template == null) template = ResolveCasingPrefab(casingType);
 
                 if (template != null)
                 {
                     Vector3 spawnPos = pos;
-                    Vector3 spawnVel = vel;
+                    Quaternion spawnRot = rot;
+                    Vector3 spawnVel = rot * localVel;
+                    Vector3 spawnAngVel = rot * localAngVel;
+                    float ejectDist = -1f;
 
-                    // Attach to the shooter's own doll; fall back to any avatar (2-player) or the
-                    // raw world position (no avatar yet).
+                    // Attach to the shooter's own doll eject point; fall back to shoulder offset or raw world pose.
                     var avatar = PlayerSync.FindAvatar(peerKey) ?? PlayerSync.FindAnyAvatar();
-                    if (avatar != null)
+                    if (DollWeaponRig.TryGetEjectPoint(peerKey, avatar, mag: false, out Transform ejectPt, out Vector3 dollVel))
+                    {
+                        spawnPos = ejectPt.position;
+                        spawnRot = ejectPt.rotation;
+                        spawnVel = spawnRot * localVel + dollVel;
+                        spawnAngVel = spawnRot * localAngVel;
+                        ejectDist = Vector3.Distance(spawnPos, ejectPt.position);
+                    }
+                    else if (avatar != null)
                     {
                         // Deterministic left/right separation so two same-frame double-barrel
                         // shells never spawn at identical coordinates and mesh-overlap into one.
@@ -242,39 +263,40 @@ namespace IronBlightMP.Sync
                         float side = _ejectToggle ? 0.04f : -0.04f;
                         Vector3 offset = avatar.transform.right * side + avatar.transform.up * (side * 0.5f);
                         spawnPos = avatar.transform.position + avatar.transform.up * 1.15f + avatar.transform.right * 0.25f + avatar.transform.forward * 0.35f + offset;
-                        float force = vel.magnitude > 0.5f ? vel.magnitude : 2.5f;
-                        spawnVel = avatar.transform.right * (force + side * 4f) + avatar.transform.up * (force * 0.45f) + avatar.transform.forward * 0.3f + UnityEngine.Random.insideUnitSphere * 0.2f;
+                        spawnVel = rot * localVel;
+                        spawnAngVel = rot * localAngVel;
                     }
 
-                    var casing = UnityEngine.Object.Instantiate(template, spawnPos, rot);
+                    var casing = UnityEngine.Object.Instantiate(template, spawnPos, spawnRot);
                     if (casing != null)
                     {
                         casing.transform.position = spawnPos;
-                        casing.transform.rotation = rot;
+                        casing.transform.rotation = spawnRot;
                         casing.SetActive(true);
 
-                        var rb = casing.GetComponent<Rigidbody>() ?? casing.AddComponent<Rigidbody>();
+                        var rb = casing.GetComponentInChildren<Rigidbody>() ?? casing.AddComponent<Rigidbody>();
                         rb.isKinematic = false;
                         rb.useGravity = true;
                         rb.mass = 0.05f;
                         rb.collisionDetectionMode = CollisionDetectionMode.Continuous;
                         rb.velocity = spawnVel;
-                        rb.angularVelocity = angVel.magnitude > 0.1f ? angVel + UnityEngine.Random.insideUnitSphere * 5f : UnityEngine.Random.insideUnitSphere * 20f;
+                        rb.angularVelocity = spawnAngVel.magnitude > 0.1f ? spawnAngVel : UnityEngine.Random.insideUnitSphere * 20f;
 
-                        if (casing.GetComponent<Collider>() == null)
+                        if (casing.GetComponentInChildren<Collider>() == null)
                         {
-                            var cap = casing.AddComponent<CapsuleCollider>();
+                            var cap = rb.gameObject.AddComponent<CapsuleCollider>();
                             cap.radius = 0.015f;
                             cap.height = 0.05f;
                         }
 
                         TrackCasing(casing);
                     }
-                    MelonLogger.Msg($"[ejection] spawned remote casing (type={(CasingType)casingType}, prefab='{template.name}')");
+                    string distStr = ejectDist >= 0f ? $"{ejectDist:F3}m" : "fallback";
+                    MelonLogger.Msg($"[ejection] spawned remote casing (wid={weaponId}, type={(CasingType)casingType}, prefab='{template.name}', ejectDist={distStr})");
                 }
                 else
                 {
-                    MelonLogger.Warning($"[ejection] could not resolve casing template for type {(CasingType)casingType}");
+                    MelonLogger.Warning($"[ejection] could not resolve casing template for wid={weaponId} type={(CasingType)casingType}");
                 }
             }
             catch (Exception ex)
@@ -283,34 +305,53 @@ namespace IronBlightMP.Sync
             }
         }
 
-        public static void ApplyRemoteMagazine(int peerKey, bool isExtended, Vector3 pos, Quaternion rot, Vector3 vel)
+        public static void ApplyRemoteMagazine(int peerKey, byte weaponId, bool isExtended, Vector3 pos, Quaternion rot, Vector3 localVel)
         {
             if (SceneSync.Apart) return;
 
             try
             {
-                var template = ResolveMagazinePrefab(isExtended);
+                GameObject template = null;
+                if (weaponId != 0)
+                {
+                    var gh = WeaponSync.HandlerFor(weaponId);
+                    if (gh != null)
+                    {
+                        if (isExtended)
+                            template = gh.magPrefabExtended ?? gh.pp91ExtendedMag ?? gh.magPrefab;
+                        else
+                            template = gh.magPrefab ?? gh.pp91NormalMag;
+                    }
+                }
+                if (template == null) template = ResolveMagazinePrefab(isExtended);
 
                 if (template != null)
                 {
                     Vector3 spawnPos = pos;
-                    Vector3 spawnVel = vel;
+                    Quaternion spawnRot = rot;
+                    Vector3 spawnVel = rot * localVel;
 
                     var avatar = PlayerSync.FindAvatar(peerKey) ?? PlayerSync.FindAnyAvatar();
-                    if (avatar != null)
+                    if (DollWeaponRig.TryGetEjectPoint(peerKey, avatar, mag: true, out Transform magPt, out Vector3 dollVel))
+                    {
+                        spawnPos = magPt.position;
+                        spawnRot = magPt.rotation;
+                        spawnVel = spawnRot * localVel + dollVel;
+                    }
+                    else if (avatar != null)
                     {
                         spawnPos = avatar.transform.position + avatar.transform.up * 0.9f + avatar.transform.forward * 0.25f;
-                        spawnVel = Vector3.down * 1.5f + avatar.transform.forward * 0.3f + UnityEngine.Random.insideUnitSphere * 0.15f;
+                        spawnVel = rot * localVel;
                     }
 
-                    var mag = UnityEngine.Object.Instantiate(template, spawnPos, rot);
+                    var mag = UnityEngine.Object.Instantiate(template, spawnPos, spawnRot);
                     if (mag != null)
                     {
                         mag.transform.position = spawnPos;
-                        mag.transform.rotation = rot;
+                        mag.transform.rotation = spawnRot;
                         mag.SetActive(true);
 
-                        var rb = mag.GetComponent<Rigidbody>() ?? mag.AddComponent<Rigidbody>();
+                        var rb = mag.GetComponentInChildren<Rigidbody>() ?? mag.AddComponent<Rigidbody>();
                         rb.isKinematic = false;
                         rb.useGravity = true;
                         rb.mass = 0.35f;
@@ -318,15 +359,15 @@ namespace IronBlightMP.Sync
                         rb.velocity = spawnVel;
                         rb.angularVelocity = UnityEngine.Random.insideUnitSphere * 6f;
 
-                        if (mag.GetComponent<Collider>() == null)
+                        if (mag.GetComponentInChildren<Collider>() == null)
                         {
-                            var box = mag.AddComponent<BoxCollider>();
+                            var box = rb.gameObject.AddComponent<BoxCollider>();
                             box.size = new Vector3(0.04f, 0.12f, 0.04f);
                         }
 
                         TrackMagazine(mag);
                     }
-                    MelonLogger.Msg($"[ejection] spawned remote magazine (extended={isExtended}, prefab='{template.name}')");
+                    MelonLogger.Msg($"[ejection] spawned remote magazine (wid={weaponId}, extended={isExtended}, prefab='{template.name}')");
                 }
                 else
                 {
@@ -378,14 +419,13 @@ namespace IronBlightMP.Sync
                     }
                 }
 
-                float force = __instance.bulletEjectForce > 0f ? __instance.bulletEjectForce : 2.5f;
-                Vector3 vel = (ejectT != null ? ejectT.right : Vector3.right) * force
-                            + (ejectT != null ? ejectT.up : Vector3.up) * (force * 0.5f)
-                            + UnityEngine.Random.insideUnitSphere * 0.3f;
-                Vector3 angVel = UnityEngine.Random.insideUnitSphere * 15f;
+                byte weaponId = WeaponSync.IdForName(__instance.gameObject.name);
+                float speed = 2.5f;
+                Vector3 localVel = new Vector3(speed, speed * 0.5f, 0f) + UnityEngine.Random.insideUnitSphere * 0.3f;
+                Vector3 localAngVel = UnityEngine.Random.insideUnitSphere * 15f;
 
-                CoopNet.SendCasingEjection(casingType, pos, rot, vel, angVel);
-                MelonLogger.Msg($"[ejection] synced casing ejection: type={(EjectionSync.CasingType)casingType}, gun={(__instance.currentGun != null ? __instance.currentGun.gunType.ToString() : "none")}");
+                CoopNet.SendCasingEjection(weaponId, casingType, pos, rot, localVel, localAngVel);
+                MelonLogger.Msg($"[ejection] synced casing ejection: wid={weaponId}, type={(EjectionSync.CasingType)casingType}, gun={(__instance.currentGun != null ? __instance.currentGun.gunType.ToString() : "none")}");
             }
             catch (Exception ex)
             {
@@ -412,13 +452,15 @@ namespace IronBlightMP.Sync
                 if (magT == null && __instance.ejectTransform != null) magT = __instance.ejectTransform;
                 if (magT == null && Camera.main != null) magT = Camera.main.transform;
 
+                byte weaponId = WeaponSync.IdForName(__instance.gameObject.name);
                 Vector3 pos = magT != null ? magT.position : Vector3.zero;
                 Quaternion rot = magT != null ? magT.rotation : Quaternion.identity;
                 bool isExtended = __instance.hasExtendedMag;
-                Vector3 vel = Vector3.down * 1.5f + (magT != null ? magT.forward * 0.3f : Vector3.forward * 0.3f) + UnityEngine.Random.insideUnitSphere * 0.2f;
+                Vector3 worldVel = Vector3.down * 1.5f + (magT != null ? magT.forward * 0.3f : Vector3.forward * 0.3f) + UnityEngine.Random.insideUnitSphere * 0.2f;
+                Vector3 localVel = magT != null ? Quaternion.Inverse(rot) * worldVel : worldVel;
 
-                CoopNet.SendMagazineEjection(isExtended, pos, rot, vel);
-                MelonLogger.Msg($"[ejection] synced magazine drop (isExtended={isExtended})");
+                CoopNet.SendMagazineEjection(weaponId, isExtended, pos, rot, localVel);
+                MelonLogger.Msg($"[ejection] synced magazine drop (wid={weaponId}, isExtended={isExtended})");
             }
             catch (Exception ex)
             {

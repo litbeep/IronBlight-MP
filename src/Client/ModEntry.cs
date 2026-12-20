@@ -217,6 +217,7 @@ public class ModEntry : MelonMod
         Hooks.SaveDetours.TryInstall(); // native detours: SaveSystem.SaveGame/GetSlotPath/..., MainMenu.OnContinue (save sync)
         Sync.SaveSync.Tick();       // co-op save mirroring + coordinated load state machine
         Sync.GunHandler_TryShoot_Sync.LocalShotTick();  // detect local shots by polling shotCount (was a TryShoot postfix)
+        Sync.ImpactSync.Tick();                         // capture game-spawned bullet impacts right after LocalShotTick
         Sync.CutsceneSync.Tick();         // finish a deferred cutscene PLAY on a just-activated manager
         Sync.WorldSync.Tick();            // broadcast puzzle-lock unlocks (was a TryUnlock postfix)
         Hooks.FacingDetours.TryInstall();
@@ -232,6 +233,7 @@ public class ModEntry : MelonMod
         Hooks.CoopPauseInputBlock.TryInstall(); // native detours on the CallbackContext input handlers (ditto)
         Hooks.Player_DamageHelpers.GodModeTick(); // god-mode fallback if the detour didn't install
         Sync.PlayerModelProbe.Tick(); // live hierarchy & model probe (IBMP_PROBE=1)
+        Sync.ImpactProbe.Tick();      // impact FX probe (IBMP_IMPACT_PROBE=1)
         Sync.MuzzleProbe.Tick();      // muzzle VFX & audio probe (IBMP_MUZZLE_PROBE=1)
         Debugging.DebugHotkeys.Tick(); // dev hotkeys (IBMP_DEBUG=1)
         Debugging.DebugMenu.Tick();    // F1 in-game debug menu
@@ -295,6 +297,7 @@ public class ModEntry : MelonMod
         Sync.DownedState.ResetOnSceneLoad(); // clear downed/game-over state (reloaded save is fresh)
         Sync.WorldSync.NotifySceneLoaded(); // start the "ignore load-restore" grace window
         Sync.EjectionSync.ClearOnSceneLoad(); // reset casing/magazine object pools
+        Sync.ImpactSync.ClearOnSceneLoad();   // reset impact baseline, prefab cache, and object pool
         Sync.SaveSync.OnSceneInitialized(sceneName); // coordinated load: scene is up, start the settle timer
         Sync.SceneSync.NotifyLocalScene(sceneName); // tell the peer which scene we're now in
         LoggerInstance.Msg($"Scene initialized: '{sceneName}' (build {buildIndex})");
