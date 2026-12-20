@@ -33,3 +33,5 @@ local.settings.json
 
 # Machine-specific paths (copy IronBlightMP.local.props.example)
 *.local.props
+
+.review/

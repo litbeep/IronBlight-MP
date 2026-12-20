@@ -85,6 +85,7 @@ namespace IronBlightMP.Sync
         private static float _nextPoll, _lastSend;
         private static State _lastSent;
         private static bool _sentOnce;
+        private static bool _loggedMeleeWearErr;
         private static byte _lastLoggedLocalId = 255;
 
         private static GunHandler[] Handlers()
@@ -147,15 +148,33 @@ namespace IronBlightMP.Sync
             if (best.isMeleeAttacking || (best.isMeleeWeapon && best.isAttacking)) f |= FlagMeleeAttacking;
             if (best.isMeleeWeapon) f |= FlagIsMelee;
             st.Flags = f;
-            byte a = 0;
-            if (best.hasLaserSight) a |= AttLaser;
-            if (best.hasScope) a |= AttScope;
-            if (best.hasRedDot) a |= AttRedDot;
-            if (best.hasExtendedBarrel) a |= AttExtBarrel;
-            if (best.hasExtendedMag) a |= AttExtMag;
-            if (best.hasMuzzleBrake) a |= AttMuzzleBrake;
-            if (best.hasSilencer) a |= AttSilencer;
-            st.Attach = a;
+            if (best.isMeleeWeapon)
+            {
+                byte wear = 0;
+                try
+                {
+                    if (best.brokenMeleeModel != null && best.brokenMeleeModel.activeSelf) wear = 2;
+                    else if (best.damagedMeleeModel != null && best.damagedMeleeModel.activeSelf) wear = 1;
+                    else if (best.normalMeleeModel != null && best.normalMeleeModel.activeSelf) wear = 0;
+                }
+                catch (Exception e)
+                {
+                    if (!_loggedMeleeWearErr) { _loggedMeleeWearErr = true; MelonLogger.Warning("[weapon] melee wear read: " + e.Message); }
+                }
+                st.Attach = wear;
+            }
+            else
+            {
+                byte a = 0;
+                if (best.hasLaserSight) a |= AttLaser;
+                if (best.hasScope) a |= AttScope;
+                if (best.hasRedDot) a |= AttRedDot;
+                if (best.hasExtendedBarrel) a |= AttExtBarrel;
+                if (best.hasExtendedMag) a |= AttExtMag;
+                if (best.hasMuzzleBrake) a |= AttMuzzleBrake;
+                if (best.hasSilencer) a |= AttSilencer;
+                st.Attach = a;
+            }
             return st;
         }
 

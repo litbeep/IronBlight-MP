@@ -91,14 +91,16 @@ namespace IronBlightMP.Sync
 
             var def = WeaponSync.DefById(st.Id);
             bool drawn = def != null && st.Has(WeaponSync.FlagDrawn) && !st.Has(WeaponSync.FlagHolstering);
-            _stAttach = st.Attach;
+            if (def != null) _stAttach = st.Attach;   // keep the parts on while a holstered weapon ramps out
+            // When holstering to Id 0, keep the previous def alive and posed until _w finishes ramping down.
+            var activeDef = def ?? (_w > 0.001f ? _def : null);
             // Weapons on the FP-rig path skip the procedural gun entirely; it is built lazily only if that path fails.
-            bool fpOk = def != null && FpWanted(def) && !_fpFailed.Contains(def.Id);
+            bool fpOk = activeDef != null && FpWanted(activeDef) && !_fpFailed.Contains(activeDef.Id);
             if (def != null && fpOk) _def = def;
             else if (def != null && (def != _def || st.Attach != _builtAttach)) BuildGun(def, st.Attach);
             else if (def == null && _def != null && _w <= 0.001f) { /* keep the cached instance; hidden below */ }
 
-            _w = Mathf.MoveTowards(_w, drawn ? 1f : 0f, dt / 0.2f);
+            _w = Mathf.MoveTowards(_w, drawn ? 1f : 0f, dt / 0.3f);
             _aim = Mathf.MoveTowards(_aim, (drawn && st.Has(WeaponSync.FlagAiming)) ? 1f : 0f, dt / 0.15f);
             _reload = Mathf.MoveTowards(_reload, (drawn && st.Has(WeaponSync.FlagReloading)) ? 1f : 0f, dt / 0.2f);
             _kick *= Mathf.Exp(-dt * 20f);
@@ -107,7 +109,7 @@ namespace IronBlightMP.Sync
             _prevSwingFlag = swingFlag;
             if (_swingT >= 0f) { _swingT += dt / 0.5f; if (_swingT >= 1f) _swingT = -1f; }
 
-            if (def != null ? FpTick(def, drawn, dt, pitch) : FpTick(null, false, dt, pitch)) return;
+            if (FpTick(activeDef, drawn, dt, pitch)) return;
             if (def != null && (_builtId != def.Id || _builtAttach != st.Attach)) BuildGun(def, st.Attach);   // FP path failed: procedural fallback
             if (_w <= 0.001f || _def == null || _pivot == null)
             {
@@ -115,7 +117,7 @@ namespace IronBlightMP.Sync
                 return;
             }
             if (_wasHidden) { _pivot.SetActive(true); _wasHidden = false; }
-            bool showModel = _def.Cls != WeaponClass.Melee && _gunInst != null;
+            bool showModel = _gunInst != null;
             if (_gunInst != null) _gunInst.SetActive(showModel);
 
             try { Pose(dt, pitch); }
@@ -203,26 +205,29 @@ namespace IronBlightMP.Sync
             Quaternion grot = Quaternion.LookRotation(D, U);
             Vector3 gR = grot * Vector3.right, gU = grot * Vector3.up, gF = grot * Vector3.forward;
 
+            float wR = Mathf.SmoothStep(0f, 1f, _w);
+            float wL = Mathf.InverseLerp(0.6f, 1f, _w);
+
             // Right hand: fingers forward-down along the grip, palm facing the gun's left side.
             Vector3 rFw = (gF - gU * 0.45f).normalized;
             Vector3 rNw = -gR;
             Vector3 rWrist = P - rFw * PalmBack - rNw * PalmOut;
             Vector3 poleR = (-up + rightH * 0.7f - fwdH * 0.2f);
             Vector3 handNow = _rHand != null ? _rHand.position : rWrist;
-            Vector3 rTarget = Vector3.Lerp(handNow, rWrist, _w);
+            Vector3 rTarget = Vector3.Lerp(handNow, rWrist, wR);
             bool rOk = SolveArm(_rArm, _rFore, _rHand, rTarget, poleR);
             if (rOk)
             {
                 // Gun follows where the hand really ended up (short reach must not detach the gun).
                 P = _rHand.position + rFw * PalmBack + rNw * PalmOut;
-                OrientHand(_rHand, _rMid, _rThumb, false, rFw, rNw, _w);
+                OrientHand(_rHand, _rMid, _rThumb, false, rFw, rNw, wR);
             }
 
             _pivot.transform.position = P;
             _pivot.transform.rotation = grot;
 
             // Left hand.
-            if (_def.TwoHanded)
+            if (wL > 0.001f && _def.TwoHanded)
             {
                 float fore = Mathf.Max(0.18f, _def.Length * 0.42f);
                 Vector3 F = P + gF * fore - gU * 0.04f;
@@ -230,10 +235,10 @@ namespace IronBlightMP.Sync
                 Vector3 lNw = (gR * 0.7f + gU * 0.7f).normalized;   // cupping from below/left
                 Vector3 lWrist = F - lFw * PalmBack - lNw * PalmOut;
                 Vector3 lNow = _lHand != null ? _lHand.position : lWrist;
-                bool lOk = SolveArm(_lArm, _lFore, _lHand, Vector3.Lerp(lNow, lWrist, _w), (-up - rightH * 0.7f - fwdH * 0.2f));
-                if (lOk) OrientHand(_lHand, _lMid, _lThumb, true, lFw, lNw, _w);
+                bool lOk = SolveArm(_lArm, _lFore, _lHand, Vector3.Lerp(lNow, lWrist, wL), (-up - rightH * 0.7f - fwdH * 0.2f));
+                if (lOk) OrientHand(_lHand, _lMid, _lThumb, true, lFw, lNw, wL);
             }
-            else if (cls == WeaponClass.Pistol || cls == WeaponClass.Revolver)
+            else if (wL > 0.001f && (cls == WeaponClass.Pistol || cls == WeaponClass.Revolver))
             {
                 // Left hand cups the right.
                 Vector3 F = P - gR * 0.045f - gU * 0.045f + gF * 0.01f;
@@ -241,8 +246,8 @@ namespace IronBlightMP.Sync
                 Vector3 lNw = gR;
                 Vector3 lWrist = F - lFw * PalmBack - lNw * PalmOut;
                 Vector3 lNow = _lHand != null ? _lHand.position : lWrist;
-                bool lOk = SolveArm(_lArm, _lFore, _lHand, Vector3.Lerp(lNow, lWrist, _w), (-up - rightH * 0.7f - fwdH * 0.2f));
-                if (lOk) OrientHand(_lHand, _lMid, _lThumb, true, lFw, lNw, _w);
+                bool lOk = SolveArm(_lArm, _lFore, _lHand, Vector3.Lerp(lNow, lWrist, wL), (-up - rightH * 0.7f - fwdH * 0.2f));
+                if (lOk) OrientHand(_lHand, _lMid, _lThumb, true, lFw, lNw, wL);
             }
         }
 
@@ -313,7 +318,9 @@ namespace IronBlightMP.Sync
 
         // ---------------------------------------------------------------- gun model
 
-        private static readonly Dictionary<byte, GameObject> _templates = new Dictionary<byte, GameObject>();
+        private static readonly Dictionary<int, GameObject> _templates = new Dictionary<int, GameObject>();
+        private static readonly HashSet<int> _loggedTemplateMiss = new HashSet<int>();
+        private static bool _loggedMeleeSrcErr;
         private static GameObject _templateHolder;
         private static Transform _gunsRoot;
         private static IntPtr _gunsRootFor;
@@ -344,18 +351,63 @@ namespace IronBlightMP.Sync
             return _gunsRoot;
         }
 
-        private static GameObject GetTemplate(WeaponDef def)
+        private static GameObject FindMeleeSource(WeaponDef def, byte wear)
         {
-            if (_templates.TryGetValue(def.Id, out var cached) && cached != null) return cached;
-            var guns = FindGunsRoot();
-            if (guns == null) return null;
-            Transform src = guns.Find(def.Name);
-            if (src == null)
+            try
             {
-                foreach (Transform c in guns)
-                    if (c != null && string.Equals(c.name, def.Name, StringComparison.OrdinalIgnoreCase)) { src = c; break; }
+                var p = Player.instance;
+                if (p == null) return null;
+                GunHandler gh = null;
+                foreach (var h in p.GetComponentsInChildren<GunHandler>(true))
+                {
+                    if (h != null && h.isMeleeWeapon && string.Equals(h.gameObject.name, def.Name, StringComparison.OrdinalIgnoreCase))
+                    { gh = h; break; }
+                }
+                if (gh == null) return null;
+                GameObject model = wear == 2 ? gh.brokenMeleeModel : (wear == 1 ? gh.damagedMeleeModel : gh.normalMeleeModel);
+                if (model == null) model = gh.normalMeleeModel;
+                return model;
             }
-            if (src == null) { MelonLogger.Msg($"[weapon] no Guns/{def.Name} model under the Player"); return null; }
+            catch (Exception e)
+            {
+                if (!_loggedMeleeSrcErr) { _loggedMeleeSrcErr = true; MelonLogger.Warning("[weapon] melee template lookup: " + e.Message); }
+                return null;
+            }
+        }
+
+        private static GameObject GetTemplate(WeaponDef def, byte wear = 0)
+        {
+            bool isMelee = def.Cls == WeaponClass.Melee;
+            int w = isMelee ? wear : 0;
+            int cacheKey = def.Id | (w << 8);
+            if (_templates.TryGetValue(cacheKey, out var cached) && cached != null) return cached;
+
+            GameObject srcGo = null;
+            if (isMelee) srcGo = FindMeleeSource(def, (byte)w);
+
+            if (srcGo == null)
+            {
+                var guns = FindGunsRoot();
+                if (guns != null)
+                {
+                    Transform src = guns.Find(def.Name);
+                    if (src == null)
+                    {
+                        foreach (Transform c in guns)
+                            if (c != null && string.Equals(c.name, def.Name, StringComparison.OrdinalIgnoreCase)) { src = c; break; }
+                    }
+                    if (src != null) srcGo = src.gameObject;
+                }
+            }
+
+            if (srcGo == null)
+            {
+                if (_loggedTemplateMiss.Add(cacheKey))
+                    MelonLogger.Msg(isMelee
+                        ? $"[weapon] no melee model (wear={w}) or Guns/{def.Name} under the Player"
+                        : $"[weapon] no Guns/{def.Name} model under the Player");
+                return null;
+            }
 
             if (_templateHolder == null)
             {
@@ -363,8 +415,8 @@ namespace IronBlightMP.Sync
                 _templateHolder.SetActive(false);
                 UnityEngine.Object.DontDestroyOnLoad(_templateHolder);
             }
-            var clone = UnityEngine.Object.Instantiate(src.gameObject, _templateHolder.transform);
-            clone.name = "IBMP_Gun_" + def.Name;
+            var clone = UnityEngine.Object.Instantiate(srcGo, _templateHolder.transform);
+            clone.name = isMelee ? $"IBMP_Gun_{def.Name}_w{w}" : "IBMP_Gun_" + def.Name;
 
             // Junk subtrees (UI sprites, helper boxes, TMP bindings, lights).
             var doomed = new List<GameObject>();
@@ -394,11 +446,11 @@ namespace IronBlightMP.Sync
             }
             foreach (var smr in clone.GetComponentsInChildren<SkinnedMeshRenderer>(true)) smr.updateWhenOffscreen = true;
 
-            _templates[def.Id] = clone;
+            _templates[cacheKey] = clone;
             var sb = new StringBuilder();
             foreach (var t in clone.GetComponentsInChildren<Transform>(true))
                 if (t != null && t.GetComponent<Renderer>() != null) sb.Append(t.name).Append(t.gameObject.activeSelf ? "" : "(off)").Append(", ");
-            MelonLogger.Msg($"[weapon] template {def.Name}: localScale={clone.transform.localScale} parts: {sb}");
+            MelonLogger.Msg($"[weapon] template {def.Name}{(isMelee ? $" (wear={w})" : "")}: localScale={clone.transform.localScale} parts: {sb}");
             return clone;
         }
 
@@ -423,10 +475,13 @@ namespace IronBlightMP.Sync
             Vector3 ls = _root.lossyScale;
             _pivot.transform.localScale = new Vector3(SafeInv(ls.x), SafeInv(ls.y), SafeInv(ls.z));
 
-            if (def.Cls == WeaponClass.Melee) { _muzzle.localPosition = new Vector3(0f, 0f, def.Length * 0.9f); return; }
-
-            var tpl = GetTemplate(def);
-            if (tpl == null) { _muzzle.localPosition = new Vector3(0f, 0.03f, 0.2f); return; }
+            bool isMelee = def.Cls == WeaponClass.Melee;
+            var tpl = GetTemplate(def, attach);
+            if (tpl == null)
+            {
+                _muzzle.localPosition = isMelee ? new Vector3(0f, 0f, def.Length * 0.9f) : new Vector3(0f, 0.03f, 0.2f);
+                return;
+            }
 
             _pivot.SetActive(true);   // measuring skips inactive-in-hierarchy renderers
             var inst = UnityEngine.Object.Instantiate(tpl, _pivot.transform);
@@ -440,7 +495,7 @@ namespace IronBlightMP.Sync
 
             // Base model (no attachment parts): find the main mesh, take its OWN local axes (authored aligned with
             // the gun; the inventory copy may be rotated arbitrarily), longest = barrel, 2nd = height.
-            ApplyAttachments(inst, 0, def, false);
+            if (!isMelee) ApplyAttachments(inst, 0, def, false);
             var tr = inst.transform;
             Transform mainPart = null; Bounds mainB = default(Bounds); float bestVol = 0f;
             foreach (var mf in inst.GetComponentsInChildren<MeshFilter>(false))
@@ -459,7 +514,8 @@ namespace IronBlightMP.Sync
             if (mainPart == null)
             {
                 MelonLogger.Warning($"[weapon] {def.Name}: no measurable renderers");
-                _muzzle.localPosition = new Vector3(0f, 0.03f, 0.2f); _gunInst = inst; _pivot.SetActive(false); _wasHidden = true; return;
+                _muzzle.localPosition = isMelee ? new Vector3(0f, 0f, def.Length * 0.9f) : new Vector3(0f, 0.03f, 0.2f);
+                _gunInst = inst; _pivot.SetActive(false); _wasHidden = true; return;
             }
             Vector3 pls = mainPart.lossyScale;
             float[] ext = { mainB.size.x * Mathf.Abs(pls.x), mainB.size.y * Mathf.Abs(pls.y), mainB.size.z * Mathf.Abs(pls.z) };
@@ -479,7 +535,8 @@ namespace IronBlightMP.Sync
             if (!Measure(inst, fwdL, upL, rightL, out Vector3 mn, out Vector3 mx, out int counted))
             {
                 MelonLogger.Warning($"[weapon] {def.Name}: measure failed");
-                _muzzle.localPosition = new Vector3(0f, 0.03f, 0.2f); _gunInst = inst; _pivot.SetActive(false); _wasHidden = true; return;
+                _muzzle.localPosition = isMelee ? new Vector3(0f, 0f, def.Length * 0.9f) : new Vector3(0f, 0.03f, 0.2f);
+                _gunInst = inst; _pivot.SetActive(false); _wasHidden = true; return;
             }
             Vector3 e = mx - mn;        // (along barrel, height, width) in clone-local units
             float lenAxis = e.x, upAxisExt = e.y;
@@ -488,15 +545,20 @@ namespace IronBlightMP.Sync
             Vector3 gripL = fwdL * gf + upL * gu + rightL * gr;
 
             // Now show the attachments the peer has and re-measure the front for the muzzle point.
-            ApplyAttachments(inst, attach, def, true);
             float front = (1f - def.GripFwd) * lenAxis;
-            if (Measure(inst, fwdL, upL, rightL, out Vector3 mn2, out Vector3 mx2, out int _)) front = mx2.x - gf;
+            if (!isMelee)
+            {
+                ApplyAttachments(inst, attach, def, true);
+                if (Measure(inst, fwdL, upL, rightL, out Vector3 mn2, out Vector3 mx2, out int _)) front = mx2.x - gf;
+            }
 
             Quaternion toPivot = Quaternion.Inverse(Quaternion.LookRotation(fwdL, upL));
             inst.transform.localScale = Vector3.one * s;
             inst.transform.localRotation = toPivot;
             inst.transform.localPosition = -(toPivot * (gripL * s));
-            _muzzle.localPosition = new Vector3(0f, (0.75f - def.GripUp) * upAxisExt * s, Mathf.Max(0.05f, front * s));
+            _muzzle.localPosition = isMelee
+                ? new Vector3(0f, 0f, Mathf.Max(0.05f, front * s))
+                : new Vector3(0f, (0.75f - def.GripUp) * upAxisExt * s, Mathf.Max(0.05f, front * s));
             _gunInst = inst;
             _pivot.SetActive(false); _wasHidden = true;
             MelonLogger.Msg($"[weapon] built {def.Name}: main='{mainPart.name}' meshExt=({ext[0]:F3},{ext[1]:F3},{ext[2]:F3}) basisExt=({e.x:F3},{e.y:F3},{e.z:F3}) fwd={fwdL} up={upL} scale={s:F4} muzzleZ={front * s:F3} attach={attach} parts={counted}");

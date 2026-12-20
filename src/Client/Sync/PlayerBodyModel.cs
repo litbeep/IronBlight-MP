@@ -351,7 +351,18 @@ namespace IronBlightMP.Sync
                     }
                     catch (Exception e) { st = "err:" + e.GetType().Name; }
                     float w = l == 1 ? 1f : (l == 2 ? _wCrouch : _wSprint);
-                    sb.Append($"{LayerNames[l]}({w:F2})={st}  ");
+                    sb.Append($"{LayerNames[l]}({w:F2})={st}");
+                    if (l == 3)
+                    {
+                        try
+                        {
+                            var ci = _anim.GetCurrentAnimatorClipInfo(3);
+                            if (ci != null && ci.Length > 0 && ci[0].clip != null)
+                                sb.Append('[').Append(ci[0].clip.name).Append(']');
+                        }
+                        catch (Exception) { }
+                    }
+                    sb.Append("  ");
                 }
                 DescribeArm(sb, "L"); DescribeArm(sb, "R");
                 return sb.ToString();
@@ -435,13 +446,14 @@ namespace IronBlightMP.Sync
                     F(HashMoveZ, _mz);
                     F(HashHalf, _half);
                     F(HashRotation, _rot);
+                    bool effSprint = sprint && isMoving && _dir.y > 0.3f;
                     B(HashIsMoving, isMoving);
-                    B(HashIsSprinting, sprint && isMoving);
+                    B(HashIsSprinting, effSprint);
                     B(HashIsCrouch, crouch);
 
                     float step = dt / 0.15f;
-                    _wCrouch = Mathf.MoveTowards(_wCrouch, (crouch && !sprint) ? 1f : 0f, step);
-                    _wSprint = Mathf.MoveTowards(_wSprint, (sprint && isMoving) ? 1f : 0f, step);
+                    _wCrouch = Mathf.MoveTowards(_wCrouch, (crouch && !effSprint) ? 1f : 0f, step);
+                    _wSprint = Mathf.MoveTowards(_wSprint, effSprint ? 1f : 0f, step);
                     if (_hasCrouchLayer) _anim.SetLayerWeight(2, _wCrouch);
                     if (_hasSprintLayer) _anim.SetLayerWeight(3, _wSprint);
                 }

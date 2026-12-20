@@ -106,7 +106,11 @@ Consolidated 2026-12-18 from older per-subsystem notes.
     `Standard Walk` (`AnimationClip.SampleAnimation`, bones restored after), swung against the feet. Follow the animator's own cross-fade
     (`GetAnimatorTransitionInfo`), not a timer, or the rifle pose flashes up on the way in and out. Turn the torso first,
     then level it: turning swings the hunch sideways. Tune with `IBMP_RELAXED_ARMS="elbow,outward,forward,swing"`.
-  - Dev check: `IBMP_DEMO_WALK=stances` (scripted phases, `[demo] phase` lines) + `IBMP_DOLL_STATE_LOG=1`
+  - **Shift held while backing up / strafing**: `PlayerMovement.isSprinting` is true, and the Sprint layer (3) plays
+    `Walking Backwards` too (rifle pose) while `RelaxArms` is scaled by `1 - _wSprint`. The Driver only sprints when
+    the smoothed move direction is forward (`_dir.y > 0.3`); otherwise the walk layers (and relaxed arms) run.
+  - Dev check: `IBMP_DEMO_WALK=stances` (on the RECEIVER too when using `IBMP_DEMO_NEAR_RX=1`, which parks the doll
+    so its velocity is 0; phases include `sprint back`) (scripted phases, `[demo] phase` lines) + `IBMP_DOLL_STATE_LOG=1`
     (`[doll-state]` per-layer state, weights, ground offset `dy`). Verified 2026-12-18: all 11 phases
     land in the right state. Set it on the RECEIVER with `IBMP_DEMO_NEAR_RX=1` to play the phases on a doll parked in
     front of the camera.
@@ -122,6 +126,16 @@ Consolidated 2026-12-18 from older per-subsystem notes.
   - Pose: LateUpdate after GroundFeet; two-bone IK on world positions, bones edited are restored next frame only if the
     Animator didn't overwrite them. Fire sound = `AudioManager.equipmentSounds` entry named exactly like the weapon
     (`OTs-20 Gnom` -> `44 Magnum`, `<name> Silenced` for suppressed).
+  - **Melee mesh**: template = the local Player's melee `GunHandler` (matched by GameObject name = def name)
+    `normalMeleeModel` / `damagedMeleeModel` / `brokenMeleeModel`, same strip + static-copy path as guns (Lead Pipe is
+    skinned). For melee the `Attach` byte carries wear 0/1/2 (whichever model is activeSelf on the sender); templates
+    are cached per id | wear<<8 and `ApplyAttachments` is skipped. Orientation from BuildGun's axis measuring; no
+    head-end heuristic (bounds are symmetric, meshes may be non-readable) — per-def `FwdSign` if one is upside down.
+  - **Draw / holster**: `_w` ramps over 0.3 s; the weapon rides the right hand (right-arm weight `SmoothStep(_w)`,
+    left `InverseLerp(0.6, 1, _w)`), so it rises from the hanging hand instead of popping in front of the chest. FP
+    rig: shifted so `HandR` starts at the animated hand, slerped from muzzle-down, and re-anchored to the solved hand
+    mid-transition. After holster (Id 0) the last def stays posed until `_w` reaches 0; `_stAttach` only updates
+    while a def is present (parts stay on during the ramp-out).
   - Dev: `IBMP_DEMO_WEAPON=1` (+ `_ONLY=1,2`, `_YAW=180` to see the right arm, `_PITCH`, `_ATTACH=1`) on the sender.
   - sourceKey `-1` = unset (0 is a valid peer key); the host always keys by `peerId`, never a client-sent key.
     `WeaponSync.FlushBeforeShot()` sends a changed WeaponState right before each PlayerShot.

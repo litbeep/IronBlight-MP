@@ -399,6 +399,12 @@ namespace IronBlightMP.Sync
             fwdH.Normalize();
             Vector3 rightH = Vector3.Cross(up, fwdH).normalized;
 
+            // Capture animated right hand world position before any spine/IK edits this frame.
+            bool haveAnimHandR = _rHand != null;
+            Vector3 animHandR = haveAnimHandR ? _rHand.position : Vector3.zero;
+            float wR = Mathf.SmoothStep(0f, 1f, _w);
+            float wL = Mathf.InverseLerp(0.6f, 1f, _w);
+
             float pc = Mathf.Clamp(pitch, -60f, 60f);
             float pEff = Mathf.Clamp(pc, -40f, 40f) * 0.8f * _w;
             foreach (var sb in _spineBones)
@@ -420,6 +426,15 @@ namespace IronBlightMP.Sync
             Vector3 pl = _root.lossyScale;
             float inv = SafeInv((Mathf.Abs(pl.x) + Mathf.Abs(pl.y) + Mathf.Abs(pl.z)) / 3f);
             fp.Go.transform.localScale = Vector3.one * (fp.RelScale * s * inv);
+
+            // Holster/draw transition: slerp from muzzle-down-forward to ready rotation and anchor HandR at the hanging hand.
+            if (wR < 0.999f)
+            {
+                Quaternion stowRot = yawQ * Quaternion.Euler(65f, 0f, 0f) * fp.RelRot;
+                fp.Go.transform.rotation = Quaternion.Slerp(stowRot, rot, wR);
+                if (haveAnimHandR && fp.HandR != null)
+                    fp.Go.transform.position += (1f - wR) * (animHandR - fp.HandR.position);
+            }
 
             if (!fp.Logged) { fp.Logged = true; LogAnimators(fp); }
             if (!fp.Fit)
@@ -452,12 +467,16 @@ namespace IronBlightMP.Sync
                 }
             }
 
-            PullIntoReach(fp, dt);
+            PullIntoReach(fp, dt, wL);
 
             // Left/right arms onto the FP hand bones.
             float reachErr = 0f;
-            reachErr = Mathf.Max(reachErr, FpArm(fp, false));
-            reachErr = Mathf.Max(reachErr, FpArm(fp, true));
+            reachErr = Mathf.Max(reachErr, FpArm(fp, false, wR));
+            // Mid draw/holster the right arm is only partly on the rig: hang the rig from where the hand really is (as the
+            // procedural path does), faded out near full weight so normal reach misses don't move the gun.
+            if (wR < 0.999f && _rHand != null && fp.HandR != null)
+                fp.Go.transform.position += (_rHand.position - fp.HandR.position) * Mathf.Clamp01((1f - wR) * 10f);
+            reachErr = Mathf.Max(reachErr, FpArm(fp, true, wL));
 
             _fpLogT += dt;
             if (_fpLogT > 3f)
@@ -589,17 +608,17 @@ namespace IronBlightMP.Sync
 
         /// <summary>The rig hangs off the doll's eye, which a hunched (crouch-walking) body pushes further forward than its
         /// arms reach: the gun then floats ahead of the hands. Move the rig towards the shoulders until the wrists get there.</summary>
-        private void PullIntoReach(FpRig fp, float dt)
+        private void PullIntoReach(FpRig fp, float dt, float supportWeight = 1f)
         {
             if (_rArm == null || _rFore == null || _rHand == null || fp.HandR == null) return;
             Vector3 shift = OutOfReach(_rArm, _rFore, _rHand, fp.HandR.position);   // the gun hand comes first, every frame
             Vector3 extra = Vector3.zero;
-            if (_lArm != null && _lFore != null && _lHand != null && fp.HandL != null)
+            if (_lArm != null && _lFore != null && _lHand != null && fp.HandL != null && supportWeight > 0.001f)
             {
                 // The support hand may ask for a little more. Not when it is far out (reload, one-handed clip, the SR-3M's
                 // foregrip): closing that gap would push the stock through the head.
                 float miss = OutOfReach(_lArm, _lFore, _lHand, fp.HandL.position + shift).magnitude;
-                float k = 1f - Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.2f, 0.35f, miss));
+                float k = (1f - Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.2f, 0.35f, miss))) * supportWeight;
                 for (int i = 0; i < 3 && k > 0f; i++)
                     extra += OutOfReach(_lArm, _lFore, _lHand, fp.HandL.position + shift + extra) * k;
             }
@@ -622,7 +641,7 @@ namespace IronBlightMP.Sync
         }
 
         /// <summary>Doll arm IK onto the FP weapon hand; returns the remaining wrist error (m).</summary>
-        private float FpArm(FpRig fp, bool left) => FpArm(
+        private float FpArm(FpRig fp, bool left, float weight = 1f) => FpArm(
             left,
             left ? fp.UpperL : fp.UpperR,
             left ? fp.ForeL : fp.ForeR,
@@ -631,7 +650,7 @@ namespace IronBlightMP.Sync
             left ? fp.ThumbL : fp.ThumbR,
             left ? fp.FingL : fp.FingR,
             left ? fp.DollFingL : fp.DollFingR,
-            1f);
+            weight);
 
         /// <summary>Doll arm IK onto a first-person hand rig (weapon or journal), blended by <paramref name="weight"/>;
         /// returns the remaining wrist error (m).</summary>

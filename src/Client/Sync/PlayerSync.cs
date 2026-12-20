@@ -179,6 +179,7 @@ namespace IronBlightMP.Sync
             ("crouch strafe right",-90f,  1.0f, StanceCrouch,  0f),
             ("crouch idle",         0f,   0f,   StanceCrouch,  0f),
             ("sprint forward",      0f,   3.5f, StanceSprint,  0f),
+            ("sprint back",       180f,   3.5f, StanceSprint,  0f),
             ("idle",                0f,   0f,   0,             0f),
             ("turn in place",       0f,   0f,   0,           120f),
             ("diagonal back-right",-135f, 1.8f, 0,             0f),
