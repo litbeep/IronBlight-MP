@@ -217,7 +217,7 @@ namespace IronBlightMP.Debugging
             ("nudge", "nudge id=<id> [dycm=] [yaw=]  (move an NPC root)", CmdNudge),
             ("enemystats", "enemystats [reset=1]  (enemy sync counters)", CmdEnemyStats),
             ("emdie", "emdie id=<id> mode=damage|die [amount=N]  (kill, record method)", CmdEmDie),
-            ("dbgmenu", "dbgmenu op=dump|reset|grant_ammo|refill|grant_weapon|equip_weapon|grant_all|catalog|spawn|break_melee|get_ammo|swing|pickup", CmdDbgMenu),
+            ("dbgmenu", "dbgmenu op=dump|menu open=0|1|reset|grant_ammo|refill|grant_weapon|equip_weapon|grant_all|catalog|spawn|break_melee|get_ammo|swing|pickup", CmdDbgMenu),
             ("help", "help", CmdHelp),
         };
 
@@ -1413,6 +1413,18 @@ namespace IronBlightMP.Debugging
             if (p?.weapons != null)
                 for (int i = 0; i < p.weapons.Count; i++)
                     if (p.weapons[i] != null && p.weapons[i].activeSelf) { active = p.weapons[i].name; break; }
+            // Which melee model GunHandler.OnEnable left showing (normal / damaged / broken).
+            string meleeModel = null, ghGun = null;
+            try
+            {
+                var gh = GunHandler.instance;
+                if (gh != null && gh.isMeleeWeapon)
+                    meleeModel = gh.brokenMeleeModel != null && gh.brokenMeleeModel.activeSelf ? "broken"
+                        : gh.damagedMeleeModel != null && gh.damagedMeleeModel.activeSelf ? "damaged"
+                        : gh.normalMeleeModel != null && gh.normalMeleeModel.activeSelf ? "normal" : "none";
+                ghGun = gh?.currentGun?.name;
+            }
+            catch { }
             int ioCount = -1;
             try { ioCount = UnityEngine.Object.FindObjectsOfType<InteractionObject>()?.Length ?? -1; } catch { }
             return new Dictionary<string, object>
@@ -1423,6 +1435,9 @@ namespace IronBlightMP.Debugging
                 ["items"] = itemsList,
                 ["quickSlots"] = qs,
                 ["activeWeapon"] = active,
+                ["handlerGun"] = ghGun,
+                ["meleeModel"] = meleeModel,
+                ["menuOpen"] = DebugMenu.IsOpen,
                 ["ammo"] = inv == null ? null : new Dictionary<string, object>
                 {
                     ["pistol"] = inv.pistolAmmoCount, ["pistolBox"] = inv.pistolAmmoMax,
@@ -1461,6 +1476,9 @@ namespace IronBlightMP.Debugging
             switch (op)
             {
                 case "dump":
+                    break;
+                case "menu":
+                    DebugMenu.SetOpen(args.Int("open", 1) != 0);
                     break;
                 case "reset":
                     if (inv.items != null) inv.items.Clear();

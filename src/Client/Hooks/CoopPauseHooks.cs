@@ -143,7 +143,14 @@ namespace IronBlightMP.Hooks
             private readonly string _label;
             public bool Installed { get; private set; }
 
-            public InputBlockHook(string label) { _label = label; }
+            // Release/close handlers still run while the F1 debug menu is open, so a trigger or aim
+            // held when the menu opened is let go normally.
+            private readonly bool _passWhileDebugMenu;
+            public InputBlockHook(string label)
+            {
+                _label = label;
+                _passWhileDebugMenu = Array.IndexOf(DebugMenuPassThrough, label) >= 0;
+            }
 
             public bool Install(IntPtr nativePtr)
             {
@@ -156,9 +163,13 @@ namespace IronBlightMP.Hooks
             private void Detour(IntPtr self, IntPtr ctx, IntPtr mi)
             {
                 bool suppress = false;
-                try { suppress = MainMenu_Update_NoPauseFreeze.PersonalPauseActive; }
+                try
+                {
+                    suppress = MainMenu_Update_NoPauseFreeze.PersonalPauseActive
+                        || (!_passWhileDebugMenu && Debugging.DebugMenu.IsOpen); // clicks in the F1 menu
+                }
                 catch { }
-                if (suppress) return;               // swallow the input while paused
+                if (suppress) return;               // swallow the input while paused / in the debug menu
                 if (_orig != null) _orig(self, ctx, mi);
             }
         }
@@ -170,7 +181,14 @@ namespace IronBlightMP.Hooks
         private static bool _disabled;
         private static int _installedCount;
 
-        // (declaring type, method name) of every gameplay input handler to swallow while paused.
+        private static readonly string[] DebugMenuPassThrough =
+        {
+            "GunHandler.OnUseReleased", "GunHandler.OnReloadCanceled", "GunHandler.ReleaseAim",
+            "WorldMap.CloseMap", "ReadableSwapper.OnCloseJournal",
+        };
+
+        // (declaring type, method name) of every gameplay input handler to swallow while paused
+        // (and, except DebugMenuPassThrough, while the F1 debug menu is open).
         private static readonly (System.Type type, string method)[] Handlers = new (System.Type, string)[]
         {
             (typeof(GunHandler), "OnUsePressed"),        // fire / trigger press → TryShoot

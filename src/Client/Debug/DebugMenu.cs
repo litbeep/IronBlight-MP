@@ -1130,6 +1130,38 @@ namespace IronBlightMP.Debugging
             return 100;
         }
 
+        // Gun.ammoCount is the rounds in the magazine for a firearm and the durability for a melee
+        // weapon. The game sets it on pickup (TryAddItem writes the pickup's count); the menu bypasses
+        // that, so the shared Gun asset keeps whatever raw value it had (seen: 123122277 on the SR-3M).
+        // A full magazine is baseAmmoCount (GunHandler.OnEnable sizes the bullet display from it; a
+        // chambered round may add one). Must run BEFORE the weapon activates: OnEnable picks the
+        // normal/damaged/broken melee model from ammoCount.
+        private static void PrepareLoadedAmmo(Gun gun, bool refill)
+        {
+            if (gun == null) return;
+            bool melee = IsMelee(gun);
+            int full = melee ? FullMeleeDurability(gun) : gun.baseAmmoCount;
+            if (full <= 0) return;
+            int cap = melee ? full : full + 1;
+            if (refill || gun.ammoCount < 0 || gun.ammoCount > cap || (melee && gun.ammoCount == 0))
+                gun.ammoCount = full;
+        }
+
+        // For a melee weapon that is already drawn: OnEnable chose its model before we repaired it.
+        private static void RefreshActiveMeleeModel(Gun gun)
+        {
+            try
+            {
+                var gh = GunHandler.instance;
+                if (gh == null || gun == null || !IsMelee(gun) || gh.currentGun == null || gh.currentGun.Pointer != gun.Pointer) return;
+                float frac = gun.baseAmmoCount > 0 ? (float)gun.ammoCount / gun.baseAmmoCount : 1f;
+                gh.normalMeleeModel?.SetActive(frac > 0.36f);
+                gh.damagedMeleeModel?.SetActive(gun.ammoCount > 0 && frac <= 0.36f);
+                gh.brokenMeleeModel?.SetActive(gun.ammoCount <= 0);
+            }
+            catch (Exception e) { MelonLogger.Warning($"[dbg-menu] melee model refresh failed: {e.Message}"); }
+        }
+
         private static GameObject FindWeaponObject(Player p, string gunName)
         {
             if (p == null || string.IsNullOrEmpty(gunName) || p.weapons == null) return null;
@@ -1192,13 +1224,15 @@ namespace IronBlightMP.Debugging
             {
                 if (IsMelee(gun) && gun.ammoCount <= 0)
                 {
-                    gun.ammoCount = FullMeleeDurability(gun);
+                    PrepareLoadedAmmo(gun, refill: true);
+                    RefreshActiveMeleeModel(gun);
                     EnsureQuickSlot(inv, gun, replaceIfFull: false);
                     InventoryUI.instance?.SetWeaponSlots();
                     if (!silent) SetStatus($"Repaired {gun.name} to {gun.ammoCount} durability.");
                 }
                 else
                 {
+                    PrepareLoadedAmmo(gun, refill: false); // only clears an out-of-range count
                     EnsureQuickSlot(inv, gun, replaceIfFull: false);
                     InventoryUI.instance?.SetWeaponSlots();
                     if (!silent) SetStatus($"{gun.name} is already owned.");
@@ -1212,8 +1246,7 @@ namespace IronBlightMP.Debugging
                 return false;
             }
 
-            if (IsMelee(gun))
-                gun.ammoCount = FullMeleeDurability(gun);
+            PrepareLoadedAmmo(gun, refill: true); // full magazine, or full durability for melee
 
             inv.items.Add(gun);
             EnsureQuickSlot(inv, gun, replaceIfFull: false);
@@ -1275,6 +1308,9 @@ namespace IronBlightMP.Debugging
 
             try
             {
+                // Set the magazine / durability before activation: GunHandler.OnEnable reads it to pick
+                // the melee model and the bullet display (otherwise the spade arrives "broken").
+                PrepareLoadedAmmo(gun, refill: !owned);
                 p.ActivateWeapon(go.name);
                 if (!go.activeSelf)
                 {
