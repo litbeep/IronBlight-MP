@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using UnityEngine;
 using UnityEngine.InputSystem;
 using Il2Cpp;
+using Il2CppInterop.Runtime;
 using MelonLoader;
 using IronBlightMP.Net;
 using IronBlightMP.Sync;
@@ -24,6 +26,14 @@ namespace IronBlightMP.Debugging
         private static Rect _windowRect = new Rect(50, 20, 830, 660);
         private static int _currentTab = 0;
         private static string _statusMessage = "Ready. Press F1 or ~ to toggle debug menu.";
+
+        internal static string LastStatus => _statusMessage;
+        internal static void SetSpawnAmmo(int ammo) => _spawnAmmo = Math.Max(0, ammo);
+        internal static List<string> GetSpawnCatalog()
+        {
+            if (!_catalogBuilt) BuildSpawnCatalog();
+            return new List<string>(_spawnCatalog);
+        }
 
         private static bool _isDragging;
         private static Vector2 _dragOffset;
@@ -151,11 +161,18 @@ namespace IronBlightMP.Debugging
                 catch { }
                 try
                 {
-                    _owned["pistol"] = inv.pistol != null; _owned["revolver"] = inv.revolver != null;
-                    _owned["doubleBarrel"] = inv.doubleBarrel != null; _owned["pumpAction"] = inv.pumpAction != null;
-                    _owned["smg"] = inv.smg != null; _owned["pp91"] = inv.pp91 != null;
-                    _owned["sr3m"] = inv.sr3m != null; _owned["boltAction"] = inv.boltAction != null;
-                    _owned["pipe"] = inv.pipe != null; _owned["spade"] = inv.spade != null; _owned["club"] = inv.club != null;
+                    var items = inv.items;
+                    _owned["pistol"] = items != null && inv.pistol != null && items.Contains(inv.pistol);
+                    _owned["revolver"] = items != null && inv.revolver != null && items.Contains(inv.revolver);
+                    _owned["doubleBarrel"] = items != null && inv.doubleBarrel != null && items.Contains(inv.doubleBarrel);
+                    _owned["pumpAction"] = items != null && inv.pumpAction != null && items.Contains(inv.pumpAction);
+                    _owned["smg"] = items != null && inv.smg != null && items.Contains(inv.smg);
+                    _owned["pp91"] = items != null && inv.pp91 != null && items.Contains(inv.pp91);
+                    _owned["sr3m"] = items != null && inv.sr3m != null && items.Contains(inv.sr3m);
+                    _owned["boltAction"] = items != null && inv.boltAction != null && items.Contains(inv.boltAction);
+                    _owned["pipe"] = items != null && inv.pipe != null && items.Contains(inv.pipe);
+                    _owned["spade"] = items != null && inv.spade != null && items.Contains(inv.spade);
+                    _owned["club"] = items != null && inv.club != null && items.Contains(inv.club);
                 }
                 catch { }
             }
@@ -163,6 +180,7 @@ namespace IronBlightMP.Debugging
 
         public static void Tick()
         {
+            CheckPendingSpawn();
             if (!Enabled) return;
             var msMsg = ManualSave.Tick();
             if (msMsg != null) SetStatus(msMsg);
@@ -655,17 +673,17 @@ namespace IronBlightMP.Debugging
             y += 24;
 
             float aw = (w - 12) / 3f;
-            DrawAmmoCard(x, y, aw, 54, "Pistol Ammo", "pistol", v => inv.pistolAmmoCount = v, 20);
-            DrawAmmoCard(x + aw + 6, y, aw, 54, "Shotgun Shells", "shotgun", v => inv.shotgunAmmoCount = v, 10);
-            DrawAmmoCard(x + (aw + 6) * 2, y, aw, 54, "SMG Ammo", "smg", v => inv.smgAmmoCount = v, 30);
+            DrawAmmoCard(x, y, aw, 54, "Pistol Ammo", "pistol", Ammo.Type.pistol, 20);
+            DrawAmmoCard(x + aw + 6, y, aw, 54, "Shotgun Shells", "shotgun", Ammo.Type.shotgun, 10);
+            DrawAmmoCard(x + (aw + 6) * 2, y, aw, 54, "SMG Ammo", "smg", Ammo.Type.smg, 30);
             y += 60;
 
-            DrawAmmoCard(x, y, aw, 54, "Rifle Ammo", "rifle", v => inv.rifleAmmoCount = v, 10);
-            DrawAmmoCard(x + aw + 6, y, aw, 54, "Revolver Ammo", "revolver", v => inv.revolverAmmoCount = v, 10);
-            DrawAmmoCard(x + (aw + 6) * 2, y, aw, 54, "Assault Rifle", "ar", v => inv.assaultRifleAmmoCount = v, 30);
+            DrawAmmoCard(x, y, aw, 54, "Rifle Ammo", "rifle", Ammo.Type.rifle, 10);
+            DrawAmmoCard(x + aw + 6, y, aw, 54, "Revolver Ammo", "revolver", Ammo.Type.revolver, 10);
+            DrawAmmoCard(x + (aw + 6) * 2, y, aw, 54, "Assault Rifle", "ar", Ammo.Type.assaultRifle, 30);
             y += 60;
 
-            if (CustomButton(new Rect(x, y, w, 32), "<b>★ Refill All Ammo to Maximum Capacity ★</b>", _activeButtonStyle))
+            if (CustomButton(new Rect(x, y, w, 32), "<b>★ Refill Owned Weapons' Ammo ★</b>", _activeButtonStyle))
             {
                 RefillAllAmmo();
             }
@@ -713,85 +731,270 @@ namespace IronBlightMP.Debugging
             }
         }
 
-        // ammoKey indexes the once/frame cache; setVal writes live on click (rare → safe).
-        private static void DrawAmmoCard(float cx, float cy, float cw, float ch, string title, string ammoKey, Action<int> setVal, int increment)
+        // ---- Native calls for value-type-arg game methods (no il2cpp_value_box crash) ----------
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int AddAmmoDel(IntPtr self, IntPtr ammo, int count, IntPtr methodInfo);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate void UpdateAmmoDel(IntPtr self, byte isTurnAllOff, IntPtr methodInfo);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private unsafe delegate void SpawnDropDel(IntPtr self, Vector3* pos, IntPtr itemName, int ammoCount, IntPtr methodInfo);
+
+        private static AddAmmoDel _addAmmoFn;
+        private static UpdateAmmoDel _updateAmmoFn;
+        private static SpawnDropDel _spawnDropFn;
+
+        private static AddAmmoDel ResolveAddAmmo()
+        {
+            if (_addAmmoFn != null) return _addAmmoFn;
+            IntPtr ptr = NativeHooks.ResolveNative(typeof(PlayerInventory), nameof(PlayerInventory.AddAmmo),
+                new[] { typeof(Ammo), typeof(int) }, "PlayerInventory.AddAmmo");
+            if (ptr != IntPtr.Zero) _addAmmoFn = Marshal.GetDelegateForFunctionPointer<AddAmmoDel>(ptr);
+            return _addAmmoFn;
+        }
+
+        private static UpdateAmmoDel ResolveUpdateAmmo()
+        {
+            if (_updateAmmoFn != null) return _updateAmmoFn;
+            IntPtr ptr = NativeHooks.ResolveNative(typeof(BeltUI), nameof(BeltUI.UpdateAmmo),
+                new[] { typeof(bool) }, "BeltUI.UpdateAmmo");
+            if (ptr != IntPtr.Zero) _updateAmmoFn = Marshal.GetDelegateForFunctionPointer<UpdateAmmoDel>(ptr);
+            return _updateAmmoFn;
+        }
+
+        private static SpawnDropDel ResolveSpawnDrop()
+        {
+            if (_spawnDropFn != null) return _spawnDropFn;
+            IntPtr ptr = NativeHooks.ResolveNative(typeof(ItemSpawnManager), nameof(ItemSpawnManager.SpawnItemInventoryDrop),
+                new[] { typeof(Vector3), typeof(string), typeof(int) }, "ItemSpawnManager.SpawnItemInventoryDrop");
+            if (ptr != IntPtr.Zero) _spawnDropFn = Marshal.GetDelegateForFunctionPointer<SpawnDropDel>(ptr);
+            return _spawnDropFn;
+        }
+
+        private static void CallBeltUpdateAmmo(bool isTurnAllOff)
+        {
+            var belt = BeltUI.instance;
+            if (belt == null) return;
+            var fn = ResolveUpdateAmmo();
+            if (fn == null) { MelonLogger.Warning("[dbg-menu] BeltUI.UpdateAmmo native pointer not resolved."); return; }
+            fn(belt.Pointer, (byte)(isTurnAllOff ? 1 : 0), IntPtr.Zero);
+        }
+
+        private static readonly Dictionary<Ammo.Type, Ammo> _ammoTemplates = new Dictionary<Ammo.Type, Ammo>();
+
+        private static Ammo FindAmmoTemplate(PlayerInventory inv, Ammo.Type type)
+        {
+            if (_ammoTemplates.TryGetValue(type, out var cached) && cached != null)
+                return cached;
+
+            try
+            {
+                var owned = inv?.GetAllAmmo();
+                if (owned != null)
+                    for (int i = 0; i < owned.Count; i++)
+                        if (owned[i] != null) _ammoTemplates[owned[i].ammoType] = owned[i];
+            }
+            catch { }
+
+            if (_ammoTemplates.TryGetValue(type, out cached) && cached != null)
+                return cached;
+
+            try
+            {
+                var all = Resources.FindObjectsOfTypeAll<Ammo>();
+                if (all != null)
+                    foreach (var a in all)
+                        if (a != null && (!_ammoTemplates.TryGetValue(a.ammoType, out var cur) || cur == null))
+                            _ammoTemplates[a.ammoType] = a;
+            }
+            catch { }
+
+            if (_ammoTemplates.TryGetValue(type, out cached) && cached != null)
+                return cached;
+
+            try
+            {
+                var loaded = Resources.LoadAll<Ammo>("");
+                if (loaded != null)
+                    foreach (var a in loaded)
+                        if (a != null && (!_ammoTemplates.TryGetValue(a.ammoType, out var cur) || cur == null))
+                            _ammoTemplates[a.ammoType] = a;
+            }
+            catch { }
+
+            return _ammoTemplates.TryGetValue(type, out cached) && cached != null ? cached : null;
+        }
+
+        private static bool HasAmmoBox(PlayerInventory inv, Ammo.Type type)
+        {
+            var items = inv?.items;
+            if (items == null) return false;
+            for (int i = 0; i < items.Count; i++)
+            {
+                var a = items[i]?.TryCast<Ammo>();
+                if (a != null && a.ammoType == type) return true;
+            }
+            return false;
+        }
+
+        private static int GetAmmoBoxSize(PlayerInventory inv, Ammo.Type type)
+        {
+            if (inv == null) return 0;
+            switch (type)
+            {
+                case Ammo.Type.pistol: return inv.pistolAmmoMax;
+                case Ammo.Type.shotgun: return inv.shotgunAmmoMax;
+                case Ammo.Type.smg: return inv.smgAmmoMax;
+                case Ammo.Type.rifle: return inv.rifleAmmoMax;
+                case Ammo.Type.revolver: return inv.revolverAmmoMax;
+                case Ammo.Type.assaultRifle: return inv.assaultRifleAmmoMax;
+                default: return 0;
+            }
+        }
+
+        private static int GetAmmoCount(PlayerInventory inv, Ammo.Type type)
+        {
+            if (inv == null) return 0;
+            switch (type)
+            {
+                case Ammo.Type.pistol: return inv.pistolAmmoCount;
+                case Ammo.Type.shotgun: return inv.shotgunAmmoCount;
+                case Ammo.Type.smg: return inv.smgAmmoCount;
+                case Ammo.Type.rifle: return inv.rifleAmmoCount;
+                case Ammo.Type.revolver: return inv.revolverAmmoCount;
+                case Ammo.Type.assaultRifle: return inv.assaultRifleAmmoCount;
+                default: return 0;
+            }
+        }
+
+        /// <summary>Calls the game's own PlayerInventory.AddAmmo(ammo, amount) natively and updates BeltUI.</summary>
+        internal static int GrantAmmo(PlayerInventory inv, Ammo.Type type, int amount, out bool backpackFull)
+        {
+            backpackFull = false;
+            if (inv == null || amount <= 0) return 0;
+
+            var ammo = FindAmmoTemplate(inv, type);
+            if (ammo == null)
+            {
+                MelonLogger.Warning($"[dbg-menu] No Ammo asset found for type {type}.");
+                return 0;
+            }
+
+            // PlayerInventory.AddAmmo adds the first box to inv.items BEFORE checking maxItems in
+            // AddAmmoWithOverflow, so guard here to avoid overflowing a full backpack.
+            if (inv.items == null) inv.items = new Il2CppSystem.Collections.Generic.List<AbstractInventoryItem>();
+            if (!HasAmmoBox(inv, type) && inv.maxItems > 0 && inv.items.Count >= inv.maxItems)
+            {
+                backpackFull = true;
+                return 0;
+            }
+
+            var addFn = ResolveAddAmmo();
+            if (addFn == null)
+            {
+                MelonLogger.Warning("[dbg-menu] PlayerInventory.AddAmmo native pointer not resolved.");
+                return 0;
+            }
+
+            int added = addFn(inv.Pointer, ammo.Pointer, amount, IntPtr.Zero);
+            if (added < amount && inv.maxItems > 0 && inv.items.Count >= inv.maxItems)
+                backpackFull = true;
+
+            CallBeltUpdateAmmo(false);
+            return added;
+        }
+
+        // ammoKey indexes the once/frame cache; clicks call GrantAmmo (native AddAmmo + BeltUI.UpdateAmmo).
+        private static void DrawAmmoCard(float cx, float cy, float cw, float ch, string title, string ammoKey, Ammo.Type ammoType, int increment)
         {
             GUI.Box(new Rect(cx, cy, cw, ch), GUIContent.none, _boxStyle);
             int curr = _ammoCount.TryGetValue(ammoKey, out int c) ? c : 0;
-            int maxVal = _ammoMax.TryGetValue(ammoKey, out int m) ? m : 0;
-            GUI.Label(new Rect(cx + 6, cy + 3, cw - 12, 18), $"<b>{title}</b>: {curr} / {maxVal}", _labelStyle);
+            int boxSize = _ammoMax.TryGetValue(ammoKey, out int m) ? m : 0;
+            GUI.Label(new Rect(cx + 6, cy + 3, cw - 12, 18), $"<b>{title}</b>: {curr} (box: {boxSize})", _labelStyle);
 
             float half = (cw - 16) / 2f;
             if (CustomButton(new Rect(cx + 6, cy + 24, half, 24), $"+{increment}", _buttonStyle))
             {
-                setVal(Mathf.Min(curr + increment, maxVal));
-                SetStatus($"Added +{increment} {title}.");
+                var inv = PlayerInventory.instance;
+                int added = GrantAmmo(inv, ammoType, increment, out bool full);
+                if (added > 0 && full)
+                    SetStatus($"Added +{added} {title} (backpack full {inv.items.Count}/{inv.maxItems}).");
+                else if (added > 0)
+                    SetStatus($"Added +{added} {title}.");
+                else if (full)
+                    SetStatus($"Backpack full ({inv.items.Count}/{inv.maxItems}) — cannot add {title}.");
+                else
+                    SetStatus($"Could not add {title} (no Ammo asset or AddAmmo unavailable).");
             }
-            if (CustomButton(new Rect(cx + 10 + half, cy + 24, half, 24), "Fill Max", _buttonStyle))
+            if (CustomButton(new Rect(cx + 10 + half, cy + 24, half, 24), "+1 Box", _buttonStyle))
             {
-                setVal(maxVal);
-                SetStatus($"Filled {title} to max ({maxVal}).");
+                var inv = PlayerInventory.instance;
+                int amt = boxSize > 0 ? boxSize : increment;
+                int added = GrantAmmo(inv, ammoType, amt, out bool full);
+                if (added > 0 && full)
+                    SetStatus($"Added +{added} {title} (backpack full {inv.items.Count}/{inv.maxItems}).");
+                else if (added > 0)
+                    SetStatus($"Added +1 box ({added}) {title}.");
+                else if (full)
+                    SetStatus($"Backpack full ({inv.items.Count}/{inv.maxItems}) — cannot add {title}.");
+                else
+                    SetStatus($"Could not add {title} (no Ammo asset or AddAmmo unavailable).");
             }
         }
 
         // ---- Spawn Items on the ground ----------------------------------------------------------
-        // The catalog is enumerated ONCE and cached as plain managed strings; OnGUI then reads only those
-        // strings (never per-frame IL2CPP property getters), so this tab can't reintroduce the
-        // runtime_invoke CLR crash. Actual spawning happens on click (rare) via ItemSpawnManager.
-        private static readonly List<KeyValuePair<string, string>> _spawnCatalog = new List<KeyValuePair<string, string>>(); // id → label
+        // The catalog is enumerated ONCE from ItemSpawnManager.instance.itemPrefabPool and cached as
+        // plain managed strings; OnGUI reads only those strings (never per-frame IL2CPP getters).
+        private static readonly List<string> _spawnCatalog = new List<string>();
         private static bool _catalogBuilt;
         private static int _spawnPage;
         private static int _spawnAmmo = 30;
 
-        private static void AddCatalogItem(AbstractInventoryItem it, HashSet<string> seen)
-        {
-            if (it == null) return;
-            string id = null, label = null;
-            try { id = it.itemNameID; } catch { }
-            try { label = it.itemName; } catch { }
-            if (string.IsNullOrEmpty(id)) id = label;
-            if (string.IsNullOrEmpty(id) || !seen.Add(id)) return;
-            _spawnCatalog.Add(new KeyValuePair<string, string>(id, string.IsNullOrEmpty(label) ? id : label));
-        }
+        // Async SpawnItemInventoryDrop poll (~0.15s interval, up to ~2s unscaledTime).
+        private static string _pendingSpawnName;
+        private static int _pendingSpawnBefore;
+        private static float _pendingSpawnNextPoll;
+        private static float _pendingSpawnDeadline;
+        private const float SpawnPollInterval = 0.15f;
+        private const float SpawnPollTimeout = 2.0f;
 
         private static void BuildSpawnCatalog()
         {
             _spawnCatalog.Clear();
-            var seen = new HashSet<string>();
-            _catalogBuilt = true;   // set first so a throw can't cause an every-frame retry loop
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-            // 1. The player's known weapons — template objects the Weapons tab already uses.
+            var mgr = ItemSpawnManager.instance;
+            if (mgr == null)
+            {
+                _catalogBuilt = false;
+                SetStatus("ItemSpawnManager not ready — enter a gameplay scene.");
+                return;
+            }
+
+            _catalogBuilt = true;
             try
             {
-                var inv = PlayerInventory.instance;
-                MelonLogger.Msg($"[spawn] PlayerInventory.instance={(inv == null ? "NULL" : "ok")}");
-                if (inv != null)
+                var pool = mgr.itemPrefabPool;
+                int total = pool?.Count ?? 0;
+                MelonLogger.Msg($"[spawn] itemPrefabPool count = {total}");
+                if (pool != null)
                 {
-                    void Try(string n, System.Func<Gun> g)
+                    for (int i = 0; i < pool.Count; i++)
                     {
-                        try { var gun = g(); MelonLogger.Msg($"[spawn]   {n}: {(gun == null ? "null" : (gun.itemNameID ?? gun.itemName ?? gun.name))}"); AddCatalogItem(gun, seen); }
-                        catch (Exception e) { MelonLogger.Msg($"[spawn]   {n}: THREW {e.Message}"); }
+                        var go = pool[i];
+                        if (go == null) continue;
+                        string n = go.name;
+                        if (string.IsNullOrEmpty(n)) continue;
+                        if (seen.Add(n)) _spawnCatalog.Add(n);
                     }
-                    Try("pistol", () => inv.pistol); Try("revolver", () => inv.revolver);
-                    Try("doubleBarrel", () => inv.doubleBarrel); Try("pumpAction", () => inv.pumpAction);
-                    Try("smg", () => inv.smg); Try("pp91", () => inv.pp91);
-                    Try("sr3m", () => inv.sr3m); Try("boltAction", () => inv.boltAction);
-                    Try("pipe", () => inv.pipe); Try("spade", () => inv.spade); Try("club", () => inv.club);
                 }
             }
-            catch (Exception e) { MelonLogger.Warning("[spawn] inventory source failed: " + e); }
+            catch (Exception e) { MelonLogger.Warning("[spawn] itemPrefabPool read failed: " + e.Message); }
 
-            // 2. Anything else currently loaded in memory.
-            try { var arr = Resources.FindObjectsOfTypeAll<AbstractInventoryItem>(); int n = arr?.Length ?? 0; MelonLogger.Msg($"[spawn] FindObjectsOfTypeAll<AbstractInventoryItem> = {n}"); if (arr != null) foreach (var it in arr) AddCatalogItem(it, seen); }
-            catch (Exception e) { MelonLogger.Msg("[spawn] FindObjectsOfTypeAll threw: " + e.Message); }
-
-            // 3. Item assets in any Resources folders.
-            try { var arr = Resources.LoadAll<AbstractInventoryItem>(""); int n = arr?.Length ?? 0; MelonLogger.Msg($"[spawn] Resources.LoadAll<AbstractInventoryItem> = {n}"); if (arr != null) foreach (var it in arr) AddCatalogItem(it, seen); }
-            catch (Exception e) { MelonLogger.Msg("[spawn] LoadAll threw: " + e.Message); }
-
-            _spawnCatalog.Sort((a, b) => string.Compare(a.Value, b.Value, StringComparison.OrdinalIgnoreCase));
-            MelonLogger.Msg($"[spawn] catalog built: {_spawnCatalog.Count} item(s)");
-            SetStatus($"Item catalog: {_spawnCatalog.Count} spawnable item(s).");
+            _spawnCatalog.Sort(StringComparer.OrdinalIgnoreCase);
+            MelonLogger.Msg($"[spawn] catalog built: {_spawnCatalog.Count} prefab(s): {string.Join(", ", _spawnCatalog)}");
+            SetStatus($"Item catalog: {_spawnCatalog.Count} spawnable prefab(s).");
         }
 
         private static void DrawSpawnTab(float x, float y, float w)
@@ -837,7 +1040,7 @@ namespace IronBlightMP.Debugging
             {
                 int idx = i - start, r = idx / cols, c = idx % cols;
                 var br = new Rect(x + c * (colW + 6), y + r * rowH, colW, 28);
-                if (CustomButton(br, _spawnCatalog[i].Value, _buttonStyle)) SpawnItemOnGround(_spawnCatalog[i].Key, _spawnCatalog[i].Value);
+                if (CustomButton(br, _spawnCatalog[i], _buttonStyle)) SpawnItemOnGround(_spawnCatalog[i]);
             }
 
             float py = y + rowsPerPage * rowH + 4f;
@@ -846,17 +1049,51 @@ namespace IronBlightMP.Debugging
             if (CustomButton(new Rect(x + w - 84, py, 80, 26), "Next ▶", _buttonStyle)) _spawnPage = Mathf.Min(pages - 1, _spawnPage + 1);
         }
 
-        private static int CountSceneItems()
+        private static int CountInteractionObjects()
         {
-            try { var a = UnityEngine.Object.FindObjectsOfType<AbstractInventoryItem>(); return a?.Length ?? -1; }
+            try { var a = UnityEngine.Object.FindObjectsOfType<InteractionObject>(); return a?.Length ?? -1; }
             catch { return -1; }
         }
 
-        private static void SpawnItemOnGround(string itemId, string itemName)
+        private static void CheckPendingSpawn()
+        {
+            if (_pendingSpawnName == null) return;
+            float now = Time.unscaledTime;
+            if (now < _pendingSpawnNextPoll) return;
+
+            int after = CountInteractionObjects();
+            if (after > _pendingSpawnBefore)
+            {
+                string name = _pendingSpawnName;
+                int before = _pendingSpawnBefore;
+                _pendingSpawnName = null;
+                MelonLogger.Msg($"[spawn] '{name}' — InteractionObject count {before}->{after}");
+                SetStatus($"Spawned '{name}' (pickups {before}->{after}).");
+                return;
+            }
+
+            if (now >= _pendingSpawnDeadline)
+            {
+                string name = _pendingSpawnName;
+                int before = _pendingSpawnBefore;
+                _pendingSpawnName = null;
+                MelonLogger.Warning($"[spawn] '{name}' timed out — InteractionObject count {before}->{after}");
+                SetStatus($"Spawn '{name}' timed out (pickups {before}->{after}).");
+                return;
+            }
+
+            _pendingSpawnNextPoll = now + SpawnPollInterval;
+        }
+
+        internal static unsafe bool SpawnItemOnGround(string prefabName)
         {
             var mgr = ItemSpawnManager.instance;
             var p = Player.instance;
-            if (mgr == null || p == null) { SetStatus("Cannot spawn — no ItemSpawnManager / Player."); return; }
+            if (mgr == null || p == null) { SetStatus("Cannot spawn — no ItemSpawnManager / Player."); return false; }
+            if (string.IsNullOrEmpty(prefabName)) { SetStatus("Cannot spawn — empty prefab name."); return false; }
+
+            var spawnFn = ResolveSpawnDrop();
+            if (spawnFn == null) { SetStatus("Cannot spawn — SpawnItemInventoryDrop native pointer not resolved."); return false; }
 
             // Place the item ON the ground: raycast down from above a point in front of the player
             // (the spawned pickups have no gravity, so they'd otherwise float where they appear).
@@ -869,56 +1106,192 @@ namespace IronBlightMP.Debugging
             }
             catch (Exception e) { MelonLogger.Msg("[spawn] ground raycast failed, using feet pos: " + e.Message); }
 
-            int before = CountSceneItems();
+            int before = CountInteractionObjects();
+            IntPtr namePtr = IL2CPP.ManagedStringToIl2Cpp(prefabName);
+            spawnFn(mgr.Pointer, &pos, namePtr, _spawnAmmo, IntPtr.Zero);
+            MelonLogger.Msg($"[spawn] SpawnItemInventoryDrop('{prefabName}', ammo={_spawnAmmo}) at {pos}");
 
-            // Try candidate name strings and see which (if any) actually produces a new world item.
-            int afterId = TrySpawn(mgr, pos, itemId, before);
-            if (afterId > before) { SetStatus($"Spawned '{itemId}' (by itemNameID) — items {before}→{afterId}"); return; }
-
-            int afterName = (!string.IsNullOrEmpty(itemName) && itemName != itemId) ? TrySpawn(mgr, pos, itemName, afterId) : afterId;
-            if (afterName > before) { SetStatus($"Spawned '{itemName}' (by itemName) — items {before}→{afterName}"); return; }
-
-            MelonLogger.Warning($"[spawn] neither name produced an item (id='{itemId}' name='{itemName}', count stayed {before}); the spawn name convention is something else.");
-            SetStatus($"'{itemId}'/'{itemName}' produced no item (count {before}). Check log — name convention differs.");
+            float now = Time.unscaledTime;
+            _pendingSpawnName = prefabName;
+            _pendingSpawnBefore = before;
+            _pendingSpawnNextPoll = now + SpawnPollInterval;
+            _pendingSpawnDeadline = now + SpawnPollTimeout;
+            SetStatus($"Spawning '{prefabName}' (ammo {_spawnAmmo})...");
+            return true;
         }
 
-        private static int TrySpawn(ItemSpawnManager mgr, Vector3 pos, string name, int prevCount)
+        private static bool IsMelee(Gun gun) => gun != null && (gun.isMelee || gun.gunType == Ammo.Type.melee);
+
+        private static int FullMeleeDurability(Gun gun)
         {
-            try { mgr.SpawnItemInventoryDrop(pos, name, _spawnAmmo); }
-            catch (Exception e) { MelonLogger.Warning($"[spawn] SpawnItemInventoryDrop('{name}') threw: {e.Message}"); }
-            int after = CountSceneItems();
-            MelonLogger.Msg($"[spawn] tried '{name}' at {pos} — scene items {prevCount}→{after}");
-            return after;
+            if (gun == null) return 100;
+            if (gun.baseAmmoCount > 0) return gun.baseAmmoCount;
+            if (gun.baseAmmoCountNormal > 0) return gun.baseAmmoCountNormal;
+            return 100;
         }
 
-        private static void GrantWeapon(Gun gun)
+        private static GameObject FindWeaponObject(Player p, string gunName)
+        {
+            if (p == null || string.IsNullOrEmpty(gunName) || p.weapons == null) return null;
+            for (int i = 0; i < p.weapons.Count; i++)
+            {
+                var go = p.weapons[i];
+                if (go != null && go.name == gunName) return go;
+            }
+            return null;
+        }
+
+        private static int EnsureQuickSlot(PlayerInventory inv, Gun gun, bool replaceIfFull)
+        {
+            if (inv == null || gun == null || inv.quickSlotGuns == null) return -1;
+            int len = inv.quickSlotGuns.Length;
+            int existing = -1;
+            int empty = -1;
+            for (int i = 0; i < len; i++)
+            {
+                var s = inv.quickSlotGuns[i];
+                if (s == gun)
+                {
+                    if (existing < 0) existing = i;
+                    else inv.quickSlotGuns[i] = null; // remove duplicate
+                }
+                else if (s == null && empty < 0)
+                {
+                    empty = i;
+                }
+            }
+            if (existing >= 0) return existing;
+            if (empty >= 0) { inv.quickSlotGuns[empty] = gun; return empty; }
+            if (!replaceIfFull) return -1;
+
+            // All quick slots full: replace the currently active weapon's slot (or slot 0 if none active).
+            int replaceIdx = 0;
+            var p = Player.instance;
+            if (p != null)
+            {
+                for (int i = 0; i < len; i++)
+                {
+                    var s = inv.quickSlotGuns[i];
+                    if (s == null) continue;
+                    var go = FindWeaponObject(p, s.name);
+                    if (go != null && go.activeSelf) { replaceIdx = i; break; }
+                }
+            }
+            inv.quickSlotGuns[replaceIdx] = gun;
+            return replaceIdx;
+        }
+
+        internal static bool GrantWeapon(Gun gun, bool silent = false)
         {
             var inv = PlayerInventory.instance;
-            if (inv == null || gun == null) return;
+            if (inv == null || gun == null) return false;
 
             if (inv.items == null) inv.items = new Il2CppSystem.Collections.Generic.List<AbstractInventoryItem>();
-            if (!inv.items.Contains(gun))
+            bool alreadyOwned = inv.items.Contains(gun);
+            if (alreadyOwned)
             {
-                inv.items.Add(gun);
+                if (IsMelee(gun) && gun.ammoCount <= 0)
+                {
+                    gun.ammoCount = FullMeleeDurability(gun);
+                    EnsureQuickSlot(inv, gun, replaceIfFull: false);
+                    InventoryUI.instance?.SetWeaponSlots();
+                    if (!silent) SetStatus($"Repaired {gun.name} to {gun.ammoCount} durability.");
+                }
+                else
+                {
+                    EnsureQuickSlot(inv, gun, replaceIfFull: false);
+                    InventoryUI.instance?.SetWeaponSlots();
+                    if (!silent) SetStatus($"{gun.name} is already owned.");
+                }
+                return true;
             }
-            SetStatus($"Granted {gun.name} to inventory.");
+
+            if (inv.maxItems > 0 && inv.items.Count >= inv.maxItems)
+            {
+                if (!silent) SetStatus($"Backpack full ({inv.items.Count}/{inv.maxItems}) — cannot grant {gun.name}.");
+                return false;
+            }
+
+            if (IsMelee(gun))
+                gun.ammoCount = FullMeleeDurability(gun);
+
+            inv.items.Add(gun);
+            EnsureQuickSlot(inv, gun, replaceIfFull: false);
+            InventoryUI.instance?.SetWeaponSlots();
+            if (!silent)
+                SetStatus($"Granted {gun.name}{(IsMelee(gun) ? $" (durability {gun.ammoCount})" : "")} to inventory.");
+            return true;
+        }
+
+        private static string GetEquipBlockReason(Player p)
+        {
+            var blocks = new List<string>();
+            try { if (p.isNoGuns) blocks.Add("isNoGuns"); } catch { }
+            try { if (p.isBusy) blocks.Add("isBusy"); } catch { }
+            try { if (p.isHolsterDraw) blocks.Add("isHolsterDraw"); } catch { }
+            try { if (GunHandler.instance != null && GunHandler.instance.isReloading) blocks.Add("isReloading"); } catch { }
+            return blocks.Count > 0 ? string.Join(", ", blocks) : null;
         }
 
         internal static void EquipWeapon(Gun gun, string weaponId)
         {
-            GrantWeapon(gun);
+            var inv = PlayerInventory.instance;
             var p = Player.instance;
-            if (p != null && gun != null)
+            if (inv == null || p == null || gun == null) return;
+
+            var go = FindWeaponObject(p, gun.name);
+            if (go == null)
             {
-                try
+                MelonLogger.Warning($"[dbg-menu] Weapon '{gun.name}' not found in player.weapons.");
+                SetStatus($"Weapon '{gun.name}' not found in player.weapons.");
+                return;
+            }
+
+            // ActivateWeapon holsters the weapon if it is already active.
+            if (go.activeSelf)
+            {
+                if (!GrantWeapon(gun, silent: false)) return;
+                int curSlot = EnsureQuickSlot(inv, gun, replaceIfFull: true);
+                InventoryUI.instance?.SetWeaponSlots();
+                SetStatus($"{gun.name} is already equipped (slot {curSlot + 1}).");
+                return;
+            }
+
+            // Check gates before touching inventory or quick slots so a blocked equip changes nothing.
+            string preBlock = GetEquipBlockReason(p);
+            if (preBlock != null)
+            {
+                MelonLogger.Warning($"[dbg-menu] Equip blocked for '{go.name}' ({preBlock}) — no slot changed.");
+                SetStatus($"Could not equip {gun.name} ({preBlock}).");
+                return;
+            }
+
+            bool owned = inv.items != null && inv.items.Contains(gun);
+            if (!owned && inv.maxItems > 0 && inv.items != null && inv.items.Count >= inv.maxItems)
+            {
+                SetStatus($"Backpack full ({inv.items.Count}/{inv.maxItems}) — cannot equip {gun.name}.");
+                return;
+            }
+
+            try
+            {
+                p.ActivateWeapon(go.name);
+                if (!go.activeSelf)
                 {
-                    p.ActivateWeapon(gun.itemNameID ?? weaponId ?? gun.name);
-                    SetStatus($"Equipped weapon: {gun.name}");
+                    string why = GetEquipBlockReason(p) ?? "unknown gate";
+                    MelonLogger.Warning($"[dbg-menu] ActivateWeapon('{go.name}') did not activate ({why}) — no slot changed.");
+                    SetStatus($"Could not equip {gun.name} ({why}).");
+                    return;
                 }
-                catch (Exception e)
-                {
-                    SetStatus($"Failed to equip {gun.name}: {e.Message}");
-                }
+
+                GrantWeapon(gun, silent: true);
+                int slot = EnsureQuickSlot(inv, gun, replaceIfFull: true);
+                InventoryUI.instance?.SetWeaponSlots();
+                SetStatus($"Equipped {gun.name} (slot {slot + 1}).");
+            }
+            catch (Exception e)
+            {
+                SetStatus($"Failed to equip {gun.name}: {e.Message}");
             }
         }
 
@@ -928,31 +1301,68 @@ namespace IronBlightMP.Debugging
             if (inv == null) return;
 
             Gun[] guns = new Gun[] { inv.pistol, inv.revolver, inv.doubleBarrel, inv.pumpAction, inv.smg, inv.pp91, inv.sr3m, inv.boltAction, inv.pipe, inv.spade, inv.club };
-            int added = 0;
+            int added = 0, repaired = 0, skipped = 0;
             foreach (var g in guns)
             {
-                if (g != null)
+                if (g == null) continue;
+                bool wasOwned = inv.items != null && inv.items.Contains(g);
+                bool wasBrokenMelee = wasOwned && IsMelee(g) && g.ammoCount <= 0;
+                if (GrantWeapon(g, silent: true))
                 {
-                    GrantWeapon(g);
-                    added++;
+                    if (!wasOwned) added++;
+                    else if (wasBrokenMelee) repaired++;
+                }
+                else
+                {
+                    skipped++;
                 }
             }
-            RefillAllAmmo();
-            SetStatus($"Granted all {added} weapons and filled ammunition.");
+            string ammoMsg = RefillAllAmmo(quiet: true);
+            string msg = $"Weapons: +{added}";
+            if (repaired > 0) msg += $", repaired {repaired}";
+            if (skipped > 0) msg += $", {skipped} skipped (backpack full {inv.items.Count}/{inv.maxItems})";
+            SetStatus($"{msg}. {ammoMsg}");
         }
 
-        private static void RefillAllAmmo()
+        internal static string RefillAllAmmo(bool quiet = false)
         {
             var inv = PlayerInventory.instance;
-            if (inv == null) return;
+            if (inv == null) return "No PlayerInventory.";
 
-            inv.pistolAmmoCount = inv.pistolAmmoMax;
-            inv.shotgunAmmoCount = inv.shotgunAmmoMax;
-            inv.smgAmmoCount = inv.smgAmmoMax;
-            inv.rifleAmmoCount = inv.rifleAmmoMax;
-            inv.revolverAmmoCount = inv.revolverAmmoMax;
-            inv.assaultRifleAmmoCount = inv.assaultRifleAmmoMax;
-            SetStatus("All ammo types refilled to maximum.");
+            Gun[] guns = new Gun[] { inv.pistol, inv.revolver, inv.doubleBarrel, inv.pumpAction, inv.smg, inv.pp91, inv.sr3m, inv.boltAction };
+            var ownedTypes = new List<Ammo.Type>();
+            foreach (var g in guns)
+            {
+                if (g == null || IsMelee(g)) continue;
+                if (inv.items != null && inv.items.Contains(g) && !ownedTypes.Contains(g.gunType))
+                    ownedTypes.Add(g.gunType);
+            }
+
+            if (ownedTypes.Count == 0)
+            {
+                string noneMsg = "No owned firearms to refill.";
+                if (!quiet) SetStatus(noneMsg);
+                return noneMsg;
+            }
+
+            int totalAdded = 0;
+            bool full = false;
+            foreach (var type in ownedTypes)
+            {
+                int boxSize = GetAmmoBoxSize(inv, type);
+                if (boxSize <= 0) continue;
+                int target = boxSize * 2;
+                int need = target - GetAmmoCount(inv, type);
+                if (need <= 0) continue;
+                totalAdded += GrantAmmo(inv, type, need, out bool hitFull);
+                if (hitFull) { full = true; break; }
+            }
+
+            string msg = full
+                ? $"Backpack full ({inv.items.Count}/{inv.maxItems}). Added {totalAdded} rounds; stopped."
+                : $"Refilled owned firearms (+{totalAdded} rounds).";
+            if (!quiet) SetStatus(msg);
+            return msg;
         }
         #endregion
 

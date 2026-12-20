@@ -217,6 +217,7 @@ namespace IronBlightMP.Debugging
             ("nudge", "nudge id=<id> [dycm=] [yaw=]  (move an NPC root)", CmdNudge),
             ("enemystats", "enemystats [reset=1]  (enemy sync counters)", CmdEnemyStats),
             ("emdie", "emdie id=<id> mode=damage|die [amount=N]  (kill, record method)", CmdEmDie),
+            ("dbgmenu", "dbgmenu op=dump|reset|grant_ammo|refill|grant_weapon|equip_weapon|grant_all|catalog|spawn|break_melee|get_ammo|swing|pickup", CmdDbgMenu),
             ("help", "help", CmdHelp),
         };
 
@@ -1372,6 +1373,193 @@ namespace IronBlightMP.Debugging
             EnumerateNpcs(_npcBuf);
             for (int i = 0; i < _npcBuf.Count; i++) if (!SafeIsDead(_npcBuf[i])) _traceSeenAlive.Add(NpcId(_npcBuf[i]));
             return new Dictionary<string, object> { ["tracing"] = true, ["hz"] = F(_traceHz), ["file"] = _traceFile };
+        }
+
+        [System.Runtime.InteropServices.UnmanagedFunctionPointer(System.Runtime.InteropServices.CallingConvention.Cdecl)]
+        private delegate int GetAmmoFromBoxDel(IntPtr self, int requestAmount, IntPtr methodInfo);
+        [System.Runtime.InteropServices.UnmanagedFunctionPointer(System.Runtime.InteropServices.CallingConvention.Cdecl)]
+        private delegate void TryAddItemDel(IntPtr self, IntPtr obj, IntPtr item, int ammoCount, byte isDropMelee, IntPtr methodInfo);
+        [System.Runtime.InteropServices.UnmanagedFunctionPointer(System.Runtime.InteropServices.CallingConvention.Cdecl)]
+        private delegate void SetBackpackDel(IntPtr self, int backpack, IntPtr methodInfo);
+
+        private static GetAmmoFromBoxDel _getAmmoFromBoxFn;
+        private static TryAddItemDel _tryAddItemFn;
+        private static SetBackpackDel _setBackpackFn;
+
+        private static Dictionary<string, object> DbgInvSnapshot(PlayerInventory inv)
+        {
+            var itemsList = new List<Dictionary<string, object>>();
+            int ammoBoxes = 0;
+            if (inv?.items != null)
+            {
+                for (int i = 0; i < inv.items.Count; i++)
+                {
+                    var it = inv.items[i];
+                    if (it == null) continue;
+                    var row = new Dictionary<string, object> { ["name"] = it.name, ["kind"] = it.GetIl2CppType().Name };
+                    var a = it.TryCast<Ammo>();
+                    if (a != null) { row["ammoType"] = a.ammoType.ToString(); row["bulletPerBox"] = a.bulletPerBox; ammoBoxes++; }
+                    var g = it.TryCast<Gun>();
+                    if (g != null) { row["gunType"] = g.gunType.ToString(); row["ammoCount"] = g.ammoCount; row["baseAmmoCount"] = g.baseAmmoCount; row["isMelee"] = g.isMelee; }
+                    itemsList.Add(row);
+                }
+            }
+            var qs = new List<string>();
+            if (inv?.quickSlotGuns != null)
+                for (int i = 0; i < inv.quickSlotGuns.Length; i++)
+                    qs.Add(inv.quickSlotGuns[i]?.name);
+            string active = null;
+            var p = Player.instance;
+            if (p?.weapons != null)
+                for (int i = 0; i < p.weapons.Count; i++)
+                    if (p.weapons[i] != null && p.weapons[i].activeSelf) { active = p.weapons[i].name; break; }
+            int ioCount = -1;
+            try { ioCount = UnityEngine.Object.FindObjectsOfType<InteractionObject>()?.Length ?? -1; } catch { }
+            return new Dictionary<string, object>
+            {
+                ["maxItems"] = inv?.maxItems ?? 0,
+                ["count"] = inv?.items?.Count ?? 0,
+                ["ammoBoxes"] = ammoBoxes,
+                ["items"] = itemsList,
+                ["quickSlots"] = qs,
+                ["activeWeapon"] = active,
+                ["ammo"] = inv == null ? null : new Dictionary<string, object>
+                {
+                    ["pistol"] = inv.pistolAmmoCount, ["pistolBox"] = inv.pistolAmmoMax,
+                    ["shotgun"] = inv.shotgunAmmoCount, ["shotgunBox"] = inv.shotgunAmmoMax,
+                    ["smg"] = inv.smgAmmoCount, ["smgBox"] = inv.smgAmmoMax,
+                    ["rifle"] = inv.rifleAmmoCount, ["rifleBox"] = inv.rifleAmmoMax,
+                    ["revolver"] = inv.revolverAmmoCount, ["revolverBox"] = inv.revolverAmmoMax,
+                    ["ar"] = inv.assaultRifleAmmoCount, ["arBox"] = inv.assaultRifleAmmoMax,
+                },
+                ["interactionObjects"] = ioCount,
+                ["status"] = DebugMenu.LastStatus,
+            };
+        }
+
+        private static Ammo.Type ParseAmmoType(string s)
+        {
+            switch ((s ?? "").ToLowerInvariant())
+            {
+                case "pistol": return Ammo.Type.pistol;
+                case "shotgun": return Ammo.Type.shotgun;
+                case "smg": return Ammo.Type.smg;
+                case "rifle": return Ammo.Type.rifle;
+                case "revolver": return Ammo.Type.revolver;
+                case "ar": case "assaultrifle": return Ammo.Type.assaultRifle;
+                default: throw new ArgumentException($"unknown ammo type: '{s}'");
+            }
+        }
+
+        private static Dictionary<string, object> CmdDbgMenu(Args args)
+        {
+            var inv = PlayerInventory.instance;
+            if (inv == null) throw new InvalidOperationException("PlayerInventory.instance is null");
+            string op = args.ReqStr("op").ToLowerInvariant();
+            var res = new Dictionary<string, object> { ["op"] = op };
+
+            switch (op)
+            {
+                case "dump":
+                    break;
+                case "reset":
+                    if (inv.items != null) inv.items.Clear();
+                    if (inv.quickSlotGuns != null) for (int i = 0; i < inv.quickSlotGuns.Length; i++) inv.quickSlotGuns[i] = null;
+                    inv.pistolAmmoCount = 0; inv.shotgunAmmoCount = 0; inv.smgAmmoCount = 0;
+                    inv.rifleAmmoCount = 0; inv.revolverAmmoCount = 0; inv.assaultRifleAmmoCount = 0;
+                    if (_setBackpackFn == null)
+                    {
+                        var bp = NativeHooks.ResolveNative(typeof(PlayerInventory), nameof(PlayerInventory.SetBackpack),
+                            new[] { typeof(PlayerInventory.Backpack) }, "PlayerInventory.SetBackpack");
+                        if (bp != IntPtr.Zero) _setBackpackFn = System.Runtime.InteropServices.Marshal.GetDelegateForFunctionPointer<SetBackpackDel>(bp);
+                    }
+                    _setBackpackFn?.Invoke(inv.Pointer, (int)PlayerInventory.Backpack.small, IntPtr.Zero);
+                    InventoryUI.instance?.SetWeaponSlots();
+                    break;
+                case "grant_ammo":
+                    int added = DebugMenu.GrantAmmo(inv, ParseAmmoType(args.ReqStr("type")), args.Int("amount", 10), out bool full);
+                    res["added"] = added; res["backpackFull"] = full;
+                    break;
+                case "refill":
+                    res["message"] = DebugMenu.RefillAllAmmo();
+                    break;
+                case "grant_weapon":
+                    res["ok"] = DebugMenu.GrantWeapon(DebugMenu.ResolveGun(args.ReqStr("id")));
+                    break;
+                case "equip_weapon":
+                    string wid = args.ReqStr("id");
+                    DebugMenu.EquipWeapon(DebugMenu.ResolveGun(wid), wid);
+                    break;
+                case "grant_all":
+                    DebugMenu.GrantAllWeapons();
+                    break;
+                case "catalog":
+                    res["catalog"] = DebugMenu.GetSpawnCatalog();
+                    break;
+                case "spawn":
+                    if (args.Has("ammo")) DebugMenu.SetSpawnAmmo(args.Int("ammo", 30));
+                    res["ok"] = DebugMenu.SpawnItemOnGround(args.ReqStr("name"));
+                    break;
+                case "break_melee":
+                    var mg = DebugMenu.ResolveGun(args.ReqStr("id"));
+                    if (mg == null) throw new ArgumentException("unknown weapon");
+                    mg.ammoCount = 0;
+                    res["ammoCount"] = mg.ammoCount;
+                    break;
+                case "get_ammo":
+                    var gh = GunHandler.instance;
+                    if (gh == null) throw new InvalidOperationException("GunHandler.instance is null");
+                    if (_getAmmoFromBoxFn == null)
+                    {
+                        var p = NativeHooks.ResolveNative(typeof(GunHandler), nameof(GunHandler.GetAmmoFromBox),
+                            new[] { typeof(int) }, "GunHandler.GetAmmoFromBox");
+                        if (p != IntPtr.Zero) _getAmmoFromBoxFn = System.Runtime.InteropServices.Marshal.GetDelegateForFunctionPointer<GetAmmoFromBoxDel>(p);
+                    }
+                    res["got"] = _getAmmoFromBoxFn != null ? _getAmmoFromBoxFn(gh.Pointer, args.Int("amount", 10), IntPtr.Zero) : -1;
+                    break;
+                case "swing":
+                    var mgh = GunHandler.instance;
+                    if (mgh == null) throw new InvalidOperationException("GunHandler.instance is null");
+                    mgh.AttackMelee();
+                    break;
+                case "pickup":
+                    var player = Player.instance;
+                    if (player == null) throw new InvalidOperationException("Player.instance is null");
+                    var ios = UnityEngine.Object.FindObjectsOfType<InteractionObject>();
+                    InteractionObject best = null;
+                    float bestD = float.MaxValue;
+                    var pp = player.transform.position;
+                    if (ios != null)
+                        foreach (var io in ios)
+                            if (io != null && io.isPlayerDropped)
+                            {
+                                float d = (io.transform.position - pp).sqrMagnitude;
+                                if (d < bestD) { bestD = d; best = io; }
+                            }
+                    if (best == null) { res["picked"] = false; break; }
+                    var oss = best.GetComponent<ObjectStateSave>();
+                    res["pickedObj"] = best.name;
+                    res["pickedAmmo"] = best.ammoCount;
+                    res["isPlayerDropped"] = best.isPlayerDropped;
+                    res["hasObjectStateSave"] = oss != null;
+                    if (_tryAddItemFn == null)
+                    {
+                        var p = NativeHooks.ResolveNative(typeof(PlayerInventory), nameof(PlayerInventory.TryAddItem),
+                            new[] { typeof(GameObject), typeof(AbstractInventoryItem), typeof(int), typeof(bool) }, "PlayerInventory.TryAddItem");
+                        if (p != IntPtr.Zero) _tryAddItemFn = System.Runtime.InteropServices.Marshal.GetDelegateForFunctionPointer<TryAddItemDel>(p);
+                    }
+                    if (_tryAddItemFn != null && best.item != null)
+                    {
+                        _tryAddItemFn(inv.Pointer, best.gameObject.Pointer, best.item.Pointer, best.ammoCount, 0, IntPtr.Zero);
+                        res["picked"] = true;
+                    }
+                    else res["picked"] = false;
+                    break;
+                default:
+                    throw new ArgumentException($"unknown op: '{op}'");
+            }
+            res["inv"] = DbgInvSnapshot(inv);
+            return res;
         }
 
         private static Dictionary<string, object> CmdHelp(Args args)
