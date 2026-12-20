@@ -19,6 +19,7 @@ namespace IronBlightMP.Net
                                  Action<NetDataWriter, bool> reply, Action<string> log)
         {
             var type = (PacketType)reader.GetByte();
+            if (!isHost) CoopNet.NoteHostPacket();
             switch (type)
             {
                 case PacketType.Welcome:
@@ -54,6 +55,7 @@ namespace IronBlightMP.Net
                 case PacketType.PlayerLeave:
                 {
                     Sync.PlayerSync.RemovePeer(peerId);   // instant, no heartbeat-timeout wait
+                    if (!isHost && peerId == 0) { CoopNet.HostLeft(); CoopNet.ResetMyPlayerId(); Sync.EnemySync.OnDisconnected(); }   // Steam has no other notice of a host that quit
                     break;
                 }
                 case PacketType.Ping:
@@ -69,7 +71,7 @@ namespace IronBlightMP.Net
                 {
                     long stamp = reader.GetLong();
                     long rttMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - stamp;
-                    log($"got Pong — round-trip {rttMs} ms");
+                    if (rttMs > 500) log($"got Pong — round-trip {rttMs} ms");   // one every 2 s: only the slow ones
                     break;
                 }
                 case PacketType.PlayerShot:
@@ -142,23 +144,13 @@ namespace IronBlightMP.Net
                     Sync.WorldSync.ApplyRemote(guid, kind, state);
                     break;
                 }
-                case PacketType.NpcTransform:
-                {
-                    string guid = reader.GetString();
-                    float x = reader.GetFloat(), y = reader.GetFloat(), z = reader.GetFloat();
-                    float yaw = reader.GetFloat();
-                    bool dead = reader.GetBool();
-                    float animSpeed = reader.AvailableBytes >= 4 ? reader.GetFloat() : 0f;
-                    bool isAttacking = reader.AvailableBytes >= 1 ? reader.GetBool() : false;
-                    bool isAttackingDoor = reader.AvailableBytes >= 1 ? reader.GetBool() : false;
-                    // Appended fields; missing = unknown (NaN / -1 / -2), never zero.
-                    float health = reader.AvailableBytes >= 4 ? reader.GetFloat() : float.NaN;
-                    int alertFlag = -1;
-                    if (reader.AvailableBytes >= 1) alertFlag = (reader.GetByte() & 1) != 0 ? 1 : 0;
-                    int target = reader.AvailableBytes >= 1 ? reader.GetSByte() : -2;
-                    Sync.EnemySync.ApplyRemote(guid, x, y, z, yaw, dead, animSpeed, isAttacking, isAttackingDoor, health, alertFlag, target);
-                    break;
-                }
+                case PacketType.NpcSnapshot: Sync.EnemySync.OnSnapshot(reader); break;
+                case PacketType.NpcRoster: Sync.EnemySync.OnRoster(reader); break;
+                case PacketType.NpcRosterReq: if (isHost) Sync.EnemySync.OnRosterRequest(); break;
+                case PacketType.NpcDeath: Sync.EnemySync.OnDeath(reader); break;
+                case PacketType.NpcSettled: Sync.EnemySync.OnSettled(reader); break;
+                case PacketType.NpcStagger: Sync.EnemySync.OnStaggerRequest(reader); break;
+                case PacketType.Gib: Sync.GibSync.OnPacket(reader, peerId, isHost); break;
                 case PacketType.DebugSpawnRequest:
                 {
                     float x = reader.GetFloat(), y = reader.GetFloat(), z = reader.GetFloat();

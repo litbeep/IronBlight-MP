@@ -1,3 +1,4 @@
+using System;
 using LiteNetLib;
 using LiteNetLib.Utils;
 using MelonLoader;
@@ -14,6 +15,14 @@ namespace IronBlightMP.Net
     {
         private static NetNode _host;      // LiteNet host
         private static NetNode _client;    // LiteNet client
+        internal static string NetSim(bool? on, int min, int max, int loss, int reorder = 0, bool? unseq = null)
+        {
+            var n = _host ?? _client;
+            if (n == null) return "no LiteNetLib node";
+            if (unseq.HasValue) NetNode.SimUnsequenced = unseq.Value;
+            if (on.HasValue) n.Simulate(on.Value, min, max, loss, reorder);
+            return n.SimState;
+        }
         internal static LiteNetLib.NetStatistics LiteStats => (_host ?? _client)?.Stats;
         private static bool _running;
 
@@ -27,6 +36,9 @@ namespace IronBlightMP.Net
         /// <summary>Client: the id the host assigned in Welcome (-1 until then / after disconnect).</summary>
         public static int MyPlayerId { get; private set; } = -1;
         internal static void SetMyPlayerId(int id) => MyPlayerId = id;
+        /// <summary>Client: the host said goodbye. Steam gives no other prompt notice, so stop counting it as a peer.</summary>
+        internal static void HostLeft() { if (_steam && !_steamHost) SteamTransport.HostLeft(); }
+
         internal static void ResetMyPlayerId() => MyPlayerId = -1;
         /// <summary>Host: assigned player id for the peer key PlayerSync uses (LiteNetLib peer.Id; Steam: 0 = the one client, id 1).</summary>
         public static int AssignedPlayerId(int peerKey) => _steam ? 1 : (_host != null ? _host.AssignedIdFor(peerKey) : -1);
@@ -49,6 +61,9 @@ namespace IronBlightMP.Net
         /// <summary>This process is a client (mirrors host-authoritative state).</summary>
         public static bool IsClient => _steam ? !_steamHost : (_client != null);
 
+        /// <summary>Send calls made (each is one Steam message; LiteNetLib may merge several into one datagram).</summary>
+        public static long MessagesSent;
+
         // ---- transport-agnostic send helpers ----
         private static bool ClientConnected =>
             _steam ? (!_steamHost && SteamTransport.IsRunning) : (_client != null && _client.IsConnectedToServer);
@@ -57,11 +72,13 @@ namespace IronBlightMP.Net
 
         private static void ToServer(NetDataWriter w, bool reliable)
         {
+            MessagesSent++;
             if (_steam) SteamTransport.SendToServer(w.CopyData(), reliable);
             else _client?.SendToServer(w, reliable ? DeliveryMethod.ReliableOrdered : DeliveryMethod.Sequenced);
         }
         private static void ToAll(NetDataWriter w, bool reliable)
         {
+            MessagesSent++;
             if (_steam) SteamTransport.SendToAll(w.CopyData(), reliable);
             else _host?.SendToAll(w, reliable ? DeliveryMethod.ReliableOrdered : DeliveryMethod.Sequenced);
         }
@@ -141,9 +158,41 @@ namespace IronBlightMP.Net
         public static void Poll()
         {
             if (!_running) return;
-            if (_steam) { SteamTransport.Poll(); return; }
-            _host?.Poll();
-            _client?.Poll();
+            if (_steam) SteamTransport.Poll();
+            else { _host?.Poll(); _client?.Poll(); }
+            WatchHost();
+        }
+
+        // Client: a host that crashed or lost its network sends no PlayerLeave, and on Steam nothing else says so.
+        // Ping it, and after this long without any packet from it, leave the same way a PlayerLeave would.
+        private const float HostSilenceDefault = 60f;   // a level load stalls the host's main thread ~27 s on the bench
+        private static float _hostRx, _nextPing;
+        private static bool _watchHost;
+        private static float _hostSilence;
+
+        internal static void NoteHostPacket() { _hostRx = UnityEngine.Time.realtimeSinceStartup; _watchHost = true; }
+
+        private static void WatchHost()
+        {
+            if (!IsClient) return;
+            if (!HasPeer) { _watchHost = false; return; }
+            float now = UnityEngine.Time.realtimeSinceStartup;
+            if (now >= _nextPing)
+            {
+                _nextPing = now + 2f;
+                var w = new NetDataWriter();
+                w.Put((byte)PacketType.Ping); w.Put(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                Either(w, false);
+            }
+            if (_hostSilence <= 0f)
+                _hostSilence = float.TryParse(Environment.GetEnvironmentVariable("IBMP_HOST_TIMEOUT"), out var s) && s > 0f ? s : HostSilenceDefault;
+            if (!_watchHost || now - _hostRx < _hostSilence) return;
+            _watchHost = false;
+            MelonLoader.MelonLogger.Msg($"[net] no packet from the host for {_hostSilence:0}s: disconnecting");
+            Sync.PlayerSync.RemovePeer(0);
+            if (_steam) SteamTransport.HostLeft(); else _client?.Stop();
+            ResetMyPlayerId();
+            Sync.EnemySync.OnDisconnected();
         }
 
         /// <summary>Best-effort "I'm leaving" so peers drop us instantly instead of waiting for the
@@ -166,12 +215,14 @@ namespace IronBlightMP.Net
             if (_steam) SteamTransport.Stop();
             _client?.Stop();
             _host?.Stop();
+            IronBlightMP.Sync.EnemySync.Shutdown();      // while IsClient still says who we were
             _running = false;
             ResetMyPlayerId();
             IronBlightMP.Sync.NpcRangeTrigger.ClearCaches();
             IronBlightMP.Sync.SaveSync.OnNetStopped();   // restore the real save folder before RemoteKey clears
             RemoteKey = null;
             IronBlightMP.Sync.PlayerSync.ResetSession(); // drop avatars + re-arm join notices next session
+            _host = null; _client = null; _steam = _steamHost = false;   // IsHost / IsClient are false from here on
         }
 
         // ---- sends (route through the active transport) ----
@@ -247,18 +298,38 @@ namespace IronBlightMP.Net
             Either(w, true);
         }
 
-        public static void SendNpcTransform(string spawnerGuid, float x, float y, float z, float yaw, bool dead, float animSpeed, bool isAttacking, bool isAttackingDoor,
-                                        float health = float.NaN, bool alert = false, int targetPlayer = -1)
+        /// <summary>Host: one batched enemy snapshot (unreliable; the transport may reorder it, the receiver drops stale ones).</summary>
+        public static void SendNpcSnapshot(NetDataWriter w)
         {
-            if (!HostActive || string.IsNullOrEmpty(spawnerGuid)) return;
+            if (!HostActive) return;
+            if (!_steam && _host != null && NetNode.SimUnsequenced) _host.SendToAll(w, DeliveryMethod.Unreliable);
+            else ToAll(w, false);
+        }
+
+        /// <summary>Client: ask the host for the enemy roster (unknown id / epoch).</summary>
+        /// <summary>Host: pass a received packet on to every other client.</summary>
+        public static void RelayReliable(int exceptPeerId, byte[] data)
+        {
+            if (!_running || data == null) return;
             var w = new NetDataWriter();
-            w.Put((byte)PacketType.NpcTransform); w.Put(spawnerGuid);
-            w.Put(x); w.Put(y); w.Put(z); w.Put(yaw);
-            w.Put(dead); w.Put(animSpeed); w.Put(isAttacking); w.Put(isAttackingDoor);
-            // Appended (protocol /7), guarded reads on the client: health, flags (bit0 = alert), target player
-            // (-1 none, 0 host, 1+ client id from Welcome).
-            w.Put(health); w.Put((byte)(alert ? 1 : 0)); w.Put((sbyte)targetPlayer);
-            ToAll(w, false); // frequent — unreliable
+            w.Put(data);
+            ToAllExcept(exceptPeerId, w, true);
+        }
+
+        public static void SendNpcStagger(string guid, byte first, byte second)
+        {
+            if (!ClientConnected) return;
+            var w = new NetDataWriter();
+            w.Put((byte)PacketType.NpcStagger); w.Put(guid); w.Put(first); w.Put(second);
+            SendReliable(w);
+        }
+
+        public static void SendNpcRosterRequest()
+        {
+            if (!ClientConnected) return;
+            var w = new NetDataWriter();
+            w.Put((byte)PacketType.NpcRosterReq);
+            ToServer(w, true);
         }
 
         public static void RequestSpawnEnemy(float x, float y, float z)

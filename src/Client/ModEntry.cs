@@ -185,6 +185,12 @@ public class ModEntry : MelonMod
         // After Animator evaluation: player-body dolls re-show the head/arms their clips scale to 0.
         PlayerSync.LateUpdateAvatars();
         Sync.LocalShadowSync.LateTick();
+        if (System.Environment.GetEnvironmentVariable("IBMP_MINIMAL") == "1") return;
+        // after every Update and the animators: what the host streams is exactly what this frame shows
+        EnemySync.HostTick();
+        Sync.GibSync.Tick();
+        Hooks.GibDetours.RestoreDifficulty();
+        Debugging.AiTest.LateTick();   // bench recorder samples the same moment on both peers
     }
 
     public override void OnUpdate()
@@ -204,7 +210,6 @@ public class ModEntry : MelonMod
         PlayerSync.PruneDisconnected(); // drop avatars of peers who left/crashed (+ "left" notice)
         if (System.Environment.GetEnvironmentVariable("IBMP_NO_FLASHLIGHT") != "1")
             Sync.FlashlightSync.Tick();   // broadcast local flashlight on/off + flicker; drive remote doll beams
-        EnemySync.HostTick();       // host: broadcast enemy transforms
         Sync.NPC_Update_Patch.HostRetargetTick(); // host: re-assert co-op targets + force-fire (was an NPC.Update postfix)
         EnemySync.UpdateMirrors();  // client: interpolate mirrored enemies
         Sync.ReviveSystem.Tick();   // hold-to-revive a downed teammate
@@ -217,6 +222,8 @@ public class ModEntry : MelonMod
         Hooks.MeleeDetours.TryInstall();       // native detours on Player.ZombieBite/ZombiePunch (stand-in melee)
         Sync.MeleeProxy.HostTick();            // host: impact timeline for melee on a stand-in
         Hooks.PlayerDamageDetour.TryInstall(); // native detour on Player.TakeDamage (unpatchable via Harmony on 1.01)
+        Hooks.EnemyDeathDetours.TryInstall(); // native detour on NPC.AnimateDeath (host announces the death clip, client imposes it)
+        Hooks.GibDetours.TryInstall();
         Hooks.CombatDamageDetours.TryInstall(); // native detours on NPC.TakeDamage + DamageableObject.TakeDamage (ditto)
         Hooks.EnemyAiDetours.TryInstall(); // native detours on NPC.UpdateHeadlessTarget/ZombieRanged/CanSeeTarget (ditto)
         Hooks.WorldStateDetours.TryInstall(); // native detours on InteractionObject.ToggleDoor/UnlockDoor/SetState (ditto)

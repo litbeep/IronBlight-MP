@@ -158,6 +158,7 @@ namespace IronBlightMP.Net
                 {
                     MelonLogger.Msg("[steam] host connection lost");
                     IronBlightMP.Sync.PlayerSync.RemovePeer(0);
+                    CoopNet.ResetMyPlayerId(); IronBlightMP.Sync.EnemySync.OnDisconnected();
                     _running = false;
                 }
             }
@@ -203,6 +204,13 @@ namespace IronBlightMP.Net
             return true;
         }
 
+        public static void HostLeft()
+        {
+            if (_isHost || !_running) return;
+            try { SteamNetworkingSockets.Internal.CloseConnection(_clientConn, 0, "host left", false); } catch { }
+            _running = false;
+        }
+
         public static void Stop()
         {
             try
@@ -245,6 +253,7 @@ namespace IronBlightMP.Net
             w.Put(1);
             w.Put("welcome from host");
             Send(connection, w.CopyData(), true);
+            Sync.EnemyHost.WantFullRoster();
         }
 
         private static void OnBytes(Connection connection, byte[] bytes)

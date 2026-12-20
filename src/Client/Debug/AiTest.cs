@@ -25,7 +25,7 @@ namespace IronBlightMP.Debugging
     /// Dev-only loopback TCP command server (IBMP_AITEST_PORT) for deterministic AI and co-op testing.
     /// Runs strictly on the Unity main thread inside Tick(); inert when IBMP_AITEST_PORT is unset.
     /// </summary>
-    internal static unsafe class AiTest
+    internal static unsafe partial class AiTest
     {
         private static readonly int Port = ParsePort();
         private const int MaxClientBuffer = 65536;
@@ -187,12 +187,36 @@ namespace IronBlightMP.Debugging
             ("key", "key name=<Key> down=0|1", CmdKey),
             ("keys", "keys [release=1]", CmdKeys),
             ("see", "see id=<id>", CmdSee),
+            ("gun", "gun [ready=1] [damage=N]", CmdGun),
+            ("gibs", "gibs [mark=1]", CmdGibs),
+            ("animspeed", "animspeed id=<id> [v=N]", CmdAnimSpeed),
+            ("freeze", "freeze ms=N  (stall this instance's main thread; its network threads keep running)", a => { int ms = (int)a.Float("ms", 1000f); System.Threading.Thread.Sleep(ms); return new Dictionary<string, object> { ["ms"] = ms }; }),
+            ("difficulty", "difficulty [v=N]  (this player's flags, 1 easy 2 hardcore; and the host's as last received)", CmdDifficulty),
+            ("hp", "hp id=<id> v=N  (host: set health, so an arm burst can leave it alive)", CmdHp),
+            ("gibinfo", "gibinfo id=<id>", CmdGibInfo),
+            ("aim", "aim id=<id> part=head|larm|rarm|body", CmdAim),
             ("scene", "scene name=<sceneName>", CmdScene),
             ("nofollow", "nofollow on=0|1  (stay in a different scene from the teammate)", CmdNoFollow),
             ("scenes", "scenes  (build-index scene paths)", CmdScenes),
             ("mark", "mark text=\"...\"", CmdMark),
             ("events", "events [since=<seq>] [id=<prefix>] [max=200]", CmdEvents),
             ("trace", "trace on=1 [hz=10] [file=path] | on=0", CmdTrace),
+            ("npcdump", "npcdump id=<id>  (structure: animator, rig, renderers, rigidbodies, gib fields)", CmdNpcDump),
+            ("parts", "parts id=<id>  (every child transform: active, renderer enabled, rb, position)", CmdParts),
+            ("snapobjs", "snapobjs  (remember every live transform id)", CmdSnapObjs),
+            ("newobjs", "newobjs [near=x,y,z] [radius=N]  (transforms created since snapobjs)", CmdNewObjs),
+            ("rec", "rec on=1 [ids=a,b|all=1] [hz=0] [file=path] | on=0  (per-frame enemy recorder: pose, animator, bones)", CmdRec),
+            ("explosives", "explosives [go=<index>]  (list ExplosionPushForce objects; go= triggers Explode())", CmdExplosives),
+            ("netsim", "netsim [on=0|1] [min=ms] [max=ms] [loss=pct]  (LiteNetLib receive-side latency/jitter/loss)", CmdNetSim),
+            ("corpses", "corpses  (every NPC: dead, DeathAnim, root pose, key bone positions)", CmdCorpses),
+            ("killall", "killall  (host: Die(false,true,true) on every living NPC)", CmdKillAll),
+            ("fakedeath", "fakedeath id=<id>  (host: NPC.FakeDeath)", CmdFakeDeath),
+            ("respawn", "respawn id=<id>  (host: its spawner makes a new one)", CmdRespawn),
+            ("adopt", "adopt id=<id> spawner=<id>  (link a half-spawned enemy to its spawner; run on both peers)", CmdAdopt),
+            ("friends", "friends  (all-friends-dead triggers and what they switch)", CmdFriends),
+            ("nudge", "nudge id=<id> [dycm=] [yaw=]  (move an NPC root)", CmdNudge),
+            ("enemystats", "enemystats [reset=1]  (enemy sync counters)", CmdEnemyStats),
+            ("emdie", "emdie id=<id> mode=damage|die [amount=N]  (kill, record method)", CmdEmDie),
             ("help", "help", CmdHelp),
         };
 
@@ -253,10 +277,19 @@ namespace IronBlightMP.Debugging
             catch (Exception e) { MelonLogger.Warning("[aitest] tick error: " + e.Message); }
         }
 
+        public static void LateTick()
+        {
+            if (_listener != null && UnityEngine.Time.unscaledDeltaTime > 2f) MelonLoader.MelonLogger.Msg($"[aitest] main thread stalled {UnityEngine.Time.unscaledDeltaTime:0.0}s");
+            if (Port == 0 || _failed) return;
+            try { EnemyRec.Tick(); }
+            catch (Exception e) { MelonLogger.Warning("[aitest] rec tick error: " + e.Message); }
+        }
+
         public static void Stop()
         {
             if (Port == 0) return;
             try { CloseTrace(); } catch { }
+            try { EnemyRec.Stop(); } catch { }
             try { ReleaseAllHeldKeys(); } catch { }
             for (int i = _clients.Count - 1; i >= 0; i--) DropClient(i);
             try { _listener?.Stop(); } catch { }
@@ -1259,6 +1292,9 @@ namespace IronBlightMP.Debugging
         private static Dictionary<string, object> CmdScene(Args args)
         {
             string name = args.ReqStr("name");
+            // Loading the Tutorial scene deletes the owner's save slots (the save folder is shared with the real install).
+            if (name.IndexOf("Tutorial", StringComparison.OrdinalIgnoreCase) >= 0 && Environment.GetEnvironmentVariable("IBMP_ALLOW_TUTORIAL") != "1")
+                throw new Exception("refused: the Tutorial scene deletes save slots; set IBMP_ALLOW_TUTORIAL=1 to force");
             var mm = MainMenu.instance;
             if (mm != null) mm.OnLoadLevel(name); else UnitySceneManager.LoadScene(name);
             return new Dictionary<string, object> { ["scene"] = name };

@@ -22,6 +22,7 @@ namespace IronBlightMP.Sync
         {
             // Suppress shooting when clicking inside the debug menu
             if (Debugging.DebugMenu.IsOpen) return false;
+            Hooks.GibDetours.SwapDifficulty();
             return true;
         }
 
@@ -84,7 +85,8 @@ namespace IronBlightMP.Sync
                             // draws local blood via its own path (which never calls the SpawnWallBloodDecal we
                             // patch), so replicate blood splatters to peers WITHOUT re-spawning locally.
                             bool isFlesh = (surf != null && surf.surfaceType == Surface.Type.flesh) || dmg != null;
-                            if (isFlesh)
+                            if (isFlesh && col.GetComponentInParent<NPC>() != null) { }   // enemy blood: GibSync sends what the game placed
+                            else if (isFlesh)
                             {
                                 MelonLogger.Msg($"[decal] broadcast NPC blood splatter: '{col.name}' at {hit.point}");
                                 DecalSync.SpawnBloodSplatterDecals(hit.point, ray.direction, broadcast: true, spawnLocal: false);

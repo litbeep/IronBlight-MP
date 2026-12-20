@@ -200,6 +200,7 @@ namespace IronBlightMP.Hooks
             catch (Exception e) { MelonLogger.Error("[combat] DamageableObject.HandleTakeDamage threw: " + e); }
             if (runOriginal && _dmgOrig != null)
                 _dmgOrig(self, damage, penetrationFactor, isFirst, isPositionalShake, isNonRandom, isMelee, isSilenced, methodInfo);
+            if (isMelee != 0) GibDetours.ReseedMelee();   // bench only: right before the game's burst roll
         }
 
         private static IntPtr ExpDetour(IntPtr self, IntPtr posPtr, IntPtr rotPtr, IntPtr methodInfo)
@@ -230,9 +231,8 @@ namespace IronBlightMP.Hooks
 
         private static void WallBloodDetour(IntPtr self, IntPtr position, IntPtr normal, IntPtr mi)
         {
-            try { Sync.GunHandler_SpawnWallBloodDecal_Patch.HandleSpawnWallBloodDecal(ReadV3(position), ReadV3(normal)); }
-            catch (Exception e) { MelonLogger.Error("[decal] SpawnWallBloodDecal shim threw: " + e); }
-            if (_wbOrig != null) _wbOrig(self, position, normal, mi); // always run vanilla
+            // the decal the game places here (not a fresh roll) is what the others get
+            GibDetours.Capture(() => _wbOrig?.Invoke(self, position, normal, mi));
         }
     }
 }

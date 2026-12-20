@@ -19,20 +19,24 @@ namespace IronBlightMP.Sync
 {
     internal static class EnemySync
     {
-        private static readonly int HashMoveSpeed = Animator.StringToHash("MoveSpeed");
-        private static readonly int HashIsAttacking = Animator.StringToHash("IsAttacking");
-        private static readonly int HashIsAttackingDoor = Animator.StringToHash("IsAttackingDoor");
+        private static readonly int HashDeathAnim = Animator.StringToHash("DeathAnim");
+
+        private sealed class DeathEv
+        {
+            public double Ms; public byte Clip; public Vector3 Pos; public Quaternion Rot; public byte Flags; public float Health;   // 0 when learned from a settled corpse
+        }
+        private sealed class Corpse
+        {
+            public byte Clip; public Vector3 Pos; public Quaternion Rot; public int Hash; public float Norm; public byte Layer; public byte IdleAnim; public float Health;
+        }
 
         private sealed class Mirror
         {
+            public string Guid;
             public NPC Npc;
-            public Vector3 TargetPos;
-            public float TargetYaw;
-            public float AnimSpeed;
-            public bool IsAttacking;
-            public bool IsAttackingDoor;
-            public bool Dead;
-            // Host-authoritative state (appended to NpcTransform). NaN / -1 / -2 = unknown: change nothing.
+            public readonly SampleBuffer Buf = new SampleBuffer();
+            public readonly AnimMirror Anim = new AnimMirror();
+            // Host-authoritative state (latest batch). NaN / -1 / -2 = unknown: change nothing.
             public float Health = float.NaN;
             public int Alert = -1;          // 0 / 1
             public int Target = -2;         // -1 none, 0 host, 1+ client id
@@ -40,14 +44,37 @@ namespace IronBlightMP.Sync
             // back when the client is alone in a scene.
             public bool Held;
             public bool AgentWas, RbWas;
-            // Nothing more to do for this guid: the local copy is already dead (late join / killed while alone), so
-            // it is never moved, held or searched for again.
-            public bool Settled;
+            // Nothing more to do for this guid for the rest of the scene: it is a settled corpse that matches the
+            // host, or a corpse killed here while the host's copy lives (left alone).
+            public bool Final;
+            public DeathEv Death;           // host says it died (event received); played when the timeline reaches it
+            public bool DieIssued;          // we ran the game's Die() (once, never retried) or the copy was already dead
+            public Corpse Corpse;           // settled corpse pose from the host (settled event or roster)
+            public double StateMs;           // host time of the health / alert / target values
+            public double NextResolve;
+            public int ResolveTries;
+            public bool Applied, Executed;       // corpse pose applied / Die() already run by us (never twice)
+            public double VerifyUntil, NextVerify; // the pose is re-asserted for a few seconds (NPC.Start may run Die() after us)
         }
 
+        private static readonly bool EnemyHost_Verbose = System.Environment.GetEnvironmentVariable("IBMP_ENEMY_VERBOSE") == "1";
         private static readonly Dictionary<string, Mirror> _mirrors = new Dictionary<string, Mirror>();
+        private static readonly Dictionary<int, Mirror> _byNpc = new Dictionary<int, Mirror>();      // NPC instance id -> mirror
+        private static readonly Dictionary<int, byte> _forcedClip = new Dictionary<int, byte>();     // NPC instance id -> clip to impose after AnimateDeath
+        private static readonly Dictionary<ushort, string> _byId = new Dictionary<ushort, string>();
+        private static byte _epoch;
+        private static bool _wasApart;
+        private static bool _needRoster = true;
+        private static double _lastRosterReq;
         private static float _lastSend;
-        private const float SendInterval = 1f / 15f; // ~15 Hz
+        private const float SendInterval = 1f / 20f; // 20 Hz target; the real rate is bounded by the frame rate
+
+        // client stats (bench: `enemystats`)
+        public static long RxBatches, RxStale, RxNoEpoch, RxUnknownId, RxDeaths, RxSettled, RxRoster, RxEntries;
+        public static string ClientStatsLine => $"rxBatches={RxBatches} stale={RxStale} unknownId={RxUnknownId} noEpoch={RxNoEpoch} entries={RxEntries} deaths={RxDeaths} settled={RxSettled} roster={RxRoster} " +
+            $"delayMs={EnemyTimeline.DelayMs} offset={EnemyTimeline.AppliedOffset:F1} latencySteps={EnemyTimeline.LatencySteps} mirrors={_mirrors.Count}";
+
+        private static readonly Dictionary<int, string> _spawnerGuidCache = new Dictionary<int, string>();
 
         /// <summary>
         /// Safely resolves a stable GUID for an NPCSpawner. Falls back to deterministic
@@ -56,6 +83,9 @@ namespace IronBlightMP.Sync
         public static string GetSpawnerGuid(NPCSpawner spawner)
         {
             if (spawner == null) return null;
+            int sid = 0;
+            try { sid = spawner.GetInstanceID(); if (_spawnerGuidCache.TryGetValue(sid, out var cached)) return cached; } catch { }
+            string result = null;
             try
             {
                 var oss = spawner.objectStateSave
@@ -65,78 +95,110 @@ namespace IronBlightMP.Sync
                 if (oss != null)
                 {
                     string g = oss.GetGuid();
-                    if (!string.IsNullOrEmpty(g)) return g;
+                    if (!string.IsNullOrEmpty(g)) result = g;
                 }
-                string guid = spawner.GetGUID();
-                if (!string.IsNullOrEmpty(guid)) return guid;
+                if (result == null)
+                {
+                    string guid = spawner.GetGUID();
+                    if (!string.IsNullOrEmpty(guid)) result = guid;
+                }
             }
             catch
             {
                 // Ignore NRE from vanilla GetGUID() when objectStateSave is unassigned
             }
-
-            var t = spawner.transform;
-            return $"{spawner.gameObject.name}_{t.position.x:F1}_{t.position.y:F1}_{t.position.z:F1}";
+            if (result == null)
+            {
+                var t = spawner.transform;
+                result = $"{spawner.gameObject.name}_{t.position.x:F1}_{t.position.y:F1}_{t.position.z:F1}";
+            }
+            if (sid != 0) _spawnerGuidCache[sid] = result;
+            return result;
         }
 
-        // ---- Host: broadcast every live NPC's transform ----
+        private static readonly Dictionary<int, string> _standaloneGuidCache = new Dictionary<int, string>();
+
+        /// <summary>GUID for any NPC: its spawner's, else (wave / standalone NPCs, no spawner) its ObjectStateSave GUID.
+        /// kind: 0 spawner NPC, 1 standalone.</summary>
+        public static string GetNpcGuid(NPC npc, out byte kind)
+        {
+            kind = 0;
+            if (npc == null) return null;
+            try
+            {
+                if (npc.spawner != null) return GetSpawnerGuid(npc.spawner);
+                kind = 1;
+                int id = npc.GetInstanceID();
+                if (_standaloneGuidCache.TryGetValue(id, out var g)) return g;
+                var oss = npc.GetComponent<ObjectStateSave>() ?? npc.GetComponentInParent<ObjectStateSave>();
+                g = oss != null ? oss.GetGuid() : null;
+                if (string.IsNullOrEmpty(g)) g = null;
+                _standaloneGuidCache[id] = g;
+                return g;
+            }
+            catch { return null; }
+        }
+
+        // ---- Host: batched snapshots ----
 
         private static readonly HashSet<int> _sentThisTick = new HashSet<int>();
+        private static readonly HashSet<string> _guidsThisTick = new HashSet<string>();
 
         public static void HostTick()
         {
             if (!CoopNet.IsHost) return;
-            if (Time.time - _lastSend < SendInterval) return;
-            _lastSend = Time.time;
+            EnemyHost.SampleAnims();
+            if (Time.time < _lastSend + SendInterval) return;
+            // carry the remainder, so the average rate is the target even when frames are long (30 fps gives 20 Hz, not 15)
+            _lastSend = Mathf.Max(_lastSend + SendInterval, Time.time - SendInterval);
             PlayerSync.AuditEnemyMasks();
 
             var mgr = NPCManager.instance;
             if (mgr == null) return;
 
-            _sentThisTick.Clear();
-
-            // 1. Spawners list (catches both initial and dynamically spawned enemies)
-            var spawners = mgr.npcSpawnersWithInactive ?? mgr.npcSpawners;
-            if (spawners != null)
+            _sentThisTick.Clear(); _guidsThisTick.Clear();
+            EnemyHost.BeginTick();
+            try
             {
-                for (int i = 0; i < spawners.Count; i++)
+                // 1. Spawners list (catches both initial and dynamically spawned enemies)
+                var spawners = mgr.npcSpawnersWithInactive ?? mgr.npcSpawners;
+                if (spawners != null)
                 {
-                    var s = spawners[i];
-                    if (s == null || s.npcInstance == null) continue;
-                    var npc = s.npcInstance;
-                    _sentThisTick.Add(npc.GetInstanceID());
+                    for (int i = 0; i < spawners.Count; i++)
+                    {
+                        var s = spawners[i];
+                        if (s == null || s.npcInstance == null) continue;
+                        var npc = s.npcInstance;
+                        try
+                        {
+                            _sentThisTick.Add(npc.GetInstanceID());
+                            string guid = GetSpawnerGuid(s);
+                            if (string.IsNullOrEmpty(guid) || !_guidsThisTick.Add(guid)) continue;
+                            EnemyHost.Add(npc, guid, 0, npc.GetIsDead() ? -1 : TargetPlayerId(npc));
+                        }
+                        catch (System.Exception e) { MelonLogger.Warning("[enemy] snapshot of one enemy threw: " + e.Message); }
+                    }
+                }
 
-                    string guid = GetSpawnerGuid(s);
-                    if (string.IsNullOrEmpty(guid)) continue;
-
-                    SendOne(guid, npc);
+                // 2. npcs list (non-spawner / standalone NPCs, and any NPC whose spawner list entry is missing)
+                var list = mgr.npcs;
+                if (list != null)
+                {
+                    for (int i = 0; i < list.Count; i++)
+                    {
+                        var npc = list[i];
+                        if (npc == null || _sentThisTick.Contains(npc.GetInstanceID())) continue;
+                        try
+                        {
+                            string guid = GetNpcGuid(npc, out byte kind);
+                            if (string.IsNullOrEmpty(guid) || !_guidsThisTick.Add(guid)) continue;
+                            EnemyHost.Add(npc, guid, kind, npc.GetIsDead() ? -1 : TargetPlayerId(npc));
+                        }
+                        catch (System.Exception e) { MelonLogger.Warning("[enemy] snapshot of one enemy threw: " + e.Message); }
+                    }
                 }
             }
-
-            // 2. npcs list (catches any non-spawner or standalone NPCs)
-            var list = mgr.npcs;
-            if (list != null)
-            {
-                for (int i = 0; i < list.Count; i++)
-                {
-                    var npc = list[i];
-                    if (npc == null || _sentThisTick.Contains(npc.GetInstanceID())) continue;
-
-                    string guid = null;
-                    if (npc.spawner != null)
-                    {
-                        guid = GetSpawnerGuid(npc.spawner);
-                    }
-                    else
-                    {
-                        var oss = npc.GetComponent<ObjectStateSave>() ?? npc.GetComponentInParent<ObjectStateSave>();
-                        if (oss != null) guid = oss.GetGuid();
-                    }
-                    if (string.IsNullOrEmpty(guid)) continue;
-
-                    SendOne(guid, npc);
-                }
-            }
+            finally { EnemyHost.EndTick(); }
         }
 
         // Target as a player id: -1 none, 0 the host, 1+ the client's id from Welcome.
@@ -149,80 +211,421 @@ namespace IronBlightMP.Sync
             return -1;
         }
 
-        private static void SendOne(string guid, NPC npc)
+        // ---- Client: packet handlers ----
+
+        private static Mirror GetMirror(string guid)
         {
-            var t = npc.transform;
-            bool dead = npc.GetIsDead();
-            CoopNet.SendNpcTransform(guid, t.position.x, t.position.y, t.position.z, t.eulerAngles.y, dead,
-                                     npc.animationMoveSpeed, npc.isAttackingPlayer, npc.isAttackingDoor,
-                                     npc.health, !dead && npc.IsAlert, dead ? -1 : TargetPlayerId(npc));
+            if (!_mirrors.TryGetValue(guid, out var m)) { m = new Mirror { Guid = guid }; _mirrors[guid] = m; }
+            return m;
         }
 
-        // ---- Client: apply host state (spawn on first sight, drive transform, mirror death) ----
+        private static void RequestRoster()
+        {
+            double now = HostClock.NowD;
+            if (now - _lastRosterReq < 1000.0) return;
+            _lastRosterReq = now;
+            CoopNet.SendNpcRosterRequest();
+        }
 
-        public static void ApplyRemote(string guid, float x, float y, float z, float yaw, bool dead, float animSpeed = 0f, bool isAttacking = false, bool isAttackingDoor = false,
-                                        float health = float.NaN, int alert = -1, int target = -2)
+        private static Corpse ReadCorpse(LiteNetLib.Utils.NetDataReader r)
+        {
+            var c = new Corpse();
+            c.Clip = r.GetByte();
+            c.Pos = new Vector3(r.GetFloat(), r.GetFloat(), r.GetFloat());
+            c.Rot = new Quaternion(r.GetFloat(), r.GetFloat(), r.GetFloat(), r.GetFloat());
+            c.Hash = r.GetInt(); c.Norm = r.GetFloat(); c.Layer = r.GetByte(); c.IdleAnim = r.GetByte(); c.Health = r.GetFloat();
+            return c;
+        }
+
+        private static void NewEpoch(byte epoch)
+        {
+            _epoch = epoch; _byId.Clear(); EnemyTimeline.Reset();
+            foreach (var mm in _mirrors.Values) { mm.Buf.Clear(); mm.StateMs = 0; mm.Anim.Clear(); }
+        }
+
+        public static void OnRoster(LiteNetLib.Utils.NetDataReader r)
+        {
+            if (!CoopNet.IsClient || Alone) return;
+            RxRoster++;
+            byte epoch = r.GetByte();
+            GibSync.HostDifficulty = r.GetByte();
+            if (epoch != _epoch) NewEpoch(epoch);
+            int n = r.GetByte();
+            for (int i = 0; i < n; i++)
+            {
+                ushort id = r.GetUShort(); string guid = r.GetString(); r.GetByte();
+                byte missing = r.GetByte();               // burst parts
+                byte life = r.GetByte();                 // 0 alive, 1 settled corpse, 2 dying
+                Corpse c = life == 1 ? ReadCorpse(r) : null;
+                _byId[id] = guid;
+                var m = GetMirror(guid);
+                if (life == 0 && m.Death != null) Respawned(m);
+                if (missing != 0) GibSync.ApplyMissing(guid, ResolveNpc(guid, false), missing);
+                if (c != null) { SetCorpse(m, c); if (m.Death == null) m.Death = new DeathEv { Ms = 0, Clip = c.Clip, Pos = c.Pos, Rot = c.Rot, Flags = 3 }; }
+            }
+        }
+
+        // The host declared this enemy dead earlier and now lists it alive: its spawner made a new one. Follow that one;
+        // the old corpse stays as it is.
+        private static void Respawned(Mirror m)
+        {
+            var sp = FindSpawner(m.Guid);
+            GibSync.Forget(m.Guid);
+            NPC fresh = null;
+            if (sp != null && (sp.npcInstance == null || sp.npcInstance.GetIsDead()))
+            {
+                try { fresh = SpawnAlive(sp); }
+                catch (System.Exception e) { MelonLogger.Warning("[enemy] respawn mirror threw: " + e.Message); }
+            }
+            if (m.Npc != null) _byNpc.Remove(m.Npc.GetInstanceID());
+            m.Npc = null; m.Death = null; m.Corpse = null;
+            m.Final = m.DieIssued = m.Applied = m.Executed = m.Held = false;
+            m.Health = float.NaN; m.Alert = -1; m.Target = -2; m.ResolveTries = 0; m.NextResolve = 0;
+            m.Buf.Clear(); m.Anim.Clear(); m.StateMs = 0;
+            if (fresh != null) { m.Npc = fresh; _byNpc[fresh.GetInstanceID()] = m; }
+            MelonLogger.Msg($"[enemy] {m.Guid}: respawned on the host");
+        }
+
+        /// <summary>A new living NPC from a spawner whose last one died: Die() leaves the spawner marked dead.</summary>
+        internal static NPC SpawnAlive(NPCSpawner sp)
+        {
+            sp.npcInstance = null; sp.isSpawned = false; sp.isStartDead = false;
+            if (sp.npcHealth <= 0f) sp.npcHealth = 100f;
+            var fresh = sp.SpawnNPC();
+            if (fresh != null) { sp.npcInstance = fresh; sp.isSpawned = true; }
+            return fresh;
+        }
+
+        public static void OnRosterRequest()
+        {
+            if (CoopNet.IsHost) { EnemyHost.WantFullRoster(); GibSync.ResendRested(); }
+        }
+
+        public static void OnSnapshot(LiteNetLib.Utils.NetDataReader r)
+        {
+            if (!CoopNet.IsClient || Alone) return;
+            byte epoch = r.GetByte(); uint seq = r.GetUInt(); uint hostMs = r.GetUInt(); byte part = r.GetByte(); int count = r.GetByte();
+            if (epoch != _epoch) { if (_epoch == 0) RxNoEpoch++; else RxUnknownId++; RequestRoster(); return; }
+            double now = HostClock.NowD;
+            if (!EnemyTimeline.OnBatch(hostMs, seq, part, now, out double ms)) { RxStale++; return; }
+            RxBatches++;
+            bool missing = false;
+            for (int i = 0; i < count; i++)
+            {
+                if (r.AvailableBytes < 24) break;
+                ushort id = r.GetUShort();
+                float x = r.GetFloat(), y = r.GetFloat(), z = r.GetFloat();
+                float yaw = r.GetUShort() * (360f / 65536f);
+                float speed = r.GetUShort() / 1000f;
+                byte flags = r.GetByte(); sbyte target = r.GetSByte(); float health = r.GetFloat();
+                Quaternion rot = Quaternion.identity; bool hasRot = (flags & EnemyHost.FlagRot) != 0;
+                if (hasRot && r.AvailableBytes < 16) break;
+                if (hasRot) rot = new Quaternion(r.GetFloat(), r.GetFloat(), r.GetFloat(), r.GetFloat());
+                int extLen = 0;
+                if ((flags & EnemyHost.FlagExt) != 0)
+                {
+                    if (r.AvailableBytes < 1) break;
+                    extLen = r.GetByte();
+                    if (r.AvailableBytes < extLen) break;
+                }
+                RxEntries++;
+                if (!_byId.TryGetValue(id, out string guid)) { if (extLen > 0) r.SkipBytes(extLen); missing = true; continue; }
+                var m = GetMirror(guid);
+                if (m.Final) { if (extLen > 0) r.SkipBytes(extLen); continue; }
+                var anim = extLen > 0 ? m.Anim.Read(r, extLen, ms) : default;
+                m.Buf.Add(new EnemySample { Ms = ms, Pos = new Vector3(x, y, z), Yaw = yaw, Rot = rot, HasRot = hasRot, Speed = speed, Flags = flags, Anim = anim });
+                if ((flags & EnemyHost.FlagDying) == 0 && ms >= m.StateMs)
+                {
+                    m.StateMs = ms;
+                    m.Health = health; m.Alert = (flags & EnemyHost.FlagAlert) != 0 ? 1 : 0; m.Target = target;
+                }
+            }
+            if (missing) { RxUnknownId++; RequestRoster(); }
+        }
+
+        public static void OnDeath(LiteNetLib.Utils.NetDataReader r)
+        {
+            if (!CoopNet.IsClient || Alone) return;
+            RxDeaths++;
+            byte epoch = r.GetByte(); ushort id = r.GetUShort(); string guid = r.GetString(); uint hostMs = r.GetUInt(); byte clip = r.GetByte();
+            var pos = new Vector3(r.GetFloat(), r.GetFloat(), r.GetFloat());
+            var rot = new Quaternion(r.GetFloat(), r.GetFloat(), r.GetFloat(), r.GetFloat());
+            byte flags = r.GetByte(); float health = r.GetFloat();
+            if (epoch != _epoch) NewEpoch(epoch);
+            _byId[id] = guid;
+            var m = GetMirror(guid);
+            if (m.Death != null && m.Death.Ms > 0) return; // already known
+            double ms = EnemyTimeline.HaveBatch ? EnemyTimeline.Unwrap(hostMs) : hostMs;
+            m.Death = new DeathEv { Ms = ms, Clip = clip, Pos = pos, Rot = rot, Flags = flags, Health = health };
+            // the death instant is the last sample of the live movement: the enemy dies exactly where its movement ended
+            m.Buf.Add(new EnemySample { Ms = ms, Pos = pos, Yaw = rot.eulerAngles.y, Rot = rot, HasRot = true, Speed = 0f, Flags = EnemyHost.FlagDying | EnemyHost.FlagRot, Death = true });
+        }
+
+        // A new or changed final pose from the host: apply it (again).
+        private static void SetCorpse(Mirror m, Corpse c)
+        {
+            var old = m.Corpse;
+            m.Corpse = c;
+            if (old != null && ((old.Pos - c.Pos).sqrMagnitude > 0.005f * 0.005f || Quaternion.Angle(old.Rot, c.Rot) > 0.5f || old.Layer != c.Layer || old.Health != c.Health))
+            { m.Final = false; m.Applied = false; }
+        }
+
+        public static void OnSettled(LiteNetLib.Utils.NetDataReader r)
+        {
+            if (!CoopNet.IsClient || Alone) return;
+            RxSettled++;
+            byte epoch = r.GetByte(); ushort id = r.GetUShort(); string guid = r.GetString();
+            var c = ReadCorpse(r);
+            if (epoch != _epoch) NewEpoch(epoch);
+            _byId[id] = guid;
+            var m = GetMirror(guid);
+            SetCorpse(m, c);
+            if (m.Death == null) m.Death = new DeathEv { Ms = 0, Clip = c.Clip, Pos = c.Pos, Rot = c.Rot, Flags = 3 };
+        }
+
+        // ---- Client: play the timeline ----
+
+        /// <summary>Move mirrored NPCs along the host timeline. Call every frame (client).</summary>
+        /// <summary>Client: nothing drives the enemies right now (other scene, or no connection), so the game runs them.</summary>
+        internal static bool Alone => SceneSync.Apart || !CoopNet.HasPeer;
+
+        public static void UpdateMirrors()
         {
             if (!CoopNet.IsClient) return;
-            if (SceneSync.Apart) return; // host's enemies belong to the host's scene, not ours
-
-            Mirror m;
-            if (!_mirrors.TryGetValue(guid, out m))
+            if (Alone) { _wasApart = true; ReleaseMirrors(); return; } // alone in a scene: our own enemies run their own AI
+            if (_wasApart)
             {
-                m = new Mirror();
-                _mirrors[guid] = m;
+                _wasApart = false;
+                EnemyTimeline.Reset(); _byId.Clear(); _epoch = 0;
+                foreach (var mm in _mirrors.Values) { mm.Buf.Clear(); mm.Anim.Clear(); mm.StateMs = 0; }
+                RequestRoster();
             }
-            if (m.Settled) return;
-            m.TargetPos = new Vector3(x, y, z);
-            m.TargetYaw = yaw;
-            m.AnimSpeed = animSpeed;
-            m.IsAttacking = isAttacking;
-            m.IsAttackingDoor = isAttackingDoor;
-            if (!float.IsNaN(health)) m.Health = health;
-            if (alert >= 0) m.Alert = alert;
-            if (target != -2) m.Target = target;
-
-            // Resolve (or lazily spawn) the local NPC for this spawner.
-            if (m.Npc == null && !dead)
-                m.Npc = ResolveOrSpawn(guid, m.TargetPos);
-            // Dead on the host but alive here (late joiner, copy built before the kill): resolve the existing
-            // copy WITHOUT spawning anything, so the death below applies to it.
-            if (m.Npc == null && dead)
+            double now = HostClock.NowD;
+            // a level where every enemy is a settled corpse sends no snapshots, so ask once
+            if (_needRoster && CoopNet.HasPeer) { _needRoster = false; RequestRoster(); }
+            bool valid = EnemyTimeline.Valid;
+            double R = valid ? EnemyTimeline.RenderHostMs(now) : 0;
+            foreach (var m in _mirrors.Values)
             {
-                var sp = FindSpawner(guid);
-                var existing = sp != null ? sp.npcInstance : null;
-                if (existing != null && !existing.GetIsDead()) m.Npc = existing;
-                else { m.Settled = true; m.Dead = true; return; } // dead here too (or nothing to kill): done for good
+                if (m.Final) continue;
+                try { UpdateOne(m, now, R, valid); }
+                catch (System.Exception e) { MelonLogger.Warning("[enemy] mirror update threw: " + e.Message); }
             }
+        }
 
-            if (m.Npc == null) return;
+        private static readonly List<int> _gone = new List<int>();
+        private static void PruneDestroyed()
+        {
+            _gone.Clear();
+            foreach (var kv in _byNpc) if (kv.Value.Npc == null) _gone.Add(kv.Key);
+            foreach (var k in _gone) _byNpc.Remove(k);
+        }
 
-            // The local copy is already a corpse (killed while the client was alone). The host decides what is real,
-            // but a corpse cannot be revived or dragged around: leave it where it is and stop touching it. If the
-            // host's copy is still alive it simply is not shown on this client until the next scene load.
-            if (m.Npc.GetIsDead() && !m.Dead)
+        private static void UpdateOne(Mirror m, double now, double R, bool valid)
+        {
+            // 1. make sure we have the local copy
+            if (m.Npc == null)
             {
-                m.Settled = true; m.Dead = true;
-                if (!dead) MelonLogger.Msg($"[enemy] {guid}: local copy is dead but the host's is alive; leaving the corpse, not mirrored until the next scene load");
+                if (now < m.NextResolve) return;
+                bool hostAlive = m.Death == null;
+                if (hostAlive && m.Buf.S.Count == 0) return;
+                m.NextResolve = now + 500.0;
+                m.Npc = ResolveNpc(m.Guid, hostAlive);
+                if (m.Npc == null)
+                {
+                    // dead on the host and no local copy (yet): the level may still be spawning it. Give up after ~2 min.
+                    if (m.Death != null && ++m.ResolveTries > 240) m.Final = true;
+                    return;
+                }
+                PruneDestroyed();
+                _byNpc[m.Npc.GetInstanceID()] = m;
+            }
+            var npc = m.Npc;
+            if (npc == null) { m.Npc = null; return; }   // destroyed under us
+
+            if (m.Applied)
+            {
+                if (now >= m.VerifyUntil) { m.Final = true; return; }
+                if (now < m.NextVerify) return;
+                m.NextVerify = now + 250.0;
+                ApplyCorpse(m);
                 return;
             }
 
-            if (!dead && !m.Dead && !m.Held) { Hold(m); Puppetize(m.Npc, m.TargetPos); }
+            bool localDead = npc.GetIsDead();
 
-            // Mirror death once.
-            if (dead && !m.Dead)
+            // 2. a corpse here that was not made by the host's death event (start-dead, killed while alone)
+            if (localDead && !m.DieIssued)
             {
-                m.Dead = true;
-                Release(m, false); // the dying copy keeps whatever the game does to it; just drop our bookkeeping
-                try { m.Npc.IsAlert = false; } catch { }   // a dead enemy is not alert (host sent alert=false too)
-                // Snap to the host's death position first — UpdateMirrors stops driving a dead
-                // mirror, so without this it would freeze wherever its interpolation had lagged to,
-                // dropping the corpse in a different spot than on the host.
-                m.Npc.transform.position = m.TargetPos;
-                m.Npc.transform.rotation = Quaternion.Euler(0f, m.TargetYaw, 0f);
-                try { if (!m.Npc.GetIsDead()) m.Npc.Die(); }
-                catch (System.Exception e) { LogDieFailure(guid, m.Npc, e); }
+                if (m.Corpse != null) { m.DieIssued = true; ApplyCorpse(m); return; }       // match the host's final pose
+                if (m.Death != null) { m.DieIssued = true; PoseDeath(m, npc); return; }     // the settled event finishes the job
+                if (m.Buf.S.Count > 0) { m.Final = true; m.Held = false; MelonLogger.Msg($"[enemy] {m.Guid}: local copy is dead but the host's is alive; leaving the corpse"); }
+                return;
             }
+
+            // 3. the host's death, on the timeline
+            if (m.Death != null && !m.DieIssued)
+            {
+                bool due = m.Death.Ms <= 0 || (valid && R >= m.Death.Ms) || m.Corpse != null;
+                if (due) ExecuteDeath(m, npc);
+                else if (!valid) return;
+            }
+
+            if (m.DieIssued)
+            {
+                // dying: follow the host's corpse until it is settled, then pin the final pose
+                if (m.Corpse != null) { ApplyCorpse(m); return; }
+                if (valid && m.Buf.Eval(R, out var d))
+                {
+                    var tr = npc.transform; tr.position = d.Pos;
+                    tr.rotation = d.HasRot ? d.Rot : Quaternion.Euler(0f, d.Yaw, 0f);
+                    m.Buf.Trim(R);
+                }
+                return;
+            }
+
+            if (!valid) return;
+            // 4. alive: play the timeline
+            if (!m.Buf.Eval(R, out var s)) return;
+            if (!m.Held) { Hold(m); Puppetize(npc, s.Pos); }
+            ApplyHostState(m);
+            var t = npc.transform;
+            t.position = s.Pos;
+            t.rotation = Quaternion.Euler(0f, s.Yaw, 0f);
+            m.Buf.Trim(R);
+            npc.animationMoveSpeed = s.Speed;
+            var anim = npc.animator != null ? npc.animator : npc.GetComponentInChildren<Animator>(true);
+            if (anim != null)
+            {
+                anim.applyRootMotion = false;
+                anim.SetFloat(AnimWire.HashMoveSpeed, s.Speed);
+            }
+            // the client's own hits and kicks start pushback coroutines that would fight the host's position
+            if (npc.pushbackRoutine != null) { npc.StopCoroutine(npc.pushbackRoutine); npc.pushbackRoutine = null; }
+            if (m.Buf.Around(R, out var a0, out var a1, out float f)) m.Anim.Apply(npc, R, now, a0.Anim, a1.Anim, f);
+        }
+
+        // Run the game's own Die() once (its side effects: layers, joints, sounds, kill count, loot) with the host's
+        // death clip forced after AnimateDeath rolls its own. Never retried.
+        private static void ExecuteDeath(Mirror m, NPC npc)
+        {
+            m.DieIssued = true; m.Executed = true;
+            m.Anim.Stop();
+            var ev = m.Death;
+            Release(m, false);
+            try { npc.IsAlert = false; } catch { }
+            int inst = npc.GetInstanceID();
+            _forcedClip[inst] = ev.Clip;
+            try
+            {
+                if (ev.Ms > 0) { npc.transform.position = ev.Pos; npc.transform.rotation = ev.Rot; }
+                if (!npc.GetIsDead())
+                {
+                    // Die() skips AnimateDeath (layer change, scripts, gun drop) for an enemy that is faking death, and a
+                    // standing copy here would never fall: always kill the copy the ordinary way.
+                    if (npc.isFakingDeath) npc.StopAllCoroutines();
+                    npc.isFakingDeath = false;
+                    // Die() counts the kill and fires the "all friends dead" triggers from health, not from IsDead:
+                    // give the copy the health the host's enemy died with.
+                    if ((ev.Flags & 1) == 0) npc.health = ev.Health;
+                    npc.Die((ev.Flags & 1) != 0, (ev.Flags & 2) != 0, (ev.Flags & 4) != 0);
+                }
+            }
+            catch (System.Exception e) { LogDieFailure(m.Guid, npc, e); }
+            finally { _forcedClip.Remove(inst); }
+            ForceClip(npc, ev.Clip);
+            ClearUpperBodyLayer(npc);
+        }
+
+        // The host's game drops the upper-body (stagger) layer to 0 on the killing hit. A mirrored copy only has the
+        // weight last played from the timeline, and keeping it would blend the corpse back towards standing.
+        private static void ClearUpperBodyLayer(NPC npc)
+        {
+            try
+            {
+                var an = npc.animator != null ? npc.animator : npc.GetComponentInChildren<Animator>(true);
+                if (an != null && an.layerCount > 1 && an.GetLayerWeight(1) != 0f) an.SetLayerWeight(1, 0f);
+            }
+            catch (System.Exception e) { MelonLogger.Warning("[enemy] layer reset threw: " + e.Message); }
+        }
+
+        // The copy was already dead here (it died by itself, e.g. isStartDead): impose the host's clip and pose.
+        private static void PoseDeath(Mirror m, NPC npc)
+        {
+            m.Anim.Stop();
+            var ev = m.Death;
+            Release(m, false);
+            ForceClip(npc, ev.Clip);
+            if (ev.Ms > 0) { npc.transform.position = ev.Pos; npc.transform.rotation = ev.Rot; }
+        }
+
+        private static void ForceClip(NPC npc, byte clip)
+        {
+            if (clip == 255) return;
+            try
+            {
+                var an = npc.animator != null ? npc.animator : npc.GetComponentInChildren<Animator>(true);
+                if (an != null) an.SetFloat(HashDeathAnim, clip);
+            }
+            catch { }
+        }
+
+        /// <summary>NPC.AnimateDeath hook (client): impose the host's clip right after the game rolled its own.</summary>
+        internal static void OnClientAnimateDeath(NPC npc)
+        {
+            if (npc == null) return;
+            int id = npc.GetInstanceID();
+            if (_forcedClip.TryGetValue(id, out byte clip)) { ForceClip(npc, clip); return; }
+            // a mirrored copy that runs Die() by itself (e.g. NPC.Start of a level that starts with dead enemies):
+            // the host's clip is already known, use it
+            if (_byNpc.TryGetValue(id, out var m) && !Alone)
+            {
+                if (m.Corpse != null) ForceClip(npc, m.Corpse.Clip);
+                else if (m.Death != null) ForceClip(npc, m.Death.Clip);
+            }
+        }
+
+        /// <summary>The host's final corpse pose. Also used to fix up copies that died by themselves. Idempotent: it is
+        /// re-run for a few seconds, because a copy that was still starting up can run its own Die() (and roll its own
+        /// clip) after us. Die() itself is never run twice.</summary>
+        private static void ApplyCorpse(Mirror m)
+        {
+            var npc = m.Npc; var c = m.Corpse;
+            if (npc == null || c == null) { m.Final = true; return; }
+            if (!m.Applied) { m.Applied = true; m.VerifyUntil = HostClock.NowD + 8000.0; m.NextVerify = 0; }
+            if (!npc.GetIsDead())
+            {
+                if (m.Executed || m.Death == null) return;   // not dead yet (still starting up): look again next time
+                ExecuteDeath(m, npc);                       // dead on the host (roster), alive here: kill it the game's way, then pose it
+            }
+            Release(m, false);
+            ClearUpperBodyLayer(npc);
+            // after Die(), so it counts nothing: the "all friends dead" check reads this from the other friends later
+            try { if (npc.health != c.Health) npc.health = c.Health; } catch { }
+            try { if (npc.pushbackRoutine != null) { npc.StopCoroutine(npc.pushbackRoutine); npc.pushbackRoutine = null; } } catch { }
+            var tr = npc.transform;
+            if ((tr.position - c.Pos).sqrMagnitude > 0.003f * 0.003f) tr.position = c.Pos;
+            if (Quaternion.Angle(tr.rotation, c.Rot) > 0.3f) tr.rotation = c.Rot;
+            // killed while faking death, the host's corpse keeps the fake-death layer: match what shots and sight hit
+            if (npc.gameObject.layer != c.Layer) npc.gameObject.layer = c.Layer;   // root only: the bone colliders keep theirs
+            try
+            {
+                var an = npc.animator != null ? npc.animator : npc.GetComponentInChildren<Animator>(true);
+                if (an != null && Mathf.Abs(an.GetFloat(AnimWire.HashIdleAnim) - c.IdleAnim) > 0.01f) an.SetFloat(AnimWire.HashIdleAnim, c.IdleAnim);
+                if (an != null && c.Clip != 255)
+                {
+                    bool clipDiffers = Mathf.Abs(an.GetFloat(HashDeathAnim) - c.Clip) > 0.01f;
+                    var st = an.GetCurrentAnimatorStateInfo(0);
+                    bool stateDiffers = c.Hash != 0 && st.fullPathHash != c.Hash;
+                    if (EnemyHost_Verbose && (clipDiffers || stateDiffers)) MelonLogger.Msg($"[enemy] corpse {m.Guid}: clipHere={an.GetFloat(HashDeathAnim)} hostClip={c.Clip} stateHere={st.fullPathHash} hostState={c.Hash} norm={st.normalizedTime:F2}/{c.Norm:F2}");
+                    if (clipDiffers || stateDiffers)
+                    {
+                        an.SetFloat(HashDeathAnim, c.Clip);
+                        if (c.Hash != 0) { an.Play(c.Hash, 0, Mathf.Min(c.Norm, 1f)); an.Update(0f); }
+                    }
+                }
+            }
+            catch (System.Exception e) { MelonLogger.Warning("[enemy] corpse pose threw: " + e.Message); }
         }
 
         // Diagnostics only: nothing here retries, resets state or hides the enemy. Every read is guarded so
@@ -246,35 +649,6 @@ namespace IronBlightMP.Sync
                                     $"animator={animator} agent={agent} agentEnabled={agentOn} spawner={spawner}\n{text}");
             }
             catch { }
-        }
-
-        /// <summary>Smoothly move mirrored NPCs toward their host targets. Call every frame (client).</summary>
-        public static void UpdateMirrors()
-        {
-            if (!CoopNet.IsClient) return;
-            if (SceneSync.Apart) { ReleaseMirrors(); return; } // alone in a scene: our own enemies run their own AI
-            float dt = Time.deltaTime;
-            foreach (var m in _mirrors.Values)
-            {
-                if (m.Npc == null || m.Dead || m.Settled) continue;
-                // Killed here while the client was alone: a corpse is never held, moved or revived; the host's copy (if it
-                // is still alive) is simply not shown on this client until the next scene load.
-                if (m.Npc.GetIsDead()) { m.Settled = true; m.Dead = true; m.Held = false; continue; }
-                ApplyHostState(m);
-                var tr = m.Npc.transform;
-                tr.position = Vector3.Lerp(tr.position, m.TargetPos, dt * 12f);
-                tr.rotation = Quaternion.Slerp(tr.rotation, Quaternion.Euler(0f, m.TargetYaw, 0f), dt * 12f);
-                m.Npc.animationMoveSpeed = m.AnimSpeed;
-
-                var anim = m.Npc.animator != null ? m.Npc.animator : m.Npc.GetComponentInChildren<Animator>(true);
-                if (anim != null)
-                {
-                    anim.applyRootMotion = false;
-                    anim.SetFloat(HashMoveSpeed, m.AnimSpeed);
-                    anim.SetBool(HashIsAttacking, m.IsAttacking);
-                    anim.SetBool(HashIsAttackingDoor, m.IsAttackingDoor);
-                }
-            }
         }
 
         // Re-applied every frame: NPC.Start and local noise alerts overwrite these on the client copy. Direct field
@@ -319,13 +693,21 @@ namespace IronBlightMP.Sync
         private static void Hold(Mirror m)
         {
             var npc = m.Npc;
-            if (npc == null || m.Dead || m.Settled) return;
+            if (npc == null || m.Final || m.DieIssued) return;
             var ag = npc.agent;
             var rb = npc.rb;
             if (!m.Held)
             {
                 m.Held = true;
-                m.AgentWas = ag != null && ag.enabled;
+                // a get-up routine of this copy's own (downed at level start, or ours from the last time alone) must not run
+                bool downed = false;   // fake-dead or getting up: the agent is off only for now, so a release must turn it on
+                try
+                {
+                    downed = npc.isFakingDeath || npc.getUpRoutine != null;   // UnFakeDeath clears the flag before the get-up runs
+                    if (downed) { npc.StopAllCoroutines(); npc.getUpRoutine = null; }
+                }
+                catch { }
+                m.AgentWas = downed || (ag != null && ag.enabled);
                 m.RbWas = rb != null && rb.isKinematic;
             }
             if (ag != null && ag.enabled)
@@ -350,7 +732,7 @@ namespace IronBlightMP.Sync
             try
             {
                 if (npc.GetIsDead()) return;
-                if (m.AgentWas && npc.agent != null) { npc.agent.enabled = true; if (npc.agent.isOnNavMesh) npc.agent.isStopped = false; }
+                if (m.AgentWas && npc.agent != null && !npc.isFakingDeath) { npc.agent.enabled = true; if (npc.agent.isOnNavMesh) npc.agent.isStopped = false; }   // (a fake-dead one: its get-up routine does this)
                 if (npc.rb != null) npc.rb.isKinematic = m.RbWas;
                 var me = Player.instance != null ? Player.instance.transform : null;
                 if (me != null) { npc.npcTarget = me; npc.npcTargetHeadless = me; }
@@ -361,71 +743,163 @@ namespace IronBlightMP.Sync
         // The client is alone in a scene (or left): hand every living copy back to the game.
         private static void ReleaseMirrors()
         {
-            foreach (var m in _mirrors.Values) Release(m, true);
+            foreach (var m in _mirrors.Values) { if (m.Held && m.Npc != null) m.Anim.Release(m.Npc); Release(m, true); }
         }
 
-        public static void Clear() { _mirrors.Clear(); NpcRangeTrigger.ClearCaches(); }
+        /// <summary>Client: the link to the host dropped. Ids and clock belong to that connection.</summary>
+        public static void OnDisconnected()
+        {
+            _byId.Clear(); _epoch = 0; _needRoster = true; _lastRosterReq = 0;
+            EnemyTimeline.Reset();
+            foreach (var mm in _mirrors.Values) { mm.Buf.Clear(); mm.StateMs = 0; }
+            ReleaseMirrors();
+            foreach (var mm in _mirrors.Values) mm.Anim.Clear();   // the next session numbers its records from the start
+        }
+
+        /// <summary>The network is shutting down: hand every copy back and forget it.</summary>
+        public static void Shutdown() { ReleaseMirrors(); Clear(); }
+
+        public static void Clear()
+        {
+            GibSync.Clear(); _mirrors.Clear(); _byNpc.Clear(); _forcedClip.Clear(); _byId.Clear(); _epoch = 0;
+            _spawnerGuidCache.Clear(); _standaloneGuidCache.Clear(); _spawnerByGuid.Clear(); _standaloneByGuid.Clear();
+            _nextSpawnerScan = _nextStandaloneScan = 0;
+            _needRoster = true; _lastRosterReq = 0;
+            EnemyTimeline.Reset();
+            EnemyHost.Clear();
+            AnimWire.Clear();
+            NpcRangeTrigger.ClearCaches();
+        }
+
+        /// <summary>Client: a local hit wants to stagger a mirrored enemy. The host decides (and everyone sees it).</summary>
+        internal static void RequestStagger(NPC npc, byte first, byte second)
+        {
+            if (_byNpc.TryGetValue(npc.GetInstanceID(), out var m) && !m.DieIssued && !m.Final && !npc.GetIsDead()) CoopNet.SendNpcStagger(m.Guid, first, second);
+        }
+
+        /// <summary>Host: a client's hit staggers the authoritative enemy.</summary>
+        public static void OnStaggerRequest(LiteNetLib.Utils.NetDataReader r)
+        {
+            string guid = r.GetString();
+            if (!CoopNet.IsHost || SceneSync.Apart || r.AvailableBytes < 2) return;
+            byte first = r.GetByte(), second = r.GetByte();
+            var rec = EnemyHost.FindByGuid(guid);
+            NPC npc = rec != null && rec.Npc != null ? rec.Npc : ResolveNpc(guid, false);
+            if (npc == null || npc.GetIsDead()) return;
+            // the managed call, not the trampoline: an exception inside the game's OnStagger is then catchable
+            try { npc.OnStagger(first != 0, second != 0); }
+            catch (System.Exception e) { MelonLogger.Warning("[enemy] host stagger threw: " + e.Message); }
+        }
+
+        /// <summary>True while this NPC is a network puppet or a mirrored corpse on a client that shares the host's scene.</summary>
+        internal static bool IsMirroredCopy(NPC npc)
+        {
+            if (npc == null || !CoopNet.IsClient || Alone) return false;
+            try { return _byNpc.ContainsKey(npc.GetInstanceID()); } catch { return false; }
+        }
 
         internal static bool TryGetMirror(string guid, out Vector3 targetPos, out float targetYaw, out bool dead)
         {
-            if (!string.IsNullOrEmpty(guid) && _mirrors.TryGetValue(guid, out Mirror m) && m != null)
+            if (!string.IsNullOrEmpty(guid) && _mirrors.TryGetValue(guid, out Mirror m) && m != null && m.Buf.S.Count > 0)
             {
-                targetPos = m.TargetPos;
-                targetYaw = m.TargetYaw;
-                dead = m.Dead;
+                var n = m.Buf.Newest;
+                targetPos = n.Pos; targetYaw = n.Yaw; dead = m.Death != null;
                 return true;
             }
-            targetPos = Vector3.zero;
-            targetYaw = 0f;
-            dead = false;
+            targetPos = Vector3.zero; targetYaw = 0f; dead = false;
             return false;
         }
 
-        /// <summary>Host: apply damage the client reported, to the authoritative NPC for this spawner
-        /// GUID. The resulting death (if any) mirrors back to clients via the NpcTransform dead flag.</summary>
+        /// <summary>Host: apply damage the client reported, to the authoritative NPC for this GUID (spawner or
+        /// standalone). The resulting death (if any) goes to every client as an NpcDeath event.</summary>
+        /// <summary>The local object of an enemy named in a hit, burst or blood event; corpses included.</summary>
+        internal static NPC FindForHit(string guid)
+        {
+            var rec = CoopNet.IsHost ? EnemyHost.FindByGuid(guid) : null;
+            return rec != null && rec.Npc != null ? rec.Npc : ResolveNpc(guid, false);
+        }
+
         public static void ApplyRemoteDamage(string guid, float amount)
         {
-            var spawner = FindSpawner(guid);
-            var npc = spawner != null ? spawner.npcInstance : null;
+            var rec = EnemyHost.FindByGuid(guid);
+            NPC npc = rec != null && rec.Npc != null ? rec.Npc : null;
+            if (npc == null) npc = ResolveNpc(guid, false);
             if (npc == null || npc.GetIsDead()) return;
             try { npc.TakeDamage(amount); }
             catch (System.Exception e) { MelonLogger.Warning("[enemy] host apply damage threw: " + e.Message); }
         }
 
-        // Find the NPC for a spawner GUID; if its spawner hasn't spawned yet, spawn it now. Then
-        // neutralize it as a puppet: disable the NavMeshAgent so our transform writes stick.
-        private static NPC ResolveOrSpawn(string guid, Vector3 pos)
-        {
-            var mgr = NPCManager.instance;
-            if (mgr == null) return null;
+        // ---- lookup (spawner NPCs and standalone ones) ----
 
-            var spawner = FindSpawner(guid);
-            if (spawner == null) return null;
-
-            NPC npc = spawner.npcInstance;
-            if (npc == null)
-            {
-                try { npc = spawner.SpawnNPC(); }
-                catch (System.Exception e) { MelonLogger.Warning("[enemy] client mirrored spawn threw: " + e.Message); return null; }
-                if (npc == null) return null;
-                MelonLogger.Msg($"[enemy] client mirrored spawn for spawner {guid}");
-            }
-
-            return npc;
-        }
+        private static readonly Dictionary<string, NPCSpawner> _spawnerByGuid = new Dictionary<string, NPCSpawner>();
+        private static readonly Dictionary<string, NPC> _standaloneByGuid = new Dictionary<string, NPC>();
+        private static double _nextSpawnerScan, _nextStandaloneScan;
 
         internal static NPCSpawner FindSpawner(string guid)
         {
+            if (string.IsNullOrEmpty(guid)) return null;
+            if (_spawnerByGuid.TryGetValue(guid, out var cached) && cached != null) return cached;
+            double now = HostClock.NowD;
+            if (now < _nextSpawnerScan) return null;     // a miss rescans at most once a second
+            _nextSpawnerScan = now + 1000.0;
             var mgr = NPCManager.instance;
             if (mgr == null) return null;
             var list = mgr.npcSpawnersWithInactive ?? mgr.npcSpawners;
             if (list == null) return null;
+            _spawnerByGuid.Clear();
+            NPCSpawner found = null;
             for (int i = 0; i < list.Count; i++)
             {
                 var s = list[i];
-                if (s != null && GetSpawnerGuid(s) == guid) return s;
+                if (s == null) continue;
+                string g = GetSpawnerGuid(s);
+                if (g != null) _spawnerByGuid[g] = s;
+                if (g == guid) found = s;
             }
-            return null;
+            return found;
+        }
+
+        // Standalone (no spawner) NPCs: wave / scripted enemies. Same GUID on both machines only if the game gives
+        // them a stable one; an id we cannot resolve is simply not mirrored (safe).
+        internal static NPC FindStandalone(string guid)
+        {
+            if (string.IsNullOrEmpty(guid)) return null;
+            if (_standaloneByGuid.TryGetValue(guid, out var cached) && cached != null) return cached;
+            double now = HostClock.NowD;
+            if (now < _nextStandaloneScan) return null;
+            _nextStandaloneScan = now + 1000.0;
+            var mgr = NPCManager.instance;
+            var list = mgr != null ? mgr.npcs : null;
+            if (list == null) return null;
+            NPC found = null;
+            _standaloneByGuid.Clear();
+            for (int i = 0; i < list.Count; i++)
+            {
+                var n = list[i];
+                if (n == null || n.spawner != null) continue;
+                string g = GetNpcGuid(n, out _);
+                if (g == null) continue;
+                _standaloneByGuid[g] = n;
+                if (g == guid) found = n;
+            }
+            return found;
+        }
+
+        internal static NPC ResolveNpc(string guid, bool spawnIfNeeded)
+        {
+            var sp = FindSpawner(guid);
+            if (sp != null)
+            {
+                NPC npc = sp.npcInstance;
+                if (npc == null && spawnIfNeeded)
+                {
+                    try { npc = sp.SpawnNPC(); }
+                    catch (System.Exception e) { MelonLogger.Warning("[enemy] client mirrored spawn threw: " + e.Message); return null; }
+                    if (npc != null) MelonLogger.Msg($"[enemy] client mirrored spawn for spawner {guid}");
+                }
+                return npc;
+            }
+            return FindStandalone(guid);
         }
 
         // Turn a client NPC into a network puppet: kill its self-motion so host transforms hold.
@@ -439,8 +913,8 @@ namespace IronBlightMP.Sync
     }
 
     // Enemies are host-authoritative, so a CLIENT's hit must not kill its local puppet directly —
-    // it reports the damage to the host (keyed by the NPC's spawner GUID), the host applies it, and
-    // any death mirrors back via NpcTransform. Host (and singleplayer) apply damage normally.
+    // it reports the damage to the host (keyed by the NPC's GUID), the host applies it, and
+    // any death goes back to every client as an NpcDeath event. Host (and singleplayer) apply damage normally.
     // NOTE: NPC.TakeDamage(float) CANNOT be Harmony-patched on Iron Blight 1.01 — the Il2CppInterop
     // trampoline access-violates boxing its by-value float arg. It's hooked with a RAW NATIVE DETOUR
     // instead (Hooks/CombatDamageDetours.cs); this class now just holds the plain co-op logic the
@@ -450,10 +924,10 @@ namespace IronBlightMP.Sync
         // Called from the native detour shim. Returns whether the original TakeDamage should run.
         public static bool HandleTakeDamage(NPC __instance, float damage)
         {
-            if (!CoopNet.IsClient || SceneSync.Apart) return true; // host / singleplayer / alone in a scene: apply normally
-            if (__instance == null || __instance.spawner == null) return true; // unidentifiable → local
-            string guid = EnemySync.GetSpawnerGuid(__instance.spawner);
-            if (string.IsNullOrEmpty(guid)) return true;
+            if (!CoopNet.IsClient || EnemySync.Alone) return true; // host / singleplayer / alone in a scene: apply normally
+            if (__instance == null) return true;
+            string guid = EnemySync.GetNpcGuid(__instance, out _);   // spawner NPCs and standalone (wave) NPCs alike
+            if (string.IsNullOrEmpty(guid)) return true;             // unidentifiable → local
             CoopNet.SendNpcDamage(guid, damage);
             return false; // suppress local application; the host owns enemy health
         }
@@ -470,7 +944,7 @@ namespace IronBlightMP.Sync
         private static bool Prefix(NPC __instance)
         {
             if (Debugging.AiTest.AiPaused) return false;
-            if (CoopNet.IsClient) return SceneSync.Apart; // suppress (puppet) when together/unknown; run own AI only when apart
+            if (CoopNet.IsClient) return EnemySync.Alone; // suppress (puppet) when together/unknown; run own AI only when apart
 
             // Host AI: evaluate nearest player target each frame
             if (CoopNet.IsHost && __instance != null && !__instance.GetIsDead())
@@ -654,7 +1128,7 @@ namespace IronBlightMP.Sync
         // Returns whether the original should run. Suppress vanilla from resetting npcTargetHeadless to
         // the local player whenever we're in co-op (host or client).
         public static bool HandleUpdateHeadlessTarget()
-            => !CoopNet.IsHost && !CoopNet.IsClient;
+            => !CoopNet.IsHost && (!CoopNet.IsClient || EnemySync.Alone);
     }
 
     [HarmonyPatch(typeof(NPC), nameof(NPC.ClampDistanceWithPlayer))]
@@ -662,7 +1136,7 @@ namespace IronBlightMP.Sync
     {
         private static bool Prefix(NPC __instance)
         {
-            if (CoopNet.IsClient) return false;
+            if (CoopNet.IsClient) return EnemySync.Alone;
 
             // On host, clamp using the active multi-player target
             if (CoopNet.IsHost && __instance != null && __instance.npcTarget != null)

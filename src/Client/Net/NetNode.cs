@@ -29,6 +29,20 @@ namespace IronBlightMP.Net
         /// <summary>LiteNetLib transfer counters (dev: AI test bench `netstats`).</summary>
         public LiteNetLib.NetStatistics Stats { get { _mgr.EnableStatistics = true; return _mgr.Statistics; } }
 
+        // Dev (bench): receive-side network simulation (LiteNetLib's built-in one had no effect here).
+        private bool _simOn; private int _simMin, _simMax, _simLoss, _simReorder;
+        /// <summary>Bench: send enemy snapshots as plain Unreliable (no LiteNetLib sequencing), like the Steam transport, so reordering reaches the app.</summary>
+        public static bool SimUnsequenced;
+        private readonly Random _simRng = new Random(1234);
+        private struct Held { public long Due; public int PeerId; public NetPeer Peer; public DeliveryMethod Dm; public byte[] Data; }
+        private readonly System.Collections.Generic.List<Held> _held = new System.Collections.Generic.List<Held>();
+        private long _lastDue;
+        private static long NowMs() => System.Diagnostics.Stopwatch.GetTimestamp() * 1000 / System.Diagnostics.Stopwatch.Frequency;
+        public void Simulate(bool on, int minMs, int maxMs, int lossPct, int reorderPct = 0)
+        { _simOn = on; _simMin = minMs; _simMax = Math.Max(minMs, maxMs); _simLoss = lossPct; _simReorder = reorderPct; if (!on) FlushHeld(); }
+        public string SimState => $"on={_simOn} one-way {_simMin}-{_simMax}ms loss={_simLoss}% reorder={_simReorder}% unseq={SimUnsequenced} held={_held.Count}";
+        private void FlushHeld() { var l = _held.ToArray(); _held.Clear(); foreach (var h in l) Deliver(h.Peer, h.Data); }
+
         /// <summary>Client side: true once connected to a host we can send to.</summary>
         public bool IsConnectedToServer => _serverPeer != null;
 
@@ -65,6 +79,7 @@ namespace IronBlightMP.Net
                     w.Put("welcome from host");
                     peer.Send(w, DeliveryMethod.ReliableOrdered);
                     Log($"sent Welcome (assigned playerId={assignedId})");
+                    Sync.EnemyHost.WantFullRoster();   // a joiner needs the ids and the corpses now, not at the next 10 s refresh
                 }
                 else
                 {
@@ -74,7 +89,7 @@ namespace IronBlightMP.Net
 
             _listener.PeerDisconnectedEvent += (peer, info) =>
             {
-                if (!_isHost) { _serverPeer = null; CoopNet.ResetMyPlayerId(); }
+                if (!_isHost) { _serverPeer = null; CoopNet.ResetMyPlayerId(); Sync.EnemySync.OnDisconnected(); }
                 else _assigned.Remove(peer.Id);
                 Log($"peer disconnected: {info.Reason}");
                 Sync.PlayerSync.RemovePeer(peer.Id);   // instant avatar removal + "left" notice
@@ -102,6 +117,15 @@ namespace IronBlightMP.Net
         public void Poll()
         {
             if (IsRunning) _mgr.PollEvents();
+            if (_held.Count > 0)
+            {
+                long now = NowMs();
+                for (int i = 0; i < _held.Count;)
+                {
+                    if (_held[i].Due <= now) { var h = _held[i]; _held.RemoveAt(i); Deliver(h.Peer, h.Data); }
+                    else i++;
+                }
+            }
         }
 
         /// <summary>Client side: send a packet to the connected host.</summary>
@@ -137,11 +161,28 @@ namespace IronBlightMP.Net
         {
             if (!IsRunning) return;
             _mgr.Stop();
+            _serverPeer = null;
             IsRunning = false;
             Log("stopped");
         }
 
         private void OnReceive(NetPeer peer, NetPacketReader reader, byte channel, DeliveryMethod deliveryMethod)
+        {
+            if (_simOn)
+            {
+                bool reliable = deliveryMethod == DeliveryMethod.ReliableOrdered || deliveryMethod == DeliveryMethod.ReliableUnordered;
+                bool lost = _simLoss > 0 && _simRng.Next(100) < _simLoss;
+                if (lost && !reliable) return;
+                long due = NowMs() + _simMin + _simRng.Next(_simMax - _simMin + 1) + (lost ? 250 : 0);
+                if (!reliable && _simReorder > 0 && _simRng.Next(100) < _simReorder) due += 60 + _simRng.Next(120);   // arrives after later packets
+                if (deliveryMethod == DeliveryMethod.ReliableOrdered) { if (due < _lastDue) due = _lastDue; _lastDue = due; }
+                _held.Add(new Held { Due = due, Peer = peer, Data = reader.GetRemainingBytes() });
+                return;
+            }
+            Route(peer, reader);
+        }
+        private void Deliver(NetPeer peer, byte[] data) => Route(peer, new NetDataReader(data));
+        private void Route(NetPeer peer, NetDataReader reader)
         {
             PacketRouter.Route(peer.Id, _isHost, reader,
                 (w, reliable) => peer.Send(w, reliable ? DeliveryMethod.ReliableOrdered : DeliveryMethod.ReliableUnordered),

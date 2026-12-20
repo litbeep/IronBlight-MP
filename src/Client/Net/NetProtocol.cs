@@ -5,7 +5,7 @@ namespace IronBlightMP.Net
     {
         /// <summary>Connection key — clients must present this to be accepted (also a coarse
         /// version gate: bump it on breaking protocol changes so mismatched builds bounce).</summary>
-        public const string Key = "ironblight-mp/7";
+        public const string Key = "ironblight-mp/12";
 
         /// <summary>Default listen/connect port for direct LiteNetLib connections.</summary>
         public const int DefaultPort = 47600;
@@ -26,7 +26,7 @@ namespace IronBlightMP.Net
         PlayerShot = 5,    // client → host: "I fired" (shotCount, aiming) — first real sync
         PlayerTransform = 6, // either → other: player world pos (x,y,z) + yaw, ~20 Hz
         ObjectState = 7,     // either → other: interactive world object changed (guid, kind, state)
-        NpcTransform = 8,    // host → clients: enemy transform + alive/dead + animSpeed + attack states, keyed by spawner GUID
+        NpcTransform = 8,    // OBSOLETE since protocol /8 (replaced by NpcSnapshot + NpcRoster); id kept so it is never reused
         DebugSpawnRequest = 9, // client → host: request enemy spawn at position
         DebugKillRequest = 10,  // client → host: request killing nearest enemy to position
         PlayerDamage = 11,      // host → client: apply damage to remote player
@@ -56,6 +56,13 @@ namespace IronBlightMP.Net
         WeaponState = 36,       // either → other: equipped weapon (id, flags, attachment bits, sourceKey); host relays
         FpAnim = 37,            // either → other: FP weapon animator sample (weapon id, sourceKey, per-animator/layer state hash + time); host relays
         InventoryState = 38,    // either → other: 3D inventory state (open/closed, root poses, node diffs, sourceKey); host relays
+        NpcSnapshot = 39,       // host → clients, UNRELIABLE: batched enemy states (epoch, seq, hostMs, part, entries keyed by u16 roster id)
+        NpcRoster = 40,         // host → clients, reliable: u16 id <-> spawner/object GUID (+ settled corpse data); re-sent on request and periodically
+        NpcRosterReq = 41,      // client → host, reliable: "I met an unknown enemy id / epoch, send the roster"
+        NpcDeath = 42,          // host → clients, reliable: enemy died (hostMs, death clip, root pos + full rotation, Die flags)
+        NpcSettled = 43,        // host → clients, reliable: corpse came to rest (final root pose, animator state hash + normalized time)
+        NpcStagger = 44,        // client → host, reliable: this client's hit staggers that enemy (guid, OnStagger's two bools)
+        Gib = 45,               // either way: burst / blood effect / blood decal / chunk rest (Sync/GibSync.cs)
         CutsceneTime = 34,      // host → client: ~1 Hz cutscene timeline heartbeat (name, idx, elapsed, timeScale) for catch-up/drift correction
     }
 }
