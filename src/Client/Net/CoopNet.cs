@@ -529,6 +529,17 @@ namespace IronBlightMP.Net
             else _host?.SendTo(peerId, w, DeliveryMethod.ReliableOrdered);
         }
 
+        /// <summary>The transport still links us to that peer key (host: a client's peer id; client: 0 = the host).</summary>
+        public static bool IsPeerConnected(int peerKey)
+        {
+            if (!_running) return false;
+            if (!IsHost) return peerKey == 0 && HasPeer;
+            if (_steam) return peerKey == 0 && SteamTransport.ClientCount > 0;
+            var ids = new System.Collections.Generic.List<int>();
+            _host?.GetPeerIds(ids);
+            return ids.Contains(peerKey);
+        }
+
         /// <summary>Host: transport peer ids of the connected clients (same ids the PacketRouter passes as peerId).</summary>
         public static void GetClientPeerIds(System.Collections.Generic.List<int> into)
         {

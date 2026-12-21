@@ -145,9 +145,10 @@ namespace IronBlightMP.Sync
         // name the notice, instead of racing and announcing a generic "A teammate joined".
         private static readonly Dictionary<int, float> _seenAt = new Dictionary<int, float>();
         private const float JoinNameGrace = 2f;
-        // A peer silent for this long is treated as disconnected (covers hard crashes, which never send a
-        // clean close). Transforms broadcast ~20 Hz, so this is many missed heartbeats — generous enough to
-        // ride out brief scene-load / network stalls without a false "left".
+        // A peer silent for this long is treated as disconnected, but only once its transport connection is gone
+        // too (CoopNet.IsPeerConnected). A stalled main thread (level load ~27 s) stops transforms while
+        // LiteNetLib / Steam keep the link alive; a crash or kill drops the link (LiteNetLib ~5 s, Steam relay
+        // timeout), and that disconnect path does the real leave (key-item migration + RemovePeer).
         private const float DisconnectTimeout = 8f;
         private static float _lastSend;
         private const float SendInterval = 0.05f; // ~20 Hz
@@ -345,7 +346,7 @@ namespace IronBlightMP.Sync
             List<int> gone = null;
             foreach (var kv in _avatars)
             {
-                if (now - kv.Value.LastSeen > DisconnectTimeout)
+                if (now - kv.Value.LastSeen > DisconnectTimeout && !CoopNet.IsPeerConnected(kv.Key))
                     (gone ?? (gone = new List<int>())).Add(kv.Key);
             }
             if (gone == null) return;

@@ -254,8 +254,11 @@ Consolidated 2026-12-18 from older per-subsystem notes.
     the <item>". No later duplicate rule: the world holds several copies of some tools (lockpicks), and a pickup is hidden for
     everyone, so a later same-type gain is a real second copy.
   - Peer leaves (NetNode disconnect, Steam prune, `PlayerLeave`) -> `HostOnPeerLeft` before `RemovePeer`: their items move to
-    the host next tick, "<name> left - you now carry ...". Tools add their counts; door keys are a set. Not hooked: the
-    PlayerSync heartbeat-timeout removal.
+    the host next tick, "<name> left - you now carry ...". Tools add their counts; door keys are a set. The PlayerSync
+    8 s heartbeat is NOT a leave: a stalled main thread (`freeze ms=20000`, level loads) stops transforms while LiteNetLib's
+    own thread / Steam keep the link up, so `PruneDisconnected` skips peers `CoopNet.IsPeerConnected` still reports (it used
+    to say a false "left", then "A teammate joined"). A killed client drops the LiteNetLib link in ~5 s (`Timeout`) and
+    migrates normally; bench-verified 2026-12-21.
   - Lock notice: Harmony prefix on `Interaction.Interact()` (no params) -> `LockNoticeFor(interactGO)`: a still-locked
     `PuzzleLock`'s key types (KeyValPair int at +24; skip `KeyType.None`), else a locked door's `doorKey` red..black or
     `puzzleLocked` + `puzzleKeyType` (not None). Many "Interactable Door"s carry a PuzzleLock with NO key types: fall
