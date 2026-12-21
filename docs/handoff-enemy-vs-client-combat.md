@@ -10,6 +10,8 @@
 > `ProjectileHitDedupe` to kill the Body+Head double‑count. Verified two‑instance (client health
 > drains 4.5/hit cleanly to downed). The rest of this doc
 > is kept for historical context on the investigation.
+> **2026-12-20:** force-fire and aim redirect removed (vanilla now fires at the stand-in; force-fire doubled
+> the rate). Only a stall fallback remains (`Sync/RangedFallback.cs`, host downed).
 
 > **Goal:** make host‑authoritative enemies (esp. `NPC_Soldier_Rifle`) **fire at and damage the
 > remote CLIENT player**, not just the host. This is a core co‑op feature. Enemies already attack

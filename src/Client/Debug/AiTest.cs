@@ -158,9 +158,9 @@ namespace IronBlightMP.Debugging
             ("state", "state", CmdState),
             ("npcs", "npcs [alive=1] [radius=N]", CmdNpcs),
             ("npc", "npc id=<id|prefix|nearest>", CmdNpc),
-            ("prefabs", "prefabs", CmdPrefabs),
+            ("prefabs", "prefabs [all=1]", CmdPrefabs),
             ("spawners", "spawners [free=1] [radius=N]", CmdSpawners),
-            ("setprefab", "setprefab spawner=<id|prefix|nearest> prefab=<name|variant>", CmdSetPrefab),
+            ("setprefab", "setprefab spawner=<id|prefix|nearest> prefab=<name|variant> [all=1 loads every NPC asset]", CmdSetPrefab),
             ("spawn", "spawn [spawner=<id>] [at=x,y,z] [yaw=deg]", CmdSpawn),
             ("place", "place id=<id> at=x,y,z [yaw=deg]", CmdPlace),
             ("kill", "kill id=<id> | all=1", CmdKill),
@@ -173,6 +173,9 @@ namespace IronBlightMP.Debugging
             ("points", "points [ref=x,y,z | npc=<id>] [where=indoor|outdoor] [los=clear|blocked] [min=] [max=] [reach=1] [samefloor=1] [npcclear=N] [sort=near|far] [count=5] [seed=1] | describe=x,y,z", CmdPoints),
             ("where", "where", CmdWhere),
             ("look", "look yaw=deg pitch=deg | npc=<id>", CmdLook),
+            ("objs", "objs [kind=door|item|all] [radius=15]  (InteractionObjects near the player: guid, state, item)", CmdObjs),
+            ("lookat", "lookat id=<guid>  (aim the camera at that InteractionObject)", CmdLookAt),
+            ("interact", "interact  (Interaction.Interact(); reports what it was aiming at. Real input: demo step=t@use)", CmdInteract),
             ("crouch", "crouch on=0|1", CmdCrouch),
             ("god", "god on=0|1", CmdGod),
             ("netstats", "netstats  (LiteNetLib packet and byte counters since start)", CmdNetStats),
@@ -554,8 +557,17 @@ namespace IronBlightMP.Debugging
                 for (int i = 0; i < mgr.prefabs.Count; i++) Add(mgr.prefabs[i], true);
             EnumerateSpawners(_spawnerBuf);
             for (int i = 0; i < _spawnerBuf.Count; i++) Add(_spawnerBuf[i].npcPrefab, false);
+            if (_resourcePrefabs)
+            {
+                // Bench-only: every NPC asset the build ships (soldiers are in no Dormitory list). Scene objects skipped.
+                var all = Resources.FindObjectsOfTypeAll<NPC>();
+                for (int i = 0; i < all.Length; i++)
+                    if (all[i] != null && !all[i].gameObject.scene.IsValid()) Add(all[i], false);
+            }
             return found;
         }
+
+        private static bool _resourcePrefabs;
 
         private static Transform GetCamTransform()
         {
@@ -768,6 +780,7 @@ namespace IronBlightMP.Debugging
 
         private static Dictionary<string, object> CmdPrefabs(Args args)
         {
+            if (args.Bool("all", false) && !_resourcePrefabs) { Resources.LoadAll("", Il2CppInterop.Runtime.Il2CppType.Of<GameObject>()); _resourcePrefabs = true; }
             var prefabs = CollectPrefabs();
             var list = new List<object>(prefabs.Count);
             for (int i = 0; i < prefabs.Count; i++)
@@ -818,6 +831,7 @@ namespace IronBlightMP.Debugging
             if (spawner.isSpawned || spawner.npcInstance != null) throw new InvalidOperationException("spawner already spawned");
 
             string want = args.ReqStr("prefab");
+            if (args.Bool("all", false) && !_resourcePrefabs) { Resources.LoadAll("", Il2CppInterop.Runtime.Il2CppType.Of<GameObject>()); _resourcePrefabs = true; }
             var prefabs = CollectPrefabs();
             PrefabEntry? chosen = null;
             for (int i = 0; i < prefabs.Count; i++)
@@ -1116,6 +1130,78 @@ namespace IronBlightMP.Debugging
             float yaw = Mathf.Atan2(d.x, d.z) * Mathf.Rad2Deg;
             if (yaw < 0f) yaw += 360f;
             ApplyLook(yaw, -Mathf.Atan2(d.y, Mathf.Sqrt(d.x * d.x + d.z * d.z)) * Mathf.Rad2Deg);
+        }
+
+        // ---- world objects (regression bench: doors, items, switches) ----
+        private static Transform AimPoint(InteractionObject io)
+            => io.doorHandle != null ? io.doorHandle.transform : io.transform;
+
+        private static Vector3 AimPos(InteractionObject io)
+        {
+            var c = io.GetComponentInChildren<Collider>();
+            return c != null ? c.bounds.center : AimPoint(io).position;
+        }
+
+        private static Dictionary<string, object> CmdObjs(Args args)
+        {
+            string kind = args.Str("kind") ?? "all";
+            float radius = args.TryFloat("radius", out float r) ? r : 15f;
+            var p = Player.instance ?? throw new InvalidOperationException("no local player");
+            Vector3 pp = p.transform.position;
+            var all = UnityEngine.Object.FindObjectsOfType<InteractionObject>(true);
+            var rows = new List<(float d, Dictionary<string, object> row)>();
+            for (int i = 0; i < all.Length; i++)
+            {
+                var io = all[i];
+                if (io == null) continue;
+                bool isItem = io.item != null;
+                bool isDoor = !isItem && (io.doorHandle != null || io.doorOpenObject != null || io.isDoorOpen || io.isOpenAtStart);
+                if (kind == "item" && !isItem) continue;
+                if (kind == "door" && !isDoor) continue;
+                Vector3 pos = AimPos(io);
+                float d = Vector3.Distance(pos, pp);
+                if (d > radius) continue;
+                rows.Add((d, new Dictionary<string, object>
+                {
+                    ["id"] = Sync.LootSync.GuidOf(io.gameObject), ["name"] = io.name, ["pos"] = V(pos), ["dist"] = F(d),
+                    ["active"] = io.gameObject.activeInHierarchy, ["door"] = isDoor, ["open"] = io.isDoorOpen, ["locked"] = io.isLocked,
+                    ["item"] = isItem ? io.item.itemName : null, ["state"] = io.currentState,
+                }));
+            }
+            rows.Sort((a, c) => a.d.CompareTo(c.d));
+            var list = new List<object>(rows.Count);
+            foreach (var x in rows) list.Add(x.row);
+            return new Dictionary<string, object> { ["objs"] = list };
+        }
+
+        private static InteractionObject FindIo(string guid)
+        {
+            var all = UnityEngine.Object.FindObjectsOfType<InteractionObject>(true);
+            for (int i = 0; i < all.Length; i++)
+                if (all[i] != null && Sync.LootSync.GuidOf(all[i].gameObject) == guid) return all[i];
+            throw new ArgumentException($"no InteractionObject with guid '{guid}'");
+        }
+
+        private static Dictionary<string, object> CmdLookAt(Args args)
+        {
+            var io = FindIo(args.ReqStr("id"));
+            var p = Player.instance ?? throw new InvalidOperationException("no local player");
+            var camT = GetCamTransform();
+            Vector3 d = AimPos(io) - (camT != null ? camT.position : p.transform.position + Vector3.up * 1.6f);
+            float yaw = Mathf.Atan2(d.x, d.z) * Mathf.Rad2Deg;
+            if (yaw < 0f) yaw += 360f;
+            ApplyLook(yaw, -Mathf.Atan2(d.y, Mathf.Sqrt(d.x * d.x + d.z * d.z)) * Mathf.Rad2Deg);
+            return new Dictionary<string, object> { ["yaw"] = F(yaw), ["dist"] = F(d.magnitude) };
+        }
+
+        private static Dictionary<string, object> CmdInteract(Args args)
+        {
+            var it = UnityEngine.Object.FindObjectOfType<Interaction>() ?? throw new InvalidOperationException("no Interaction");
+            var go = it.interactGO;
+            string target = go != null ? go.name : null;
+            string guid = go != null ? Sync.LootSync.GuidOf(go) : null;
+            it.Interact();
+            return new Dictionary<string, object> { ["target"] = target, ["id"] = guid };
         }
 
         private static Dictionary<string, object> CmdLook(Args args)

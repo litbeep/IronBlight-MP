@@ -206,11 +206,16 @@ Consolidated 2026-12-18 from older per-subsystem notes.
 - Multi-player aggro: retarget each NPC to the nearest standing player via
   `PlayerSync.PopulatePlayerTargets` (downed players excluded). `CanSeeTarget` is detoured — the
   late-2026 update added `CanSeeTarget60FPS` / `CanSeeTargetInternal`; check whether AI now bypasses our hook.
-- Enemy-vs-client fire: vanilla fire/aim is bound to `Player.instance`, so the host **force-fires**
-  `NPC.ZombieRanged(...)` at a remote avatar (args captured per `NPC.Variant`, fallbacks in `DefaultArgs`)
-  and redirects projectile velocity toward `npcTarget` while `FiringAtAvatar` is set.
-  **The aim redirect (`NPCProjectilePool.Get` postfix) is currently DISABLED** (1.01 postfix crash) —
-  needs a non-postfix reimplementation.
+- Enemy-vs-client fire (`Sync/RangedFallback.cs`): since the late-2026 update soldiers (rifle/shotgun/sniper)
+  and the ranged zombie aim and fire at `npcTarget` themselves, stand-in included: same 3.1-3.4 s cadence as
+  at the host, every projectile/pellet reaches the stand-in (bench 2026-12-20, host 24 m or 75 m away). The
+  old unconditional force-fire doubled the fire rate and the `NPCProjectilePool.Get` aim redirect was never
+  needed again; both are removed. Vanilla's attack gate is still host-bound: it never fires while the **host
+  is downed**. `RangedFallback` (host, from `HostRetargetTick`) fires `NPC.ZombieRanged` only when the enemy
+  has been eligible for 1 s (alert, canAttack, `isInAttackRange`, not attacking/staggered/stunned/fleeing,
+  CanSeeTarget) and no `ZombieRanged` call for it happened in 3.5 s. Args = the last vanilla call per
+  variant (logged `[combat] ranged args ...`), else measured defaults. The `NPC.ZombieRanged` native detour
+  only records calls. Soldier pistol: no prefab, unmeasured.
 - Projectile→avatar damage: `NPCProjectile.OnTrigger/OnCollisionEnter` → `CoopNet.SendPlayerDamage`;
   `CoopNet.SuppressPlayerDamageRoute` prevents the double route, `ProjectileHitDedupe` the Body+Head
   double count. The `Player.TakeDamage` host→client routing is still a spawner-scan heuristic.

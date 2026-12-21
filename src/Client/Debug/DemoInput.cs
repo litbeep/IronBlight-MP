@@ -468,6 +468,11 @@ namespace IronBlightMP.Debugging
             if (name == "@inv") return InventoryUI.instance?.inventorySub?.action;   // open/close the 3D inventory
             if (name == "@swapl") return InventoryUI.instance?.swapLeftSub?.action;
             if (name == "@swap") return InventoryUI.instance?.swapRightSub?.action;  // next inventory menu page
+            if (name == "@use" || name == "@act")   // the player's Interaction: use (doors, pickups) / activate
+            {
+                var it = UnityEngine.Object.FindObjectOfType<Interaction>();
+                return it == null ? null : (name == "@use" ? it.usePerformedSub : it.activatePerformedSub)?.action;
+            }
             if (name.StartsWith("@"))
             {
                 GunHandler sel = null;

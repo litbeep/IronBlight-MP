@@ -210,7 +210,7 @@ public class ModEntry : MelonMod
         PlayerSync.PruneDisconnected(); // drop avatars of peers who left/crashed (+ "left" notice)
         if (System.Environment.GetEnvironmentVariable("IBMP_NO_FLASHLIGHT") != "1")
             Sync.FlashlightSync.Tick();   // broadcast local flashlight on/off + flicker; drive remote doll beams
-        Sync.NPC_Update_Patch.HostRetargetTick(); // host: re-assert co-op targets + force-fire (was an NPC.Update postfix)
+        Sync.NPC_Update_Patch.HostRetargetTick(); // host: re-assert co-op targets + ranged stall fallback (was an NPC.Update postfix)
         EnemySync.UpdateMirrors();  // client: interpolate mirrored enemies
         Sync.ReviveSystem.Tick();   // hold-to-revive a downed teammate
         Sync.DownedState.Tick();    // both-down: fade + reload last autosave
@@ -298,6 +298,7 @@ public class ModEntry : MelonMod
         Sync.WorldSync.NotifySceneLoaded(); // start the "ignore load-restore" grace window
         Sync.EjectionSync.ClearOnSceneLoad(); // reset casing/magazine object pools
         Sync.ImpactSync.ClearOnSceneLoad();   // reset impact baseline, prefab cache, and object pool
+        Sync.RangedFallback.Clear();   // forget per-enemy ranged stall timers
         Sync.SaveSync.OnSceneInitialized(sceneName); // coordinated load: scene is up, start the settle timer
         Sync.SceneSync.NotifyLocalScene(sceneName); // tell the peer which scene we're now in
         LoggerInstance.Msg($"Scene initialized: '{sceneName}' (build {buildIndex})");

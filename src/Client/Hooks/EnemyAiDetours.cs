@@ -13,7 +13,7 @@ namespace IronBlightMP.Hooks
     // RAW NATIVE DETOURS for the enemy-AI methods whose value-type params crash Il2CppInterop's Harmony
     // trampoline on Iron Blight 1.01 (il2cpp_value_box AV — verified via IBMP_UNPATCH isolation):
     //   * NPC.UpdateHeadlessTarget(float)              — suppress vanilla headless-target reset in co-op
-    //   * NPC.ZombieRanged(float,float,float,int,float) — capture ranged-attack args + flag avatar fire
+    //   * NPC.ZombieRanged(float,float,float,int,float) — record each ranged attack (RangedFallback stall detection)
     //   * NPC.CanSeeTarget(Vector3,bool,bool,bool) -> bool  (4th bool bypassHeadlessForAttackCheck added by a late-2026 game update)   — augment line-of-sight for co-op targets
     // Each detour is a thin shim over the plain logic in the corresponding *_Patch class (§6). Install
     // is lazy (methodinfo ptr is 0 until the NPC class initializes); TryInstall retries each frame.
@@ -120,7 +120,7 @@ namespace IronBlightMP.Hooks
             int projectilesPerShot, float timeBetweenProjectiles, IntPtr mi)
         {
             ZrCalls++;
-            try { NPC_ZombieRanged_Patch.HandleZombieRanged(new NPC(self), damage, projectileSpeed, delay, projectilesPerShot, timeBetweenProjectiles); }
+            try { RangedFallback.OnZombieRanged(self, damage, projectileSpeed, delay, projectilesPerShot, timeBetweenProjectiles); }
             catch (Exception e) { MelonLogger.Error("[enemy-ai] ZombieRanged shim threw: " + e); }
             if (_zrOrig != null) _zrOrig(self, damage, projectileSpeed, delay, projectilesPerShot, timeBetweenProjectiles, mi); // always run vanilla
         }

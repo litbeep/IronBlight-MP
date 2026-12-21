@@ -16,6 +16,10 @@ aitest.ps1 host events since=0 id=<id>          # alert / target / attack / heal
 aitest.ps1 down                                 # stops only the instances `up` started
 ```
 
+Enemies outside the scene's lists (soldier rifle/shotgun/sniper, gopnik, headless, poison, taller): `prefabs all=1` and
+`setprefab spawner=<id> prefab=NPC_Soldier_Rifle all=1` load every NPC asset once (`Resources.LoadAll`); run the setprefab
+on BOTH peers, then `spawn spawner=<id>` on the host.
+
 New for melee tests: `state` also reports `sickness`, `sicknessMode`, `bitRoutine` (Player.getDamagedRoutine); `sick on=1 pct=0..1` sets the sickness mode/level; `stagger id=<id>` calls `NPC.OnStagger` natively (damage alone does not stagger). Tank: `setprefab spawner=<free id> prefab=tank` then `spawn spawner=<id>` (a plain `spawn prefab=` ignores the prefab).
 
 `Get-Help scripts/aitest.ps1` lists the actions; `aitest.ps1 host help` lists the in-game commands.

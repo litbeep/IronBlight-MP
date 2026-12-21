@@ -19,6 +19,7 @@ namespace IronBlightMP.Sync
 {
     internal static class EnemySync
     {
+
         private static readonly int HashDeathAnim = Animator.StringToHash("DeathAnim");
 
         private sealed class DeathEv
@@ -1012,25 +1013,6 @@ namespace IronBlightMP.Sync
             return true;
         }
 
-        private static readonly Dictionary<int, float> _fireCooldowns = new Dictionary<int, float>();
-
-        // Default ranged args per soldier variant (used until we capture real values at runtime).
-        private static NPC_ZombieRanged_Patch.RangedArgs DefaultArgs(NPC.Variant v)
-        {
-            switch (v)
-            {
-                case NPC.Variant.soldierPistol:
-                    return new NPC_ZombieRanged_Patch.RangedArgs { Damage = 10f, ProjectileSpeed = 60f, Delay = 0.3f, ProjectilesPerShot = 1, TimeBetween = 0f };
-                case NPC.Variant.soldierShotgun:
-                    return new NPC_ZombieRanged_Patch.RangedArgs { Damage = 8f, ProjectileSpeed = 50f, Delay = 0.4f, ProjectilesPerShot = 5, TimeBetween = 0f };
-                case NPC.Variant.soldierSniper:
-                    return new NPC_ZombieRanged_Patch.RangedArgs { Damage = 30f, ProjectileSpeed = 100f, Delay = 0.8f, ProjectilesPerShot = 1, TimeBetween = 0f };
-                case NPC.Variant.soldierRifle:
-                default:
-                    return new NPC_ZombieRanged_Patch.RangedArgs { Damage = 12f, ProjectileSpeed = 70f, Delay = 0.3f, ProjectilesPerShot = 3, TimeBetween = 0.1f };
-            }
-        }
-
         // Per-frame host pass, driven from ModEntry.OnUpdate (NOT a Harmony postfix). On Iron Blight
         // 1.01 the MelonLoader/Il2CppInterop POSTFIX trampoline access-violates for some methods, so
         // we do this post-vanilla work from OnUpdate instead. OnUpdate runs after the frame's NPC
@@ -1082,44 +1064,7 @@ namespace IronBlightMP.Sync
                     __instance.npcTarget = best;
                     __instance.npcTargetHeadless = best;
                 }
-
-                // Force-fire: when a soldier targets a remote avatar and all vanilla gates are
-                // green but vanilla won't fire (because its fire path reads Player.instance),
-                // we trigger ZombieRanged ourselves. The projectile pool patch redirects aim
-                // and the NPCProjectile patches route damage to the client.
-                if (best != null && __instance.isSoldier && AvatarUtil.IsRemoteAvatar(best)
-                    && __instance.IsAlert && __instance.canAttack
-                    && __instance.isInAttackRange && !__instance.isAttackingPlayer
-                    && __instance.projectile != null && __instance.projectileSpawn != null)
-                {
-                    int id = __instance.GetInstanceID();
-                    float now = Time.time;
-                    float lastFire;
-                    _fireCooldowns.TryGetValue(id, out lastFire);
-                    float cooldown = 2.5f;
-
-                    if (now - lastFire >= cooldown)
-                    {
-                        try
-                        {
-                            if (__instance.CanSeeTarget(best.position, false, false))
-                            {
-                                NPC_ZombieRanged_Patch.RangedArgs args;
-                                if (!NPC_ZombieRanged_Patch.CapturedArgs.TryGetValue(__instance.npcVariant, out args))
-                                    args = DefaultArgs(__instance.npcVariant);
-
-                                _fireCooldowns[id] = now;
-                                __instance.ZombieRanged(args.Damage, args.ProjectileSpeed, args.Delay,
-                                                        args.ProjectilesPerShot, args.TimeBetween);
-                                MelonLogger.Msg($"[combat] force-fired {__instance.name} at remote avatar ({args.Damage} dmg, {args.ProjectilesPerShot} shots)");
-                            }
-                        }
-                        catch (System.Exception e)
-                        {
-                            MelonLogger.Warning($"[combat] force-fire failed: {e.Message}");
-                        }
-                    }
-                }
+                RangedFallback.Tick(__instance, best);
             }
         }
     }
@@ -1183,100 +1128,11 @@ namespace IronBlightMP.Sync
         }
     }
 
-    // ---- Enemy-vs-client combat: make host soldiers fire at remote player avatars ----
-
-    // Capture ZombieRanged args per variant so we know what values to use when force-firing.
-    // NATIVE DETOUR (float params — unpatchable via Harmony on 1.01); see Hooks/EnemyAiDetours.cs.
-    internal static class NPC_ZombieRanged_Patch
-    {
-        internal struct RangedArgs
-        {
-            public float Damage;
-            public float ProjectileSpeed;
-            public float Delay;
-            public int ProjectilesPerShot;
-            public float TimeBetween;
-        }
-
-        internal static readonly Dictionary<NPC.Variant, RangedArgs> CapturedArgs =
-            new Dictionary<NPC.Variant, RangedArgs>();
-
-        // Track which NPC is currently firing at a remote avatar so the projectile pool
-        // patch can redirect the projectile aim.
-        internal static NPC FiringAtAvatar;
-
-        public static void HandleZombieRanged(NPC __instance, float damage, float projectileSpeed, float delay,
-                                   int projectilesPerShot, float timeBetweenProjectiles)
-        {
-            if (__instance == null) return;
-            var args = new RangedArgs
-            {
-                Damage = damage,
-                ProjectileSpeed = projectileSpeed,
-                Delay = delay,
-                ProjectilesPerShot = projectilesPerShot,
-                TimeBetween = timeBetweenProjectiles
-            };
-            CapturedArgs[__instance.npcVariant] = args;
-
-            // If the NPC is targeting a remote avatar, flag it so the projectile pool patch
-            // can redirect aim. The coroutine will spawn the projectile later, so we store
-            // the NPC reference and clear it in EndRangedAttack.
-            if (CoopNet.IsHost && __instance.npcTarget != null && AvatarUtil.IsRemoteAvatar(__instance.npcTarget))
-            {
-                FiringAtAvatar = __instance;
-            }
-        }
-    }
-
-    [HarmonyPatch(typeof(NPC), nameof(NPC.EndRangedAttack))]
-    internal static class NPC_EndRangedAttack_Patch
-    {
-        // PREFIX (postfix trampolines AV on 1.01). Clearing the flag before the original runs is
-        // fine — the projectile was already spawned during the ranged-attack coroutine.
-        private static void Prefix(NPC __instance)
-        {
-            if (NPC_ZombieRanged_Patch.FiringAtAvatar == __instance)
-                NPC_ZombieRanged_Patch.FiringAtAvatar = null;
-        }
-    }
-
-    // Redirect projectile aim toward the avatar when an NPC is firing at a remote player.
-    //
-    // DISABLED on Iron Blight 1.01: this read the pooled projectile via a Postfix `__result`, and
-    // postfix trampolines access-violate on 1.01 (MelonLoader/Il2CppInterop). A Prefix can't see the
-    // returned projectile, so this needs a redesign (e.g. hook the projectile's own launch/enable, or
-    // grab the just-spawned projectile from a per-frame tick) before it can be re-enabled.
-    // Impact while disabled: co-op-combat polish only — an enemy firing at a REMOTE client's avatar
-    // will aim its projectile at the host's position instead of the avatar. No effect in
-    // single-player, and not a crash. TODO(coop-combat): reimplement without a postfix __result.
-    /*
-    [HarmonyPatch(typeof(NPCProjectilePool), nameof(NPCProjectilePool.Get))]
-    internal static class NPCProjectilePool_Get_Patch
-    {
-        private static void Postfix(NPCProjectile __result)
-        {
-            var npc = NPC_ZombieRanged_Patch.FiringAtAvatar;
-            if (npc == null || __result == null) return;
-            if (npc.npcTarget == null || !AvatarUtil.IsRemoteAvatar(npc.npcTarget)) return;
-
-            var rb = __result.rb;
-            if (rb == null) return;
-
-            Vector3 origin = __result.transform.position;
-            Vector3 target = npc.npcTarget.position;
-            target.x += Random.Range(-npc.rangedDissipationHor, npc.rangedDissipationHor);
-            target.y += Random.Range(-npc.rangedDissipationVert, npc.rangedDissipationVert);
-            target.z += Random.Range(-npc.rangedDissipationHor, npc.rangedDissipationHor);
-
-            Vector3 dir = (target - origin).normalized;
-            float speed = rb.linearVelocity.magnitude;
-            if (speed < 1f) speed = 50f; // fallback
-            rb.linearVelocity = dir * speed;
-            __result.transform.forward = dir;
-        }
-    }
-    */
+    // ---- Enemy-vs-client combat ----
+    // Ranged enemies and all soldier variants (rifle, shotgun, sniper) aim and fire at `npcTarget` themselves since
+    // the late-2026 game update (bench 2026-12-20: every projectile/pellet reaches the stand-in, same cadence as at
+    // the host). The old unconditional force-fire + NPCProjectilePool aim redirect are gone (the force-fire doubled
+    // the fire rate); RangedFallback fires only while vanilla is stalled (host downed).
 
     // An enemy projectile that touches the host's stand-in for a remote player (tagged "Player", layer 31 which the
     // projectile's own mask does not contain). The host handles the hit completely here and skips the game's code:

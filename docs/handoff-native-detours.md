@@ -67,7 +67,7 @@ detours are **only** for the Mode-B holdouts.
     `Player_DamageHelpers.GodModeTick()`; **enemy→remote-client damage routing dropped**.
   - **Cutscene sync disabled** (`CutsceneSync.cs`, patches commented out) — the
     `PlayCutscene(false)` replay call AVs.
-  - **`NPCProjectilePool.Get` aim-redirect disabled** (needs `__result`).
+  - **`NPCProjectilePool.Get` aim-redirect disabled** (needs `__result`). Later found unnecessary and removed (2026-12-20).
 - **Proven native-detour spike:** `src/Client/Hooks/NativeDetourTest.cs`
   (`IBMP_NATIVE_TEST=1`). Attaches to `Player.TakeDamage(float)`, self-triggers a call,
   intercepts with the correct `amount`, runs the original (health 100→97.6), **no crash**.
@@ -175,9 +175,8 @@ static void Detour(IntPtr self, float amount, IntPtr mi) {
    **native-pointer calls** (§4). Test both directions in two-instance.
 
 3. ~~**Sweep the two-instance combat path.**~~ **DONE** (see the update box above). Remaining
-   sub-item: restore the `NPCProjectilePool.Get(GameObject, Vector3, Quaternion) → NPCProjectile`
-   avatar aim-redirect via a native detour that reads the returned projectile (polish only — an
-   enemy firing at a remote avatar aims at the host's position; not a crash).
+   sub-item (aim redirect) is obsolete: since the late-2026 update enemies aim at `npcTarget` themselves;
+   redirect and force-fire removed 2026-12-20 (see sync-gotchas, `RangedFallback`).
 
 4. **Post the upstream issue** (`scratchpad/il2cppinterop-issue.md`) so a real fix can land
    and make all of this optional.
