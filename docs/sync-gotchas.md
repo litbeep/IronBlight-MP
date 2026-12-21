@@ -595,7 +595,10 @@ at their doll. Kill-switch `IBMP_NO_INVENTORY_SYNC=1`.
   state is already "settled" at that floor finishes the physical ride (riders are never teleported).
   Prasnova power is a puzzle; bench: `elevator power=1`, `elevator press=1`, `elevator call=<floor>` (press that
   landing door natively), `elevators [offsets=1]` (doorFloors, doorsOpen, queued, dollOffsets, myFeetOffset). Bench
-  `tp` snaps to the navmesh (the car is not on it): stage riders with `tp at=... snap=0`. The level-intro cutscene teleports both
+  `tp` snaps to the navmesh (the car is not on it): stage riders with `tp at=... snap=0`. With `snap=0` the y is
+  the player's WAIST (feet + 1.15 m): Prasnova floor 0 = `y=-25.35`. Too low sinks the player into the floor, and the peer
+  then draws the doll low, correctly (this once looked like a 0.8 m doll offset bug). Mid-ride `dollOffsets` read up to
+  ~0.13 m low at 30 fps: commands run after the car moved but before `LateGlueRiders`. The level-intro cutscene teleports both
   players ~60-90 s after a bench load: wait it out before staging rides.
 
 ## Saves & loads - `Sync/SaveSync.cs`, `Hooks/SaveDetours.cs`

@@ -36,6 +36,7 @@ New for melee tests: `state` also reports `sickness`, `sicknessMode`, `bitRoutin
 - `compare`: `Diff` values are host/client. Targets are translated first, so `client` means the same player on both sides.
 - A type change (`setprefab`) has to reach both peers before the spawn; `aitest.ps1 spawn prefab=` does that.
 - Positions: `feet` is what to compare with enemies and dolls. The player's own transform (`pos`) sits 1.15 m higher.
+  `tp at=` takes a floor position, but with `snap=0` it sets `pos` itself: add 1.15 m to the floor height or the player is stuck in it.
 - `NavMesh.CalculateTriangulation` is stripped from the game, hence the ray-column sampling in `AiTestPoints.cs`.
 - The instances continue the latest save. Every copy of the game shares ONE LocalLow save root, so a bench host and the
   user's own co-op host both write `IBMP_Coop\host` unless the bench sets `IBMP_SAVE_TAG=<tag>` (-> `IBMP_Coop\host_<tag>`,
