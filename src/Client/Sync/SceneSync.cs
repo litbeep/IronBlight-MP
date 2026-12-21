@@ -24,15 +24,17 @@ namespace IronBlightMP.Sync
         /// <summary>The scene the remote peer last reported being in.</summary>
         public static string RemoteScene { get; private set; }
 
-        /// <summary>True when both players are in the same (non-empty) scene.</summary>
+        /// <summary>True when both players are in the same (non-empty) scene AND the same campaign's world
+        /// (a different campaign's world with an equal scene name is "apart").</summary>
         public static bool SameScene =>
-            !string.IsNullOrEmpty(LocalScene) && LocalScene == RemoteScene;
+            !string.IsNullOrEmpty(LocalScene) && LocalScene == RemoteScene && SaveSync.CampaignMatch;
 
-        /// <summary>True only when we KNOW the players are in different scenes. Unknown (peer's
+        /// <summary>True only when we KNOW the players are in different scenes, or in different campaigns' worlds
+        /// (the same scene name in another campaign is another world). Unknown (peer's
         /// scene not received yet, e.g. during the connect window) counts as together, so we don't
         /// wrongly hide the avatar before the scene exchange completes.</summary>
         public static bool Apart =>
-            !string.IsNullOrEmpty(LocalScene) && !string.IsNullOrEmpty(RemoteScene) && LocalScene != RemoteScene;
+            !string.IsNullOrEmpty(LocalScene) && ((!string.IsNullOrEmpty(RemoteScene) && LocalScene != RemoteScene) || !SaveSync.CampaignMatch);
 
         /// <summary>Connection established — (re)send our scene, since the on-load broadcast may have
         /// happened before the peer was connected (client joins with a delay).</summary>
@@ -170,6 +172,7 @@ namespace IronBlightMP.Sync
             else if (!IsGameplayScene(LocalScene)) reason = $"host is not in a gameplay scene ('{LocalScene}')";
             else if (LoadingLocally) reason = $"host is loading '{_loadingInto}'";
             else if (SaveSync.Loading || SaveSync.LoadInFlight) reason = "host is in a coordinated save-load";
+            else if (!SaveSync.CampaignMatch) reason = "client is in another campaign's world";
             else if (from != LocalScene) reason = $"client started from '{from}', host is in '{LocalScene}'";
             else if (!IsGameplayScene(scene)) reason = "target is not a gameplay scene";
             else if (scene == LocalScene) reason = "target is the host's own scene";
@@ -223,6 +226,7 @@ namespace IronBlightMP.Sync
             if (Net.CoopNet.IsHost) return;               // the host's scene is the truth: only clients follow
             if (DebugNoFollow) return;
             if (_following) return;
+            if (!SaveSync.CampaignMatch) return;          // the teammate is in another campaign's world: their scenes mean nothing here
             if (LoadingLocally) return;                   // already loading a level; re-check once we arrive
             if (SaveSync.Loading) return;                 // a coordinated save-load is in flight: it decides where we are
             if (string.IsNullOrEmpty(RemoteScene) || RemoteScene == LocalScene) return;

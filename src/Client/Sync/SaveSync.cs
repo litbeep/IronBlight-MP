@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text.Json.Nodes;
+using HarmonyLib;
 using LiteNetLib.Utils;
 using UnityEngine;
 using Il2Cpp;
@@ -18,6 +19,8 @@ using IronBlightMP.Net;
 //   * coordinated load       - LoadBegin / LoadReady / LoadRelease barrier with a shared fade + input freeze
 //   * join                   - on connect the host pushes its save and pulls the client into its world
 //   * both-down              - HOST decides: reload (coordinated) or GameOver in Iron Man
+//   * campaign identity      - each New Campaign gets an id stamped into the host's saves; a client only reuses its own
+//                              player profiles from the SAME campaign, and live sync pauses while the peers differ
 // Every step logs with a [save-sync] prefix. Kill-switch: IBMP_NO_SAVE_SYNC=1.
 namespace IronBlightMP.Sync
 {
@@ -390,9 +393,11 @@ namespace IronBlightMP.Sync
         {
             if (Disabled || !CoopNet.IsClient) return;
             _handshaken = true;
+            _remoteCampaign = null;   // the host sends its id right after our Ack
             Log($"linked to host '{CoopNet.RemoteKey}' - save folder redirected to '{RedirectDir}'");
             LoadProfileFromDisk();
             _verifyPending = true;
+            SendCampaign();
         }
 
         public static void OnNetStopped()
@@ -401,22 +406,121 @@ namespace IronBlightMP.Sync
             if (_handshaken) Log("disconnected - clearing client link state");
             _handshaken = false;
             if (CoopNet.IsClient) { _redirectOk = false; _verifyPending = true; }
+            ForgetWorldIfMidLoad("net stopped", false);   // before _cStage / _cContinued are reset
             _hActive = false; _joinPending = false; _pullAfterNewGame = false; _mirrorPending = false;
             _cStage = CStage.Idle; _capStage = 0; _capWantSha = null; _swallowed = false; _deferred = false;
+            _remoteCampaign = null; _lastMatch = true; _cContinued = false; _gateDropped.Clear();   // _clientCampaign stays: that world is still what we stand in
             if (_localLoading) EndLoading("net stopped");
+        }
+
+        // ================= campaign identity =================
+        // A New Campaign gets a random id ("ibmpCampaign" in every host save). "" = a legacy save without one, null = unknown.
+        private static string _hostCampaignV, _clientCampaignV, _remoteCampaignV;
+        /// <summary>Bumped whenever the host, client or remote campaign changes value: queues stamped with an older epoch are stale.</summary>
+        public static int CampaignEpoch;
+        private static void SetCamp(ref string f, string v, string what)
+        {
+            if (f == v) return;
+            f = v; CampaignEpoch++;
+            Log($"campaign epoch {CampaignEpoch}: {what} -> {CShort(v)}");
+            // Invalidate the old epoch's queued journal/key state NOW, before any packet of the new epoch is accepted.
+            try { JournalSync.OnCampaignEpoch(CampaignEpoch); } catch (Exception e) { Warn("journal epoch reset threw: " + e.Message); }
+            try { KeyItemSync.OnCampaignEpoch(CampaignEpoch); } catch (Exception e) { Warn("keypool epoch reset threw: " + e.Message); }
+        }
+        private static string _hostCampaign { get => _hostCampaignV; set => SetCamp(ref _hostCampaignV, value, "host campaign"); }       // host: campaign of the world being played
+        private static string _clientCampaign { get => _clientCampaignV; set => SetCamp(ref _clientCampaignV, value, "client campaign"); }   // client: campaign of the world we stand in (committed once a load's scene is up)
+        private static string _cCampaign;        // client: campaign of the current load round's blob (pending until committed)
+        private static string _remoteCampaign { get => _remoteCampaignV; set => SetCamp(ref _remoteCampaignV, value, "teammate campaign"); }   // the teammate's campaign (null until received, or "?" = no campaign world)
+        private static bool _lastMatch = true, _cContinued;
+        private static readonly HashSet<string> _gateDropped = new HashSet<string>();
+        private static readonly Dictionary<string, string> _blobCamp = new Dictionary<string, string>();   // blob sha -> campaign
+
+        private static string CShort(string c) => c == null ? "?" : c.Length == 0 ? "legacy" : c.Substring(0, Math.Min(8, c.Length));
+
+        /// <summary>The campaign id stamped into a save ("" = none, a legacy save).</summary>
+        private static string ReadCampaign(byte[] data)
+        {
+            try { return JsonNode.Parse(data)?["ibmpCampaign"]?.GetValue<string>() ?? ""; }
+            catch { return ""; }
+        }
+
+        /// <summary>False while both peers are in a session but not in the same campaign's world (or one side's campaign is
+        /// unknown): world, doll, journal and key-item sync pause. True when alone, with save sync off, or in dev loopback
+        /// (one process, no separate peer state).</summary>
+        public static bool CampaignMatch
+        {
+            get
+            {
+                if (Disabled || !CoopNet.IsRunning || CoopNet.IsLoopback || !CoopNet.HasPeer) return true;
+                string own = CoopNet.IsHost ? _hostCampaign : _clientCampaign;
+                if (_remoteCampaign == "*") return true;   // teammate runs without save sync: nothing to compare
+                return own != null && _remoteCampaign != null && own == _remoteCampaign;
+            }
+        }
+
+        /// <summary>Tell the teammate which campaign world we are in ("?" when none).</summary>
+        public static void SendCampaign()
+        {
+            if (Disabled || !CoopNet.IsRunning || CoopNet.IsLoopback) return;
+            string own = CoopNet.IsHost ? _hostCampaign : _clientCampaign;
+            CoopNet.SendCampaignInfo(own);
+            Log($"sent our campaign {CShort(own)} ({(CoopNet.IsHost ? "host" : "client")})");
+        }
+
+        public static void OnCampaignInfo(string c)
+        {
+            if (Disabled) return;
+            _remoteCampaign = c;
+            if (c == "*") Log("teammate runs without save sync: campaign gate disabled");
+            string own = CoopNet.IsHost ? _hostCampaign : _clientCampaign;
+            Log($"teammate's campaign {CShort(c)}, ours {CShort(own)} -> {(CampaignMatch ? "same" : "DIFFERENT")}");
+            WatchMatch();
+            SceneSync.Recheck();
+        }
+
+        private static void WatchMatch()
+        {
+            bool m = CampaignMatch;
+            if (m == _lastMatch) return;
+            _lastMatch = m;
+            if (m) _gateDropped.Clear();
+            string own = CoopNet.IsHost ? _hostCampaign : _clientCampaign;
+            Log($"campaign gate {(m ? "OPEN" : "CLOSED")} (ours {CShort(own)}, teammate {CShort(_remoteCampaign)}) - {(m ? "live sync resumed" : "doll/world/journal/key sync paused")}");
+            SceneSync.Recheck();
+        }
+
+        /// <summary>A gated packet arrived while the campaigns differ: dropped (logged once per type per closed gate).</summary>
+        public static void NoteGateDrop(string type)
+        {
+            if (_gateDropped.Add(type)) Log($"dropping {type} packets: teammate is in another campaign's world (ours {CShort(CoopNet.IsHost ? _hostCampaign : _clientCampaign)}, theirs {CShort(_remoteCampaign)})");
+        }
+
+        /// <summary>MainMenu.OnNewGame prefix: the host starts a New Campaign - a fresh id, and the old world's mirror state goes.</summary>
+        internal static void OnNewGame()
+        {
+            if (Disabled || !CoopNet.IsRunning || !CoopNet.IsHost || !RedirectActive) return;
+            _hostCampaign = Guid.NewGuid().ToString("N");
+            _hostBlob = null; _hostHash = null; _hostScene = null; _lastSentHash = null; _mirrorPending = false;
+            ChangeLog.Clear(); VisualHistory.Clear();
+            Log($"new campaign {CShort(_hostCampaign)} ({_hostCampaign}): old mirror state dropped, the next save carries the id");
+            SendCampaign();
+            WatchMatch();
         }
 
         // ================= host: blob mirroring =================
         private static byte[] _hostBlob; private static string _hostHash, _hostScene; private static float _hostBlobAt;
         private static string _lastSentHash;
         private static bool _mirrorPending; private static float _mirrorSince;
+        private static DateTime _mirrorSinceUtc;
+        /// <summary>UTC time the latest SaveGame call started (SaveDetours): a file older than this is not that save's output.</summary>
+        internal static DateTime LastSaveStartUtc = DateTime.MinValue;
         private static int _xferId;
 
         /// <summary>Host: a SaveGame just ran (detour) - mirror the finished file once the game is done writing.</summary>
         public static void HostOnSaveGame(bool isTrigger)
         {
             if (Disabled || !CoopNet.IsHost) return;
-            _mirrorPending = true; _mirrorSince = Now;
+            _mirrorPending = true; _mirrorSince = Now; _mirrorSinceUtc = LastSaveStartUtc;
             _tapesAtSave = -1;
             try { if (!KeyItemSync.IsDisabled && Player.instance != null) _tapesAtSave = Player.instance.cassetteCount; } catch { }
             Log($"host SaveGame(trigger={isTrigger}) -> will mirror the file once written");
@@ -426,24 +530,38 @@ namespace IronBlightMP.Sync
         private static readonly System.Text.RegularExpressions.Regex TapeKeyRx =
             new System.Text.RegularExpressions.Regex("\"ibmpCassetteCount\"\\s*:\\s*-?\\d+");
 
-        /// <summary>Stamp the held-tape count into the save text (top-level key), keeping the game's formatting.</summary>
-        private static byte[] StampTapes(byte[] data, int n)
+        private static readonly System.Text.RegularExpressions.Regex CampaignKeyRx =
+            new System.Text.RegularExpressions.Regex("\"ibmpCampaign\"\\s*:\\s*\"[0-9A-Za-z]*\"");
+
+        /// <summary>Stamp the held-tape count (n >= 0) and the campaign id (non-empty) into the save text as top-level keys,
+        /// keeping the game's formatting.</summary>
+        private static byte[] StampSave(byte[] data, int n, string campaign)
         {
             try
             {
                 string text = System.Text.Encoding.UTF8.GetString(data);
-                string key = "\"ibmpCassetteCount\": " + n;
-                if (TapeKeyRx.IsMatch(text))
-                    text = TapeKeyRx.Replace(text, key, 1);
-                else
+                string add = "";
+                if (n >= 0)
+                {
+                    string key = "\"ibmpCassetteCount\": " + n;
+                    if (TapeKeyRx.IsMatch(text)) text = TapeKeyRx.Replace(text, key, 1);
+                    else add += "\n    " + key + ",";
+                }
+                if (!string.IsNullOrEmpty(campaign))
+                {
+                    string key = "\"ibmpCampaign\": \"" + campaign + "\"";
+                    if (CampaignKeyRx.IsMatch(text)) text = CampaignKeyRx.Replace(text, key, 1);
+                    else add += "\n    " + key + ",";
+                }
+                if (add.Length > 0)
                 {
                     int i = text.IndexOf('{');
-                    if (i < 0) { Warn("stamp tapes: no '{' in the save"); return null; }
-                    text = text.Insert(i + 1, "\n    " + key + ",");
+                    if (i < 0) { Warn("stamp save: no '{' in the save"); return null; }
+                    text = text.Insert(i + 1, add);
                 }
                 return new System.Text.UTF8Encoding(false).GetBytes(text);
             }
-            catch (Exception e) { Warn("stamp tapes threw: " + e.Message); return null; }
+            catch (Exception e) { Warn("stamp save threw: " + e.Message); return null; }
         }
 
         private static int ReadTapes(byte[] data)
@@ -550,6 +668,10 @@ namespace IronBlightMP.Sync
             if (data == null) { Log("host OnContinue: no valid save file - plain load, nothing to sync"); return; }
             SetHostBlob(data, "load");
             if (RedirectActive) KeyItemSync.SetPendingTapes(ReadTapes(data));
+            _hostCampaign = ReadCampaign(data);
+            Log($"host loads campaign {CShort(_hostCampaign)} from '{Path.GetFileName(path)}'");
+            SendCampaign();
+            WatchMatch();
             bool peer = CoopNet.HasPeer;
             _hId++; _hSince = Now; _hActive = true; _hLocalLoading = true; _hAwaitScene = true; _hSceneAt = 0f; _hCatchUp = false;
             _hHostReady = false; _hExpectClient = peer; _hClientReady = !peer;
@@ -580,6 +702,7 @@ namespace IronBlightMP.Sync
         public static void HostOnPeerJoined()
         {
             if (Disabled || !CoopNet.IsHost) return;
+            _remoteCampaign = null;   // the client sends its id right after its Ack
             _joinPending = true; _joinSince = Now; _joinSavedOnce = false;
             Log("client joined - will push the host save once the host is in a game");
         }
@@ -691,7 +814,8 @@ namespace IronBlightMP.Sync
             string h = Sha(rx.Buf);
             if (h != rx.Hash) { Warn($"blob #{rx.Id} hash MISMATCH (got {h.Substring(0, 12)}, want {rx.Hash.Substring(0, 12)}) - discarded"); return; }
             _blobs[h] = rx.Buf; _blobOrder.Remove(h); _blobOrder.Add(h);
-            while (_blobOrder.Count > 3) { _blobs.Remove(_blobOrder[0]); _blobOrder.RemoveAt(0); }
+            string bc = ReadCampaign(rx.Buf); _blobCamp[h] = bc;
+            while (_blobOrder.Count > 3) { _blobs.Remove(_blobOrder[0]); _blobCamp.Remove(_blobOrder[0]); _blobOrder.RemoveAt(0); }
             _clientHash = h; _clientBlobLen = rx.Total; _clientBlobAt = Now;
             Log($"blob #{rx.Id} complete + sha256 verified ({rx.Total} B, scene '{rx.Scene}')");
             try
@@ -701,8 +825,17 @@ namespace IronBlightMP.Sync
             catch (Exception e) { Warn("could not keep host.json copy: " + e.Message); }
             // Every host save gets an own-player profile captured NOW, keyed by the blob's sha: a later reload of
             // this save restores the client to where it was when the host saved (not where it is at reload time).
-            if (!HasProfile(h)) { _capWantSha = h; _capWantSince = Now; _capRetryAt = 0f; }
+            // Only when the world we stand in is that save's campaign: otherwise the state we would capture is another campaign's.
+            if (!HasProfile(h))
+            {
+                _capWantSha = h; _capWantSince = Now; _capRetryAt = 0f;
+                if (!CaptureCampaignOk(h)) Log($"blob {Short(h)} is campaign {CShort(bc)} but we stand in {CShort(_clientCampaign)}: no profile capture until we are in it");
+            }
         }
+
+        /// <summary>The state captured now would belong to host save <paramref name="sha"/>'s campaign (we stand in it).</summary>
+        private static bool CaptureCampaignOk(string sha) =>
+            _clientCampaign != null && sha != null && _blobCamp.TryGetValue(sha, out var c) && c == _clientCampaign;
 
         // ================= client: coordinated load =================
         private enum CStage { Idle, Capture, WaitBlob, WaitScene, WaitRelease }
@@ -724,7 +857,9 @@ namespace IronBlightMP.Sync
                 return;
             }
             _cId = id; _cHash = hash; _cScene = scene; _cSince = Now; _cStage = CStage.Capture; _cCapStarted = false;
-            _cAwaitScene = false; _cSceneAt = 0f; _cCapWaitSince = 0f;
+            _cAwaitScene = false; _cSceneAt = 0f; _cCapWaitSince = 0f; _cContinued = false;
+            _cCampaign = _blobCamp.TryGetValue(hash, out var lc) ? lc : null;
+            Log($"round #{id}: blob campaign {CShort(_cCampaign)}, we stand in {CShort(_clientCampaign)}");
             CutsceneSync.OnLoadStarted();
             BeginLocalLoading();
         }
@@ -734,6 +869,7 @@ namespace IronBlightMP.Sync
             if (Disabled || !CoopNet.IsClient) return;
             if (id != _cId || _cStage == CStage.Idle) { Log($"LoadRelease #{id} (no matching local round) ignored"); return; }
             Log($"LoadRelease #{id} - unfreezing");
+            ForgetWorldIfMidLoad("released before our scene was committed");
             _cStage = CStage.Idle;
             EndLoading("release");
         }
@@ -773,15 +909,15 @@ namespace IronBlightMP.Sync
             }
             if (_capStage != 0) TickCapture();
             if (_capAt > 0f && Now >= _capAt && !_localLoading)
-            {   // initial profile ONLY when none exists at all (normal path: one capture per host save)
+            {   // initial profile ONLY when none exists for the campaign we stand in (normal path: one capture per host save)
                 _capAt = 0f;
-                if (!HasAnyProfile() && CanCapture()) BeginCapture("post-load", _cHash ?? "initial");
+                if (_clientCampaign != null && !HasCampaignProfile(_clientCampaign) && CanCapture()) BeginCapture("post-load", _cHash ?? "initial");
             }
             if (_capWantSha != null && _capStage == 0 && !_localLoading && Now >= _capRetryAt)
             {
                 if (HasProfile(_capWantSha)) _capWantSha = null;
                 else if (Now - _capWantSince > 90f) { Warn($"profile for host save {Short(_capWantSha)} could not be captured (90 s) - giving up"); _capWantSha = null; }
-                else if (CanCapture()) BeginCapture("blob", _capWantSha);
+                else if (CanCapture() && CaptureCampaignOk(_capWantSha)) BeginCapture("blob", _capWantSha);
                 else _capRetryAt = Now + 1f;
             }
 
@@ -798,19 +934,20 @@ namespace IronBlightMP.Sync
                     // Profile tied to THIS host save. Never re-capture "now" when an earlier one exists: the client
                     // has walked/cutscened since the host saved, and that spot is NOT what the save restores.
                     if (_capStage != 0) return;                       // a blob-time capture is in flight: let it finish
+                    if (_cCampaign == null && _blobCamp.TryGetValue(_cHash, out var cc)) _cCampaign = cc;
                     if (HasProfile(_cHash)) { _cStage = CStage.WaitBlob; _cBlobSince = Now; break; }
-                    if (_capWantSha == _cHash && _blobs.ContainsKey(_cHash))
+                    if (_capWantSha == _cHash && _blobs.ContainsKey(_cHash) && CaptureCampaignOk(_cHash))
                     {   // the blob arrived with this LoadBegin and its capture hasn't run yet: do it now (nothing older exists)
                         if (_cCapWaitSince == 0f) _cCapWaitSince = Now;
                         if (CanCapture()) { BeginCapture("blob", _cHash); return; }
                         if (Now - _cCapWaitSince < 6f) return;
                     }
-                    if (HasAnyProfile()) { _cStage = CStage.WaitBlob; _cBlobSince = Now; break; }   // most recent stored profile
+                    if (HasCampaignProfile(_cCampaign)) { _cStage = CStage.WaitBlob; _cBlobSince = Now; break; }   // most recent profile of this campaign
                     if (!_cCapStarted)
                     {
                         _cCapStarted = true;
-                        if (CanCapture()) { BeginCapture("load-last-resort", _cHash); return; }
-                        Log("no own-player profile at all and not capturable - the host's player state is used");
+                        if (CanCapture() && CaptureCampaignOk(_cHash)) { BeginCapture("load-last-resort", _cHash); return; }
+                        Log($"no own-player profile for campaign {CShort(_cCampaign)} and it is not capturable (we stand in {CShort(_clientCampaign)}) - the host's player state is used");
                     }
                     _cStage = CStage.WaitBlob; _cBlobSince = Now;
                     break;
@@ -824,6 +961,7 @@ namespace IronBlightMP.Sync
                         Log($"calling OnContinue(true) on the merged co-op save");
                         DifficultySync.EnsureFiles();
                         if (!SaveDetours.CallOnContinue(true, viaDetour: false)) ClientAbort("OnContinue failed", true);
+                        else _cContinued = true;
                     }
                     else if (Now - _cBlobSince > BlobWaitSeconds)
                         ClientAbort($"host blob sha={_cHash.Substring(0, Math.Min(12, _cHash.Length))} never arrived", true);
@@ -832,7 +970,10 @@ namespace IronBlightMP.Sync
                 case CStage.WaitScene:
                     if (_cSceneAt > 0f && Now - _cSceneAt >= SettleSeconds && Player.instance != null)
                     {
-                        Log($"scene '{SceneSync.LocalScene}' up - sending LoadReady #{_cId}");
+                        _clientCampaign = _cCampaign;   // the world we now stand in
+                        Log($"scene '{SceneSync.LocalScene}' up - now in campaign {CShort(_clientCampaign)} - sending LoadReady #{_cId}");
+                        SendCampaign();
+                        WatchMatch();
                         SendLoadReady(_cId);
                         _cStage = CStage.WaitRelease;
                     }
@@ -840,9 +981,22 @@ namespace IronBlightMP.Sync
             }
         }
 
+        /// <summary>A load abandoned after OnContinue ran but before the scene was committed (WaitScene): the world may be
+        /// half-loaded, so which campaign we are in is unknown until the next good load. Past that (WaitRelease) the committed identity stays.</summary>
+        private static void ForgetWorldIfMidLoad(string why, bool notify = true)
+        {
+            if (!_cContinued || _cStage != CStage.WaitScene) return;
+            _cContinued = false; _clientCampaign = null;
+            Log($"{why} after OnContinue: campaign of our world unknown - no profile captures until the next good load");
+            if (!notify) return;   // no peer to tell; the next Welcome sends it again
+            SendCampaign();
+            WatchMatch();
+        }
+
         private static void ClientAbort(string why, bool sendReady)
         {
             Warn($"client load aborted: {why}");
+            ForgetWorldIfMidLoad("abort");
             if (sendReady) SendLoadReady(_cId);
             _cStage = CStage.Idle;
             EndLoading("abort");
@@ -909,32 +1063,71 @@ namespace IronBlightMP.Sync
         private static string ProfilesDir => Path.Combine(RedirectDir, "profiles");
         private static string ProfileFile(string sha) => Path.Combine(ProfilesDir, Short(sha) + ".json");
         private static bool HasProfile(string sha) { try { return sha != null && File.Exists(ProfileFile(sha)); } catch { return false; } }
-        private static bool HasAnyProfile()
+        /// <summary>The campaign a stored profile was captured in ("" = legacy: no _campaign key).</summary>
+        private static string ProfCampaign(JsonObject p) { try { return p?["_campaign"]?.GetValue<string>() ?? ""; } catch { return ""; } }
+
+        private static readonly HashSet<string> _badProfiles = new HashSet<string>();
+        /// <summary>Parse one profile file; an unreadable one is warned about once and skipped (null), never hiding the others.</summary>
+        private static JsonObject TryReadProfile(string path)
         {
-            try { return _profile != null || (Directory.Exists(ProfilesDir) && Directory.GetFiles(ProfilesDir, "*.json").Length > 0); }
-            catch { return false; }
+            try { return JsonNode.Parse(File.ReadAllText(path))?.AsObject(); }
+            catch (Exception e)
+            {
+                if (_badProfiles.Add(path)) Warn($"unreadable profile {Path.GetFileName(path)} skipped: {e.Message}");
+                return null;
+            }
         }
 
-        /// <summary>The profile that belongs to host save <paramref name="sha"/>; else the most recent stored one;
-        /// else the legacy player.json. Logs which was chosen.</summary>
-        private static JsonObject ChooseProfile(string sha, out string scene)
+        /// <summary>A stored profile (a profiles/ file or the legacy player.json) exists for <paramref name="campaign"/>.</summary>
+        private static bool HasCampaignProfile(string campaign)
+        {
+            if (campaign == null) return false;
+            try
+            {
+                if (_profile != null && ProfCampaign(_profile) == campaign) return true;
+                if (!Directory.Exists(ProfilesDir)) return false;
+                foreach (var f in Directory.GetFiles(ProfilesDir, "*.json"))
+                {
+                    var p = TryReadProfile(f);
+                    if (p != null && ProfCampaign(p) == campaign) return true;
+                }
+            }
+            catch (Exception e) { Warn("profile scan failed: " + e.Message); }
+            return false;
+        }
+
+        /// <summary>The profile that belongs to host save <paramref name="sha"/> (same campaign only); else the most recent
+        /// profile of the same campaign; else the legacy player.json if it is the same campaign; else none (a clean start
+        /// on the host's fresh player state). Logs which was chosen and why.</summary>
+        private static JsonObject ChooseProfile(string sha, string campaign, out string scene)
         {
             scene = null;
             try
             {
-                string f = null, how = null;
-                if (HasProfile(sha)) { f = ProfileFile(sha); how = "this save's own"; }
-                else if (Directory.Exists(ProfilesDir))
+                string f = null, how = null; JsonObject prof = null;
+                if (HasProfile(sha))
+                {
+                    var own = TryReadProfile(ProfileFile(sha));
+                    if (own == null) { }
+                    else if (ProfCampaign(own) == campaign) { f = ProfileFile(sha); prof = own; how = "this save's own"; }
+                    else Log($"profile {Short(sha)} is campaign {CShort(ProfCampaign(own))}, the save is {CShort(campaign)} - not used");
+                }
+                if (f == null && Directory.Exists(ProfilesDir))
                 {
                     DateTime best = DateTime.MinValue;
                     foreach (var c in Directory.GetFiles(ProfilesDir, "*.json"))
-                    { var t = File.GetLastWriteTimeUtc(c); if (t > best) { best = t; f = c; } }
-                    if (f != null) how = "FALLBACK: most recent, none for this save";
+                    {
+                        var t = File.GetLastWriteTimeUtc(c);
+                        if (t <= best) continue;
+                        var cand = TryReadProfile(c);
+                        if (cand == null || ProfCampaign(cand) != campaign) continue;
+                        best = t; f = c; prof = cand;
+                    }
+                    if (f != null) how = $"FALLBACK: most recent of campaign {CShort(campaign)}, none for this save";
                 }
-                JsonObject prof = null;
-                if (f != null) { prof = JsonNode.Parse(File.ReadAllText(f))?.AsObject(); Log($"profile used for host save {Short(sha)}: {Path.GetFileNameWithoutExtension(f)} ({how}, captured {prof?["_at"]})"); }
-                else if (_profile != null) { prof = _profile; Log($"profile used for host save {Short(sha)}: legacy player.json (no per-save profiles)"); }
-                else Log($"profile used for host save {Short(sha)}: NONE");
+                if (f != null) Log($"profile used for host save {Short(sha)}: {Path.GetFileNameWithoutExtension(f)} ({how}, captured {prof?["_at"]})");
+                else if (_profile != null && ProfCampaign(_profile) == campaign) { prof = _profile; Log($"profile used for host save {Short(sha)}: legacy player.json (campaign {CShort(campaign)}, no per-save profiles)"); }
+                else Log($"profile used for host save {Short(sha)}: NONE - new/other campaign {CShort(campaign)}: no profile of it, starting clean on the host's player state");
                 scene = prof?["_scene"]?.GetValue<string>();
                 return prof;
             }
@@ -950,7 +1143,8 @@ namespace IronBlightMP.Sync
                 int spawnTriggers = host["itemSpawnTriggers"] is JsonArray ist ? ist.Count : -1;
                 Log($"itemSpawnTriggers: {spawnTriggers} entries - RISK: keyed by Unity instanceID, may differ between processes");
                 int applied = 0; bool ownPos = false;
-                var profile = ChooseProfile(sha, out string profScene);
+                _cCampaign = ReadCampaign(hostBlob);
+                var profile = ChooseProfile(sha, _cCampaign, out string profScene);
                 if (profile != null)
                 {
                     ownPos = profScene != null && profScene == hostScene;
@@ -964,13 +1158,12 @@ namespace IronBlightMP.Sync
                 }
                 Log($"merge: host world '{hostScene}' + own profile ({(profile == null ? "none" : applied + " player keys")}), position from {(ownPos ? "client's own" : "host")}");
                 byte[] merged = System.Text.Encoding.UTF8.GetBytes(host.ToJsonString());
-                WriteMergedSlot(merged);
-                return true;
+                return WriteMergedSlot(merged);
             }
             catch (Exception e) { Warn("merge threw: " + e); return false; }
         }
 
-        private static void WriteMergedSlot(byte[] merged)
+        private static bool WriteMergedSlot(byte[] merged)
         {
             string dir = RedirectDir;
             Directory.CreateDirectory(dir);
@@ -983,11 +1176,13 @@ namespace IronBlightMP.Sync
             try { latest = SaveSystem.GetLatestValidSavePath(); } catch { }
             bool ok = latest != null && Path.GetFullPath(latest).Equals(Path.GetFullPath(slot), StringComparison.OrdinalIgnoreCase);
             Log($"merged co-op save written: {merged.Length} B -> '{slot}'; game's latest save = '{latest}' ({(ok ? "match" : "MISMATCH")})");
+            if (!ok) Warn("the game would not load our staged slot - aborting this load before OnContinue");
+            return ok;
         }
 
         // ================= client: own-player profile capture =================
         private static int _capStage; private static float _capStart, _capAt, _capRetryAt, _capWantSince; private static DateTime _capStartUtc;
-        private static string _capSha, _capWantSha;
+        private static string _capSha, _capWantSha, _capCampaign;
 
         private static bool CanCapture() =>
             RedirectActive && _redirectOk && Player.instance != null && !DownedState.IsDowned && InGameplay() && !IsSaving();
@@ -998,8 +1193,8 @@ namespace IronBlightMP.Sync
 
         private static void BeginCapture(string why, string sha)
         {
-            _capStage = 1; _capStart = Now; _capStartUtc = DateTime.UtcNow; _capSha = sha;
-            Log($"capturing own-player profile ({why}) for host save {Short(sha)}: SaveGame(false) into the redirected folder");
+            _capStage = 1; _capStart = Now; _capStartUtc = DateTime.UtcNow; _capSha = sha; _capCampaign = _clientCampaign;
+            Log($"capturing own-player profile ({why}) for host save {Short(sha)} (campaign {CShort(_capCampaign)}): SaveGame(false) into the redirected folder");
             if (!SaveDetours.CallSaveGame(false, viaDetour: false)) { _capStage = 0; _capRetryAt = Now + 3f; }
         }
 
@@ -1016,6 +1211,11 @@ namespace IronBlightMP.Sync
 
         private static void TickCapture()
         {
+            if (_clientCampaign != _capCampaign)
+            {   // a load changed the world under the capture: the file would be the other campaign's state
+                Warn($"capture discarded: the world changed from campaign {CShort(_capCampaign)} to {CShort(_clientCampaign)} meanwhile");
+                _capStage = 0; _capRetryAt = Now + 3f; return;
+            }
             float waited = Now - _capStart;
             if (waited < 0.3f || (IsSaving() && waited < 8f)) return;
             try
@@ -1036,6 +1236,7 @@ namespace IronBlightMP.Sync
                 string scene = src["sceneName"]?.GetValue<string>();
                 prof["_scene"] = scene;
                 prof["_at"] = DateTime.Now.ToString("s");
+                prof["_campaign"] = _capCampaign ?? "";
                 _profile = prof; _profileScene = scene; _profileAt = DateTime.Now;
                 prof["_sha"] = _capSha;
                 string json = prof.ToJsonString();
@@ -1044,7 +1245,7 @@ namespace IronBlightMP.Sync
                 File.WriteAllText(ProfileFile(_capSha), json);
                 PruneProfiles(10);
                 if (_capWantSha == _capSha) _capWantSha = null;
-                Log($"own-player profile captured ({prof.Count - 3} keys, scene '{scene}', health={prof["health"]}) -> profiles/{Short(_capSha)}.json");
+                Log($"own-player profile captured ({prof.Count - 4} keys, scene '{scene}', campaign {CShort(_capCampaign)}, health={prof["health"]}) -> profiles/{Short(_capSha)}.json");
             }
             catch (Exception e) { Warn("profile capture threw: " + e.Message); _capRetryAt = Now + 3f; }
             _capStage = 0;
@@ -1083,7 +1284,7 @@ namespace IronBlightMP.Sync
             Log($"load finished ({why}) - unfrozen, fading in");
             WorldSync.NotifySceneLoaded();   // fresh post-load grace window for world/enemy sync
             SceneSync.Recheck();
-            if (CoopNet.IsClient && !HasAnyProfile()) _capAt = Now + 3f;   // only to create the very first profile
+            if (CoopNet.IsClient && _clientCampaign != null && !HasCampaignProfile(_clientCampaign)) _capAt = Now + 3f;   // only to create this campaign's first profile
             CutsceneSync.OnLoadEnded(CoopNet.IsHost);   // play the level intro(s) held back during the load
             if (CoopNet.IsHost) KeyItemSync.OnHostLoadEnded();
         }
@@ -1197,6 +1398,7 @@ namespace IronBlightMP.Sync
                 }
             }
             if (!CoopNet.IsRunning) return;
+            WatchMatch();
 
             if (CoopNet.IsHost) HostTick();
             else if (CoopNet.IsClient) ClientTick();
@@ -1209,20 +1411,33 @@ namespace IronBlightMP.Sync
             {
                 _mirrorPending = false;
                 var data = ReadLatestSave(out string savePath);
-                if (RedirectActive && _tapesAtSave >= 0 && data != null)
+                if (data != null && File.GetLastWriteTimeUtc(savePath) < _mirrorSinceUtc.AddMilliseconds(-50))
+                {   // a skipped trigger save: the newest file is an older save (possibly another campaign's) - never mirror it
+                    Log($"no fresh save written - not mirrored ('{Path.GetFileName(savePath)}' is from {File.GetLastWriteTimeUtc(savePath):HH:mm:ss.fff}, save started {_mirrorSinceUtc:HH:mm:ss.fff})");
+                    data = null;
+                }
+                if (data != null && _hostCampaign == null)
+                {   // a game we did not see start (no New Campaign / Continue seen): take its id from the save
+                    _hostCampaign = ReadCampaign(data);
+                    Log($"host campaign taken from the save: {CShort(_hostCampaign)}");
+                    SendCampaign();
+                    WatchMatch();
+                }
+                string stampId = string.IsNullOrEmpty(_hostCampaign) ? null : _hostCampaign;
+                if (RedirectActive && (_tapesAtSave >= 0 || stampId != null) && data != null)
                 {
-                    var stamped = StampTapes(data, _tapesAtSave);
+                    var stamped = StampSave(data, _tapesAtSave, stampId);
                     if (stamped != null)
                     {
+                        data = stamped;   // the mirrored blob always carries the stamp, even if the file write below fails
                         try
                         {
                             string tmp = savePath + ".tmp";
                             File.WriteAllBytes(tmp, stamped);
                             File.Move(tmp, savePath, true);
-                            data = stamped;
-                            Log($"stamped ibmpCassetteCount={_tapesAtSave} into '{Path.GetFileName(savePath)}'");
+                            Log($"stamped ibmpCassetteCount={_tapesAtSave} ibmpCampaign={CShort(stampId)} into '{Path.GetFileName(savePath)}'");
                         }
-                        catch (Exception e) { Warn("write stamped save threw: " + e.Message); }
+                        catch (Exception e) { Warn($"write stamped save threw: {e.Message} - the blob still carries the stamp, but a later Continue of '{Path.GetFileName(savePath)}' would read it as a legacy save"); }
                     }
                 }
                 _tapesAtSave = -1;
@@ -1269,5 +1484,16 @@ namespace IronBlightMP.Sync
                  + $" | peer {(CoopNet.HasPeer ? "yes" : "no")} | round #{_hId}{(_hActive ? " ACTIVE" : "")}";
         }
         public static string RedirectInfo() => RedirectActive ? RedirectDir : "(real save folder)";
+    }
+
+    /// <summary>Host starts a New Campaign (MainMenu.OnNewGame, no params: reference-only Harmony Prefix, fails open).</summary>
+    [HarmonyPatch(typeof(MainMenu), nameof(MainMenu.OnNewGame))]
+    internal static class MainMenu_OnNewGame_Campaign
+    {
+        private static void Prefix()
+        {
+            try { SaveSync.OnNewGame(); }
+            catch (Exception e) { MelonLogger.Warning("[save-sync] OnNewGame prefix threw: " + e.Message); }
+        }
     }
 }

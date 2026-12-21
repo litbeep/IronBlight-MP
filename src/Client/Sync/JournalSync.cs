@@ -35,6 +35,7 @@ namespace IronBlightMP.Sync
             public List<string> Names;
             public bool IsSet;
             public int ReplyPeer = -1;      // host: send our set back to this peer afterwards
+            public int Epoch;               // SaveSync.CampaignEpoch at enqueue time
         }
 
         private static readonly List<Pending> _pending = new List<Pending>();
@@ -42,6 +43,17 @@ namespace IronBlightMP.Sync
         private static readonly HashSet<string> _warned = new HashSet<string>();
 
         private static bool _wasConnected, _sendSet;
+        private static bool _resendOnEpoch;
+
+        /// <summary>SaveSync: our or the teammate's campaign just changed. Runs synchronously (inside the packet or tick that
+        /// changed it), so queued pages of the old epoch go BEFORE anything of the new epoch is accepted.</summary>
+        internal static void OnCampaignEpoch(int epoch)
+        {
+            if (Disabled) return;
+            if (_pending.Count > 0) MelonLogger.Msg($"[journal] campaign epoch -> {epoch}: dropped {_pending.Count} queued page change(s)");
+            _pending.Clear();
+            _resendOnEpoch = true;   // resend our pages once linked in the new epoch
+        }
         private static float _nextTick, _settleAt;
         private static IntPtr _lastSwapper, _lastPlayer;
         private static string _lastScene;
@@ -64,12 +76,19 @@ namespace IronBlightMP.Sync
             _nextTick = t + TickInterval;
             try
             {
-                bool connected = CoopNet.HasPeer;
+                bool connected = CoopNet.HasPeer && SaveSync.CampaignMatch;   // a teammate in another campaign's world is not a peer for pages
                 if (connected != _wasConnected)
                 {
                     _wasConnected = connected;
+                    MelonLogger.Msg($"[journal] {(connected ? "same-campaign teammate linked: will send our pages" : "no same-campaign teammate: page sync paused")}");
                     if (connected) _sendSet = true;
+                    else if (_pending.Count > 0)
+                    {
+                        MelonLogger.Msg($"[journal] dropped {_pending.Count} queued page change(s): teammate gone or in another campaign");
+                        _pending.Clear();
+                    }
                 }
+                if (_resendOnEpoch && connected) { _resendOnEpoch = false; _sendSet = true; }
 
                 var sw = ReadableSwapper.instance;
                 var player = Player.instance;
@@ -85,8 +104,8 @@ namespace IronBlightMP.Sync
                 }
                 if (t < _settleAt) return;
 
-                if (_pending.Count > 0) ApplyPending(sw);
-                if (_sendSet && CoopNet.HasPeer)
+                if (_pending.Count > 0 && connected) ApplyPending(sw);
+                if (_sendSet && connected)
                 {
                     _sendSet = false;
                     CoopNet.SendJournalSet(OwnedNames(sw));
@@ -108,6 +127,12 @@ namespace IronBlightMP.Sync
                 CoopMessages.Push("Already in your journal: " + Label(readable));
                 MelonLogger.Msg($"[journal] '{name}' already owned: duplicate pickup skipped");
                 return false;
+            }
+
+            if (!SaveSync.CampaignMatch)
+            {
+                MelonLogger.Msg($"[journal] pickup '{name}' in another campaign's world: not shared");
+                return true;
             }
 
             string guid = "";
@@ -137,7 +162,7 @@ namespace IronBlightMP.Sync
         public static void ApplyRemote(int srcKey, string guid, string name)
         {
             if (Disabled || string.IsNullOrEmpty(name)) return;
-            _pending.Add(new Pending { Src = srcKey, Names = new List<string> { name } });
+            _pending.Add(new Pending { Src = srcKey, Names = new List<string> { name }, Epoch = SaveSync.CampaignEpoch });
 
             if (string.IsNullOrEmpty(guid) || !SceneSync.SameScene || !_worldDone.Add(guid)) return;
             try
@@ -163,7 +188,7 @@ namespace IronBlightMP.Sync
         public static void OnSet(int peerId, List<string> names, bool fromHost)
         {
             if (Disabled || names == null) return;
-            _pending.Add(new Pending { IsSet = true, Names = names, ReplyPeer = fromHost ? -1 : peerId });
+            _pending.Add(new Pending { IsSet = true, Names = names, ReplyPeer = fromHost ? -1 : peerId, Epoch = SaveSync.CampaignEpoch });
         }
 
         private static void ApplyPending(ReadableSwapper sw)
@@ -171,8 +196,10 @@ namespace IronBlightMP.Sync
             var batch = new List<Pending>(_pending);
             _pending.Clear();
             bool hostGained = false;
+            int stale = 0;
             foreach (var p in batch)
             {
+                if (p.Epoch != SaveSync.CampaignEpoch) { stale++; continue; }
                 int added = 0;
                 string lastLabel = null;
                 foreach (var n in p.Names)
@@ -188,9 +215,10 @@ namespace IronBlightMP.Sync
                     else CoopMessages.Push($"Journal: {added} entries from your team");
                     RefreshJournal(sw);
                 }
-                if (p.IsSet && CoopNet.IsHost && p.ReplyPeer >= 0 && added == 0)
+                if (p.IsSet && CoopNet.IsHost && p.ReplyPeer >= 0 && added == 0 && SaveSync.CampaignMatch)
                     CoopNet.SendJournalSet(OwnedNames(sw), p.ReplyPeer);
             }
+            if (stale > 0) MelonLogger.Msg($"[journal] dropped {stale} queued page change(s) from an earlier campaign epoch");
             if (hostGained) _sendSet = true;   // broadcast the grown set (covers the replies we skipped)
         }
 

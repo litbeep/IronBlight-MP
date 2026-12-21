@@ -31,22 +31,43 @@ namespace IronBlightMP.Net
             Dispatch(type, 0, false, reader, (w, reliable) => { }, s => { });
         }
 
+        private static bool IsCampaignGated(PacketType t) =>
+            t == PacketType.JournalPickup || t == PacketType.JournalSet || t == PacketType.KeyItemPickup || t == PacketType.KeyPoolDelta
+            || t == PacketType.KeyPoolReq || t == PacketType.KeyPoolState || t == PacketType.KeyHoldings || t == PacketType.KeyHolders
+            || t == PacketType.KeyDrop || t == PacketType.ItemPickup;   // ItemPickup hides by guid with no scene check
+
         private static void Dispatch(PacketType type, int peerId, bool isHost, NetDataReader reader,
                                      Action<NetDataWriter, bool> reply, Action<string> log)
         {
+            if (CoopNet.IsRejected(isHost, peerId)) return;   // handshake rejected: nothing from this source is processed (the message is already consumed)
+            if (type != PacketType.Welcome && type != PacketType.HandshakeAck && !CoopNet.IsVerified(isHost, peerId))
+            {   // no passed key check yet from this source: only the handshake itself is processed
+                CoopNet.NoteUnverifiedDrop(isHost, peerId, type);
+                return;
+            }
+            // The teammate stands in another campaign's world: their journal / key-item state must not leak into ours.
+            if (IsCampaignGated(type) && !Sync.SaveSync.CampaignMatch) { Sync.SaveSync.NoteGateDrop(type.ToString()); return; }
             switch (type)
             {
                 case PacketType.Welcome:
                 {
                     int myId = reader.GetInt();
                     string greeting = reader.GetString();
-                    if (!isHost) CoopNet.SetMyPlayerId(myId);
+                    if (!isHost && greeting != NetProtocol.Key)
+                    {   // old or different build: the host greets with its protocol key
+                        MelonLogger.Error($"[net] version mismatch (host '{greeting}', ours '{NetProtocol.Key}') - leaving the session");
+                        Sync.CoopMessages.Push("Version mismatch: the host runs a different build of the mod");
+                        CoopNet.RequestLeave();
+                        break;
+                    }
+                    if (!isHost) { CoopNet.SetMyPlayerId(myId); CoopNet.MarkVerified(false, peerId); }
                     log($"got Welcome (myPlayerId={myId}, '{greeting}') — sending Ack");
                     var w = new NetDataWriter();
                     w.Put((byte)PacketType.HandshakeAck);
-                    w.Put("hello from client");
+                    w.Put(NetProtocol.Key);
                     reply(w, true);
                     SendMyName(reply);            // tell the host our display name
+                    if (Sync.SaveSync.Disabled) { MelonLogger.Msg("[net] save sync disabled here: telling the host the campaign gate is off"); CoopNet.SendCampaignInfo("*"); }
                     Sync.SceneSync.OnConnected(peerId);
                     Sync.SaveSync.OnWelcome();    // client: redirect saves into the per-host mod folder
                     break;
@@ -54,11 +75,26 @@ namespace IronBlightMP.Net
                 case PacketType.HandshakeAck:
                 {
                     string msg = reader.GetString();
+                    if (msg != NetProtocol.Key)
+                    {
+                        MelonLogger.Error($"[net] peer {peerId} version mismatch (client '{msg}', ours '{NetProtocol.Key}') - disconnecting it");
+                        CoopNet.KickPeer(peerId);
+                        break;
+                    }
+                    if (isHost) CoopNet.MarkVerified(true, peerId);
                     log($"got HandshakeAck ('{msg}') — HANDSHAKE COMPLETE");
                     SendMyName(reply);            // tell the client our display name
+                    if (Sync.SaveSync.Disabled) { MelonLogger.Msg("[net] save sync disabled here: telling the client the campaign gate is off"); CoopNet.SendCampaignInfo("*"); }
+                    Sync.SaveSync.SendCampaign(); // before the join push: the client gates its live sync on this
                     Sync.SceneSync.OnConnected(peerId);
                     Sync.DifficultySync.HostSend();   // host: push difficulty/modifiers before catch-up LoadBegin
                     Sync.SaveSync.HostOnPeerJoined(); // host: push our save + pull the client into our world
+                    break;
+                }
+                case PacketType.CampaignInfo:
+                {
+                    string camp = reader.GetString();
+                    Sync.SaveSync.OnCampaignInfo(camp == "?" ? null : camp);
                     break;
                 }
                 case PacketType.PlayerName:
@@ -157,7 +193,11 @@ namespace IronBlightMP.Net
                     string guid = reader.GetString();
                     byte kind = reader.GetByte();
                     int state = reader.GetInt();
-                    if (isHost) Sync.ChangeLog.RecordWorld(guid, kind, state, false);   // a client's change: part of the host world now
+                    if (isHost)
+                    {   // a client's change: part of the host world now, but not when it comes from another campaign's world
+                        if (Sync.SaveSync.CampaignMatch) Sync.ChangeLog.RecordWorld(guid, kind, state, false);
+                        else Sync.SaveSync.NoteGateDrop("ObjectState (not recorded)");
+                    }
                     Sync.WorldSync.ApplyRemote(guid, kind, state);
                     break;
                 }

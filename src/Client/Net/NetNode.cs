@@ -76,7 +76,7 @@ namespace IronBlightMP.Net
                     var w = new NetDataWriter();
                     w.Put((byte)PacketType.Welcome);
                     w.Put(assignedId);
-                    w.Put("welcome from host");
+                    w.Put(NetProtocol.Key);
                     peer.Send(w, DeliveryMethod.ReliableOrdered);
                     Log($"sent Welcome (assigned playerId={assignedId})");
                     Sync.EnemyHost.WantFullRoster();   // a joiner needs the ids and the corpses now, not at the next 10 s refresh
@@ -90,7 +90,7 @@ namespace IronBlightMP.Net
             _listener.PeerDisconnectedEvent += (peer, info) =>
             {
                 if (!_isHost) { _serverPeer = null; CoopNet.ResetMyPlayerId(); Sync.EnemySync.OnDisconnected(); }
-                else _assigned.Remove(peer.Id);
+                else { _assigned.Remove(peer.Id); CoopNet.ClearRejectedPeer(peer.Id); }
                 Log($"peer disconnected: {info.Reason}");
                 if (_isHost) Sync.KeyItemSync.HostOnPeerLeft(peer.Id);   // before RemovePeer: the name is still known
                 Sync.PlayerSync.RemovePeer(peer.Id);   // instant avatar removal + "left" notice
@@ -155,6 +155,13 @@ namespace IronBlightMP.Net
         {
             foreach (var p in _mgr)
                 if (p.Id == peerId) { p.Send(writer, dm); return; }
+        }
+
+        /// <summary>Host side: disconnect ONE client (by LiteNetLib peer id).</summary>
+        public void Disconnect(int peerId)
+        {
+            foreach (var p in _mgr)
+                if (p.Id == peerId) { p.Disconnect(); return; }
         }
 
         /// <summary>Host side: ids of the connected clients.</summary>

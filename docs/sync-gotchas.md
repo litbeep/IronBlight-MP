@@ -571,6 +571,44 @@ at their doll. Kill-switch `IBMP_NO_INVENTORY_SYNC=1`.
   profile, last resort = capture now. No capture at LoadBegin / after load any more (that put the client at its
   post-save position after a reload); a post-load capture only creates the very first profile. Captures retry for 90 s if
   the client can't save yet (downed, loading, saving).
+- **Campaign id (key `/26`, `CampaignInfo` = 63).** The save JSON has no campaign identity, so the "most recent profile"
+  fallback used to hand a New Campaign the client's OLD inventory, keys and journal pages (and JournalSync then pushed
+  those pages to the host). Now:
+  - **Host.** A Harmony Prefix on `MainMenu.OnNewGame()` (no params; the Easy/Normal/... buttons only open the Modifiers
+    panel, Prologue etc. call `OnNewGame`; cancelling with X calls nothing) creates a GUID, drops the old mirror state
+    (blob, hash, ChangeLog, VisualHistory) and stamps `"ibmpCampaign"` into every mirrored save next to
+    `ibmpCassetteCount`. The stamped bytes are mirrored even if the write-back fails. `HostBeginLoad` reads the id back;
+    a save without one is "legacy" (`""`) and stays unstamped.
+  - **Mirror freshness.** The mirror only takes a latest file written after `SaveDetours` saw the SaveGame START
+    (`LastSaveStartUtc`; the game writes before the detour returns).
+  - **Client profiles.** Profiles carry `_campaign`. `ChooseProfile` uses this sha's profile only if it is the same
+    campaign, else the most recent profile of the SAME campaign, else none: a clean start on the host's fresh player
+    state.
+  - **Captures.** Blob-time, last-resort and post-load captures only run when the world the client stands in
+    (`_clientCampaign`, committed when a coordinated load's scene is up, unknown after a load abandoned mid-way) is that
+    blob's campaign.
+  - **Live-sync gate.** Each side sends its campaign (`?` = none, `*` = save sync off) on Welcome/Ack, on New Campaign,
+    on host loads and on client commits. `SaveSync.CampaignMatch` gates:
+    - `SceneSync.SameScene`/`Apart`, so dolls, enemies, world, decals and replays treat another campaign's world as apart;
+    - scene following (both directions);
+    - JournalSync and KeyItemSync "linked" state. Their queues, cached pool snapshot and holdings are dropped
+      SYNCHRONOUSLY when `SaveSync.CampaignEpoch` changes (any change of either side's campaign). Doing it on the next
+      throttled tick would also wipe a valid delta accepted right after the change, and the client would wait forever
+      for its ack;
+    - the host's ChangeLog recording of client ObjectState;
+    - incoming journal/key/`ItemPickup` packets (dropped in `PacketRouter.Dispatch`).
+
+    Cutscene packets are NOT gated: the held level-intro handoff runs while the client's campaign is still changing.
+    Downed/revive, damage and inventory packets aren't campaign-gated either: they are player-state, and dolls/damage are
+    already hidden by `Apart`.
+  - **Handshake.** Welcome and HandshakeAck carry `NetProtocol.Key`. A mismatch rejects the peer at once (packets from it
+    are no longer dispatched) and tears down on the next poll. This is the only build check on Steam, because
+    LiteNetLib refuses a wrong key at connect.
+  - **Bench 2026-12-21.** Legacy save -> New Campaign: the client started clean, and a journal page it owned was not
+    pushed. A restart + Continue read the id back. A same-campaign reload with no profile for its sha fell back to that
+    campaign's profile even with a newer legacy profile on disk.
+  - **Observation.** The first host save taken right after a New Campaign (Tutorial) disappeared from the slot folder
+    shortly after (the prologue seems to delete it); later saves persist.
 
 - **Co-op save isolation (whole session, host AND client).** While `CoopSession.Active` every save path getter is
   redirected: `SaveSystem.saveDirectory`, `saveIndexPath`, `modifiersSavePath`, `gameModeSavePath`, `tutorialSavePath`,

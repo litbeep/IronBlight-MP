@@ -124,9 +124,27 @@ namespace IronBlightMP.Net
         }
 
 
+        private static bool _kickPending;
+        /// <summary>Host: drop the connected client(s) on the next poll (single-client today). Never from inside the receive loop.</summary>
+        public static void KickClients() { if (_isHost) _kickPending = true; }
+
         public static void Poll()
         {
             if (!_running) return;
+            if (_kickPending)
+            {
+                _kickPending = false;
+                foreach (var c in _connectedClients)
+                {
+                    uint kid = c;
+                    MelonLogger.Msg($"[steam] kicking connection {kid} (handshake rejected)");
+                    try { SteamNetworkingSockets.Internal.CloseConnection(c, 0, "version mismatch", true); } catch { }
+                }
+                CoopNet.ClearRejectedPeer(0);   // the connection is closed: the single Steam peer id is free again
+                _connectedClients.Clear();   // _acceptedConns keeps the ids so a late status callback does not re-accept
+                IronBlightMP.Sync.KeyItemSync.HostOnPeerLeft(0);
+                IronBlightMP.Sync.PlayerSync.RemovePeer(0);
+            }
 
             // Dispatch queued connection-status changes to our native callback. This is the raw
             // ISteamNetworkingSockets pump — distinct from Facepunch's SteamClient.RunCallbacks (which
@@ -148,6 +166,7 @@ namespace IronBlightMP.Net
                         try { SteamNetworkingSockets.Internal.CloseConnection(c, 0, "dropped", false); } catch { }
                         _connectedClients.RemoveAt(i);
                         _acceptedConns.Remove(cid);
+                        CoopNet.ClearVerifiedPeer(0);
                         IronBlightMP.Sync.KeyItemSync.HostOnPeerLeft(0);
                         IronBlightMP.Sync.PlayerSync.RemovePeer(0); // single remote peer → avatar key 0
                     }
@@ -252,7 +271,7 @@ namespace IronBlightMP.Net
             var w = new NetDataWriter();
             w.Put((byte)PacketType.Welcome);
             w.Put(1);
-            w.Put("welcome from host");
+            w.Put(NetProtocol.Key);
             Send(connection, w.CopyData(), true);
             Sync.EnemyHost.WantFullRoster();
         }

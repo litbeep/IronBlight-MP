@@ -41,6 +41,7 @@ namespace IronBlightMP.Net
 
         internal static void ResetMyPlayerId()
         {
+            _hostVerified = false;   // the host link is gone: its next Welcome must verify again
             MyPlayerId = -1;
             Sync.DifficultySync.Clear();
         }
@@ -64,6 +65,9 @@ namespace IronBlightMP.Net
 
         /// <summary>This process is a client (mirrors host-authoritative state).</summary>
         public static bool IsClient => _steam ? !_steamHost : (_client != null);
+
+        /// <summary>Dev loopback: host and client run in this one process (no separate peer state to compare).</summary>
+        public static bool IsLoopback => !_steam && _host != null && _client != null;
 
         /// <summary>Send calls made (each is one Steam message; LiteNetLib may merge several into one datagram).</summary>
         public static long MessagesSent;
@@ -117,7 +121,7 @@ namespace IronBlightMP.Net
             MelonLogger.Msg($"[net] HOST mode — listening on udp/{port}");
             _host = new NetNode("host", isHost: true);
             _host.StartHost(port);
-            _running = true;
+            _running = true; _rejectedSelf = false; ClearVerified();
         }
 
         public static void Connect(string address, int port = NetProtocol.DefaultPort)
@@ -127,7 +131,7 @@ namespace IronBlightMP.Net
             _client = new NetNode("client", isHost: false);
             RemoteKey = $"lan_{address}_{port}";
             _client.StartClient(address, port);
-            _running = true;
+            _running = true; _rejectedSelf = false; ClearVerified();
         }
 
         public static void StartLoopbackSelfTest(int port = NetProtocol.DefaultPort)
@@ -138,7 +142,7 @@ namespace IronBlightMP.Net
             _host.StartHost(port);
             _client = new NetNode("client", isHost: false);
             _client.StartClient("127.0.0.1", port);
-            _running = true;
+            _running = true; _rejectedSelf = false; ClearVerified();
         }
 
         /// <summary>Steam relay host: open a relay socket friends can join by our SteamId.</summary>
@@ -147,7 +151,7 @@ namespace IronBlightMP.Net
             if (_running) return;
             _steam = true; _steamHost = true;
             SteamTransport.StartHost();
-            _running = true;
+            _running = true; _rejectedSelf = false; ClearVerified();
         }
 
         /// <summary>Steam relay client: connect to a host by SteamId64.</summary>
@@ -157,12 +161,67 @@ namespace IronBlightMP.Net
             _steam = true; _steamHost = false;
             RemoteKey = "steam_" + hostSteamId;
             SteamTransport.Connect(hostSteamId);
-            _running = true;
+            _running = true; _rejectedSelf = false; ClearVerified();
+        }
+
+        // Handshake rejected (version mismatch): leave the session from the next poll, never from inside a receive callback.
+        private static bool _leaveRequested;
+        internal static void RequestLeave()
+        {
+            _leaveRequested = true; _rejectedSelf = true;   // teardown waits for the next poll; packets from the host stop being dispatched now
+            MelonLogger.Msg("[net] handshake rejected: ignoring further packets from the host");
+        }
+
+        // Rejected sources: PacketRouter.Dispatch drops everything from them until the physical teardown is done.
+        private static bool _rejectedSelf;                                                  // client: the host was rejected
+        private static readonly System.Collections.Generic.HashSet<int> _rejectedPeers = new System.Collections.Generic.HashSet<int>();   // host: kicked peer ids
+        internal static bool IsRejected(bool fromHost, int peerId) => fromHost ? _rejectedPeers.Contains(peerId) : _rejectedSelf;
+        // Handshake verification: nothing but Welcome / HandshakeAck is dispatched from a source until its key check passed.
+        private static bool _hostVerified;                                                  // client: a Welcome with our protocol key arrived
+        private static readonly System.Collections.Generic.HashSet<int> _verifiedPeers = new System.Collections.Generic.HashSet<int>();   // host: peers whose HandshakeAck passed
+        private static readonly System.Collections.Generic.HashSet<string> _unverifiedLogged = new System.Collections.Generic.HashSet<string>();
+        internal static bool IsVerified(bool fromHost, int peerId) => fromHost ? _verifiedPeers.Contains(peerId) : _hostVerified;
+        internal static void MarkVerified(bool fromHost, int peerId)
+        {
+            if (fromHost) _verifiedPeers.Add(peerId); else _hostVerified = true;
+            _unverifiedLogged.RemoveWhere(k => k.StartsWith((fromHost ? "p" + peerId : "h") + ":"));
+        }
+        internal static void ClearVerifiedPeer(int peerId)
+        {
+            if (_verifiedPeers.Remove(peerId)) MelonLogger.Msg($"[net] peer {peerId} gone: its handshake verification is cleared");
+            _unverifiedLogged.RemoveWhere(k => k.StartsWith("p" + peerId + ":"));
+        }
+        private static void ClearVerified() { _hostVerified = false; _verifiedPeers.Clear(); _unverifiedLogged.Clear(); }
+        internal static void NoteUnverifiedDrop(bool fromHost, int peerId, PacketType type)
+        {
+            if (_unverifiedLogged.Add((fromHost ? "p" + peerId : "h") + ":" + type))
+                MelonLogger.Msg($"[net] dropping {type} from {(fromHost ? "peer " + peerId : "the host")}: handshake not verified yet");
+        }
+        internal static void ClearRejectedPeer(int peerId)
+        {
+            ClearVerifiedPeer(peerId);
+            if (_rejectedPeers.Remove(peerId)) MelonLogger.Msg($"[net] rejected peer {peerId} is gone: accepting packets from that id again");
+        }
+
+        /// <summary>Host: drop one peer (the router's transport peer id; Steam is single-client today, so it drops the client).</summary>
+        internal static void KickPeer(int peerId)
+        {
+            if (!_running || !IsHost) return;
+            if (_rejectedPeers.Add(peerId)) MelonLogger.Msg($"[net] peer {peerId} rejected: ignoring its packets until it is disconnected");
+            if (_steam) SteamTransport.KickClients(); else _host?.Disconnect(peerId);
         }
 
         public static void Poll()
         {
             if (!_running) return;
+            if (_leaveRequested)
+            {
+                _leaveRequested = false;
+                MelonLogger.Msg("[net] leaving the co-op session (handshake rejected)");
+                CoopSession.LeaveLobby();
+                if (_running) Stop();
+                return;
+            }
             if (_steam) SteamTransport.Poll();
             else { _host?.Poll(); _client?.Poll(); }
             WatchHost();
@@ -222,7 +281,7 @@ namespace IronBlightMP.Net
             _host?.Stop();
             IronBlightMP.Sync.EnemySync.Shutdown();      // while IsClient still says who we were
             IronBlightMP.Sync.VisualHistory.Clear();
-            _running = false;
+            _running = false; _rejectedSelf = false; _rejectedPeers.Clear(); ClearVerified();
             ResetMyPlayerId();
             IronBlightMP.Sync.NpcRangeTrigger.ClearCaches();
             IronBlightMP.Sync.SaveSync.OnNetStopped();   // restore the real save folder before RemoteKey clears
@@ -564,6 +623,16 @@ namespace IronBlightMP.Net
         }
 
         // sourceKey/exceptPeerId: same relay semantics as SendKeyItemPickup (guid may be empty).
+        /// <summary>Either side: our campaign id to the other ("?" = no campaign world).</summary>
+        public static void SendCampaignInfo(string id)
+        {
+            if (!_running) return;
+            var w = new NetDataWriter();
+            w.Put((byte)PacketType.CampaignInfo);
+            w.Put(id ?? "?");
+            Either(w, true);
+        }
+
         public static void SendJournalPickup(string guid, string name, int sourceKey = 0, int exceptPeerId = -1)
         {
             if (!_running) return;

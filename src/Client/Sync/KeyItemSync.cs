@@ -71,7 +71,23 @@ namespace IronBlightMP.Sync
         private static readonly int _token = MakeToken();
         private static int _seq, _lastSentSeq;
         private static bool _wasConnected;
+        private static bool _resyncOnEpoch;
+
+        /// <summary>SaveSync: our or the teammate's campaign just changed. Runs synchronously (inside the packet or tick that
+        /// changed it), so the old epoch's deltas, snapshot and holdings go BEFORE anything of the new epoch is accepted;
+        /// a delta or holdings packet arriving right after the change is kept.</summary>
+        internal static void OnCampaignEpoch(int epoch)
+        {
+            if (Disabled) return;
+            MelonLogger.Msg($"[keypool] campaign epoch -> {epoch}: dropped {_pending.Count} queued delta(s) and the cached pool snapshot");
+            _pending.Clear();
+            _snapEntries = null; _snapAcks = null; _snapFresh = false;
+            ResetHoldings();
+            _resyncOnEpoch = true;   // fresh-link resync once linked in the new epoch
+        }
         private static bool _needReq;
+        /// <summary>A peer is connected AND in the same campaign's world: only then are holdings / pool traffic exchanged.</summary>
+        private static bool Linked => CoopNet.HasPeer && SaveSync.CampaignMatch;
 
         // Host: per-client-token last applied seq; deltas received before our Player/handler exist.
         private static readonly Dictionary<int, int> _acks = new Dictionary<int, int>();
@@ -163,11 +179,18 @@ namespace IronBlightMP.Sync
             _nextTick = t + TickInterval;
             try
             {
-                bool connected = CoopNet.HasPeer;
+                bool connected = Linked;
                 if (connected != _wasConnected)
                 {
                     _wasConnected = connected;
-                    if (!connected) ResetHoldings();
+                    MelonLogger.Msg($"[keypool] {(connected ? "same-campaign teammate linked: resyncing pool and holdings" : "no same-campaign teammate: key sync paused")}");
+                    if (!connected)
+                    {
+                        ResetHoldings();
+                        MelonLogger.Msg($"[keypool] link lost: dropped {_pending.Count} queued delta(s) and the cached pool snapshot");
+                        _pending.Clear();
+                        _snapEntries = null; _snapAcks = null; _snapFresh = false;
+                    }
                     if (connected)
                     {
                         _lastSentSeq = 0;   // nothing outstanding on a fresh link
@@ -176,6 +199,15 @@ namespace IronBlightMP.Sync
                         _holdersDirty = true;
                         _holdingsDirty = true;
                     }
+                }
+                if (_resyncOnEpoch && connected)
+                {
+                    _resyncOnEpoch = false;
+                    _lastSentSeq = 0;
+                    _needReq = true;
+                    _dirty = true;
+                    _holdersDirty = true;
+                    _holdingsDirty = true;
                 }
 
                 if (CoopNet.IsHost) TryRestoreTapes();
@@ -319,7 +351,7 @@ namespace IronBlightMP.Sync
             }
             bool recorder = saves > 0;
             if (CoopNet.IsHost) { _dirty = true; return; }
-            if (!CoopNet.HasPeer) return;
+            if (!Linked) return;
             if (recorder)
             {
                 for (int i = 0; i < saves; i++)
@@ -351,9 +383,9 @@ namespace IronBlightMP.Sync
                 var c = _cand;
                 _hasCand = false;
                 _removed.Add(c.Guid);
-                CoopNet.SendKeyItemPickup(c.Guid, c.Kind, c.Value, c.Name);
+                if (Linked) CoopNet.SendKeyItemPickup(c.Guid, c.Kind, c.Value, c.Name);
                 _names[(kind, value)] = c.Name;
-                MelonLogger.Msg($"[keyitem] local pickup '{c.Name}' kind={c.Kind} value={c.Value} guid={c.Guid} -> broadcast");
+                MelonLogger.Msg($"[keyitem] local pickup '{c.Name}' kind={c.Kind} value={c.Value} guid={c.Guid} -> {(Linked ? "broadcast" : "not shared (teammate in another campaign's world)")}");
                 return true;
             }
             return false;
@@ -449,7 +481,7 @@ namespace IronBlightMP.Sync
                     MelonLogger.Warning("[tapesave] host could not save within 30 s; dropped");
                 }
             }
-            while (_pending.Count > 0)
+            while (_pending.Count > 0 && Linked)   // unlinked: stay queued, the epoch check clears them
             {
                 var d = _pending.Dequeue();
                 _acks.TryGetValue(d.token, out int last);
@@ -492,7 +524,7 @@ namespace IronBlightMP.Sync
 
             HostKeyItems(player, handler);
 
-            if (!CoopNet.HasPeer) return;
+            if (!Linked) return;
             if (!_dirty && t < _nextBroadcast) return;
             _dirty = false;
             _nextBroadcast = t + BroadcastInterval;
@@ -548,18 +580,18 @@ namespace IronBlightMP.Sync
 
         private static void ClientTick(Player player, PuzzleKeyHandler handler)
         {
-            if (_drops.Count > 0) ApplyDrops(player, handler);
-            if (_holdingsDirty && CoopNet.HasPeer)
+            if (_drops.Count > 0 && Linked) ApplyDrops(player, handler);
+            if (_holdingsDirty && Linked)
             {
                 _holdingsDirty = false;
                 SendHoldings();
             }
-            if (_needReq && CoopNet.HasPeer)
+            if (_needReq && Linked)
             {
                 _needReq = false;
                 CoopNet.SendKeyPoolReq();
             }
-            if (_snapFresh && _snapEntries != null) Reconcile(player, handler);
+            if (_snapFresh && _snapEntries != null && Linked) Reconcile(player, handler);
         }
 
         private static void Reconcile(Player player, PuzzleKeyHandler handler)
@@ -832,7 +864,7 @@ namespace IronBlightMP.Sync
             // No later duplicate rule: a pickup is hidden for everyone, so a later same-type gain is another copy.
 
             if (_holdersDirty || HostHoldersChanged()) RebuildHolders();
-            if (CoopNet.HasPeer && (_holdersDirty || UnityEngine.Time.unscaledTime >= _nextHolders))
+            if (Linked && (_holdersDirty || UnityEngine.Time.unscaledTime >= _nextHolders))
             {
                 _holdersDirty = false;
                 _nextHolders = UnityEngine.Time.unscaledTime + BroadcastInterval;
@@ -1032,7 +1064,7 @@ namespace IronBlightMP.Sync
         /// <summary>Interaction.Interact prefix: the player pressed use on whatever they aim at.</summary>
         internal static void OnInteract()
         {
-            if (Disabled || !CoopNet.IsRunning || !CoopNet.HasPeer) return;
+            if (Disabled || !CoopNet.IsRunning || !Linked) return;
             var go = Interaction.instance != null ? Interaction.instance.interactGO : null;
             if (go == null) return;
             string msg = LockNoticeFor(go, out _);
