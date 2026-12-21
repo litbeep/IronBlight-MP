@@ -12,6 +12,8 @@ namespace IronBlightMP.Hooks
     {
         private static void Prefix(string levelName)
         {
+            try { Sync.SaveSync.OnLevelExit(levelName); }
+            catch (System.Exception e) { MelonLogger.Warning("[save-sync] level-exit save threw: " + e.Message); }
             try { Sync.SceneSync.OnLocalLevelLoadStart(levelName, "OnLoadLevel"); }
             catch (System.Exception e) { MelonLogger.Warning("[scene] OnLoadLevel announce threw: " + e.Message); }
         }

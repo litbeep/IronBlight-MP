@@ -231,7 +231,7 @@ Consolidated 2026-12-18 from older per-subsystem notes.
 
 ## Loot — `Sync/LootSync.cs`
 
-- Backpack inventories are per-player (key items/tools are a shared pool, below); only **world loot** syncs (pickup → `ItemPickup` GUID → peer deactivates).
+- Backpack inventories are per-player (door keys and single-use key items have ONE owner each; reusable tools and tapes are a shared pool, below); only **world loot** syncs (pickup → `ItemPickup` GUID → peer deactivates).
 - Backpack upgrades intentionally not deduped (both players want capacity). Dropped items don't sync yet
   (vanilla dropped-weapon mag-refill bug — careful). Containers (`BoxItems`) untested.
 - **Key items / tools bypass `TryAddItem`** (`Sync/KeyItemSync.cs`): door keys (`ObjectType.Key`, `Player.collectedKeys`)
@@ -241,14 +241,33 @@ Consolidated 2026-12-18 from older per-subsystem notes.
   scene/Player/handler change.
 - The peer hides the object plus its `mapIcon` (never `RemoveFromMap`: value param) and pushes a `CoopMessages`
   notice "<name> picked up the <item>". 
-- Shared pool: the HOST's own owned set is the pool (persists in its save, so late joiners/reconnects get it).
-  Every local multiset change (pickup, script grant, single-use key consumed) goes client -> host as
-  `KeyPoolDelta(token, seq, kind, value, delta)`; the host applies it and broadcasts `KeyPoolState` (hostSeq, per-token
-  acks, kind/value/count entries) on change, on `KeyPoolReq` (sent on every client rebase) and every 10 s. A client
-  reconciles exactly to the pool (host wins) but skips a snapshot while its token's ack < its last sent seq. Grants
-  use `collectedKeys.Add/Remove` and `ownedKeyTypes.Add/Remove` + `SetKeyStates()` (never `Player.AddKey`); applied
-  changes update the local baseline so they don't echo. A reconcile that adds items shows "Shared from your team: ...".
-  Bench: `keypool [give=kind:value] [remove=kind:value]`. Kill switch `IBMP_NO_KEYITEM_SYNC=1`.
+- **Door keys (kind 1) and SINGLE-USE tools are single-owner; reusable tools stay pooled** (protocol /20, 2026-12-21).
+  Single-use = the game's `PuzzleKey.usage == SingleUse` on `PuzzleKeyHandler.puzzleKeys` (v1.08: CarBattery, CircuitBoard,
+  PumpGauge, ConnectorKey, MidtownKey, WorkshopAlleyKey, PunchCard; that list is the fallback before the handler exists).
+  `IsKeyItem(kind, value)` / `IsPooled(kind, value)` decide it. The single-use arbitration `GateUse`/`KeyUseReq`/`KeyUseResp`
+  53/54 is gone (one owner, and reusable tools are never consumed by a lock). Each player keeps what they pick
+  up; each player's own save/profile persists it (`collectedKeys`, `ownedPuzzleKeys` are player keys).
+  - Client -> host `KeyHoldings` (55): full list on connect, every rebase and every change. Host registry peer -> items;
+    host -> all `KeyHolders` (56): (kind, value, holderKey (-1 = host), name) on change and every 10 s.
+  - Duplicates are settled ONLY on a client's first report after (re)joining (old pooled saves, keys migrated on a
+    disconnect): host first, then the first client; the loser gets `KeyDrop` (57) -> removes it, "<holder> already carries
+    the <item>". No later duplicate rule: the world holds several copies of some tools (lockpicks), and a pickup is hidden for
+    everyone, so a later same-type gain is a real second copy.
+  - Peer leaves (NetNode disconnect, Steam prune, `PlayerLeave`) -> `HostOnPeerLeft` before `RemovePeer`: their items move to
+    the host next tick, "<name> left - you now carry ...". Tools add their counts; door keys are a set. Not hooked: the
+    PlayerSync heartbeat-timeout removal.
+  - Lock notice: Harmony prefix on `Interaction.Interact()` (no params) -> `LockNoticeFor(interactGO)`: a still-locked
+    `PuzzleLock`'s key types (KeyValPair int at +24; skip `KeyType.None`), else a locked door's `doorKey` red..black or
+    `puzzleLocked` + `puzzleKeyType` (not None). Many "Interactable Door"s carry a PuzzleLock with NO key types: fall
+    through to the door check. Local player lacks it and a teammate holds it -> "<name> has the <item>" (only for the
+    player at the lock, 4 s throttle per object).
+  - Door keys only show in the backpack after `Player.SetKeys()` (`keyList*Backpack` objects; inventory open also calls it);
+    call it after any door-key change we apply. Tools: `SetKeyStates()`.
+  - Bench: `keyholders`, `lockcheck id=<InteractionObject or PuzzleLock guid>`, `keyvis [refresh=1]`, `keypool give=k:v`.
+- Reusable tools (kind 2) and tapes (kind 3) keep the shared pool: the HOST's own counts are the pool (persist in its save). Client changes go
+  client -> host as `KeyPoolDelta(token, seq, kind, value, delta)`; the host applies them and broadcasts `KeyPoolState`
+  (hostSeq, per-token acks, entries) on change, on `KeyPoolReq` (every client rebase) and every 10 s. A client reconciles
+  exactly (host wins) but skips a snapshot while its token's ack < its last sent seq. Kill switch `IBMP_NO_KEYITEM_SYNC=1`.
 - `InteractionObject.nameText` is a localization ID (`PUZZLE_ITEM_LOCKPICK_NAME`): resolve it with
   `LocalizationManager.instance.GetText(id)`; door keys have none, so the notice humanizes the enum ("black key").
   Pool-only tool names are built as `PUZZLE_ITEM_<UPPER_SNAKE>_NAME` (works for Hammer, Screwdriver, Car Battery);
@@ -260,22 +279,7 @@ Consolidated 2026-12-18 from older per-subsystem notes.
   (still pooled, but the world object is not hidden for peers).
 - Kill switch `IBMP_NO_KEYITEM_SYNC=1`. Verified 2026-12-20 on the bench: tools host->client and client->host, door key,
   pool: pickups both ways, removal (use) propagates, client netstop -> host gains 2 -> netconnect -> client gets both + one notice.
-- **Single-use arbitration** (`KeyItemSync.GateUse`, packets `KeyUseReq`/`KeyUseResp`, log `[keyuse]`): the only use path is
-  `PuzzleKeyHandler.UseCurrentKey(CallbackContext)` (already natively detoured in `CoopPauseHooks`); it consumes the key later
-  inside an animated coroutine, so two simultaneous uses would both succeed. The detour gates only single-use keys
-  (`PuzzleKey.usage`) aimed at a still-locked lock. Host decides: available = own count - outstanding grants.
-- `UseCurrentKey` never reads its ctx, so a client press is swallowed, sent as a request, and on grant replayed by calling the
-  trampoline with a zeroed 64-byte buffer (bypasses the detour, no permit needed; dropped if paused or the handler changed).
-- Outstanding grants are released by the requester's `KeyPoolDelta` -1 of that type, a 20 s expiry (unlock failed, loud-key
-  warning, walked away), or session reset. A re-request by the SAME player renews its grant (loud tools warn on the first
-  press and act on the second). Single-use types: CarBattery, CircuitBoard, PumpGauge, ConnectorKey, MidtownKey,
-  WorkshopAlleyKey, PunchCard. `FindPuzzleLock` raycasts from the screen centre (the player must look at the lock).
-- Bench: `usekeyreq type=N` presses through the native entry and reports the decision; `locks` lists lock key types
-  (`KeyValPair` fields misread by Il2CppInterop: read key int at +24, flag byte at +28); `lookat at=x,y,z`;
-  `IBMP_KEYUSE_ALL_SINGLE=1` arbitrates every key (Dormitory has no single-use lock). Verified 2026-12-20: contested press
-  (client granted in ~35 ms and unlocked, host refused), release on use, loud-key renew. Not exercised: client-side deny
-  (needs 3+ players or a stale pool).
-- Real single-use locks are all in **Prasnova** (bench `scene name=Prasnova`, then `locks`): Locked Door (MidtownKey),
+- (History, pool era) Real single-use locks are all in **Prasnova** (bench `scene name=Prasnova`, then `locks`): Locked Door (MidtownKey),
   Electric Door (PunchCard), Board Socket (CircuitBoard), Pressure Control (PumpGauge), Workshop Alley Door, Connector
   Door. Verified 2026-12-20 with real locks: contested press on the Locked Door (client granted, host refused, unlocked on
   both, pool 0 both), host alone on the Board Socket, client alone on the Workshop Alley Door; 0 errors. The Electric Door
@@ -541,6 +545,14 @@ at their doll. Kill-switch `IBMP_NO_INVENTORY_SYNC=1`.
   verifies under the co-op folder. Session end compares a snapshot of the vanilla folder (`*.log` ignored: Unity's
   Player.log lives there) and logs `[ERROR] VANILLA SAVE FOLDER CHANGED` on any difference.
 - Any new game file written next to the saves must be checked the same way: run a co-op save and diff the vanilla folder.
+- **Inventory across levels.** A new level restores inventory with `Player.LoadLastSceneInventory()` ->
+  `SaveSystem.LoadInventoryAttachmentsAndTools(db, -1)`, and -1 goes through `MainMenu.slotToLoad` (IDA, v1.08).
+  `OnContinue(true)` sets slotToLoad = -1 (latest); `OnContinue(false)` leaves it (0 after New Game) -> every level change
+  restored the stale slot 0. All co-op loads now call `OnContinue(true)` and `OnSceneInitialized` sets slotToLoad = -1.
+  Vanilla `Player.CheckLevelLeave` saves (`SaveGame(false)`) then `OnLoadLevel`, but in co-op the follower (and the cutscene
+  path) never save: `SaveSync.OnLevelExit` (OnLoadLevel prefix) saves on every peer unless a coordinated load is running,
+  same scene, downed/dead, saving, or a save ran < 3 s ago. SMG ammo items are dropped on load while `allowSmgAmmo=false`
+  (vanilla). Bench-verified 2026-12-21: unsaved items survive Prasnova <-> Dormitory on both peers.
 
 ## Main menu / lobby UI - `UI/MainMenuButton.cs`, `UI/LobbyMenu.cs`, `UI/MenuClone.cs`
 - Main buttons: `3d GUI/MainMenu/Button Grid` (WorldSpace canvas, scene object, rebuilt each MainMenu load). Panels live

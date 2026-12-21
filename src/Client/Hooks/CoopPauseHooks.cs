@@ -150,9 +150,7 @@ namespace IronBlightMP.Hooks
             {
                 _label = label;
                 _passWhileDebugMenu = Array.IndexOf(DebugMenuPassThrough, label) >= 0;
-                _gateUse = label == "PuzzleKeyHandler.UseCurrentKey";   // single-use key arbitration
             }
-            private readonly bool _gateUse;
 
             public bool Install(IntPtr nativePtr)
             {
@@ -165,13 +163,6 @@ namespace IronBlightMP.Hooks
             private void Detour(IntPtr self, IntPtr ctx, IntPtr mi)
             {
                 if (IsSuppressed(_passWhileDebugMenu)) return;   // swallow the input while paused / in the debug menu
-                if (_gateUse && _orig != null)
-                {
-                    bool swallowed = false;
-                    try { swallowed = Sync.KeyItemSync.GateUse(self, mi, _orig); }
-                    catch (Exception e) { MelonLogger.Warning("[keyuse] gate threw (fail open): " + e.Message); }
-                    if (swallowed) return;
-                }
                 if (_orig != null) _orig(self, ctx, mi);
             }
         }

@@ -15,10 +15,12 @@ namespace IronBlightMP.Sync
     /// LootSync misses them. Pure polling, no hooks: remember the key/tool object the local player is
     /// aiming at (Interaction.interactGO), and when the owned set (Player.collectedKeys /
     /// PuzzleKeyHandler.ownedKeyTypes) grows for that kind+value, broadcast the object's GUID. The peer
-    /// hides the world object (and its map icon) and shows a notice. Every owned-set change also feeds a
-    /// shared pool: the host's own inventory IS the pool (clients send deltas, the host broadcasts
-    /// KeyPoolState, clients reconcile to it). Cassette tapes (kind 3, Player.cassetteCount) join the pool
-    /// too; a native detour on Player.UseCassette (CassetteDetours) flags a tape spent at a recorder; the matching
+    /// hides the world object (and its map icon) and shows a notice. Door keys and tools are single-owner:
+    /// clients report their holdings (KeyHoldings), the host keeps a registry, drops duplicates (KeyDrop),
+    /// publishes who holds what (KeyHolders, used for the "X has the Y" lock notice) and takes over a
+    /// leaver's items. Only cassette tapes (kind 3, Player.cassetteCount) stay in a shared pool: the host's
+    /// own inventory IS the pool (clients send deltas, the host broadcasts
+    /// KeyPoolState, clients reconcile to it). A native detour on Player.UseCassette (CassetteDetours) flags a tape spent at a recorder; the matching
     /// cassette-count drop then makes a client send a kind-4 "tape save" delta, and the host spends a pool
     /// tape and runs SaveGame(false) for them (deferred until the host can save).
     /// Kill switch: IBMP_NO_KEYITEM_SYNC=1.
@@ -142,20 +144,15 @@ namespace IronBlightMP.Sync
         private static void ResetSession()
         {
             if (!_wasConnected && _acks.Count == 0 && _pending.Count == 0 && _snapEntries == null
-                && _outstanding.Count == 0 && _useReq == null) return;
+                && _registry.Count == 0 && _holders.Count == 0 && _migrations.Count == 0) return;
             _wasConnected = false;
-            ResetUse();
+            ResetHoldings(true);
             _acks.Clear(); _pending.Clear();
             _snapEntries = null; _snapAcks = null; _snapFresh = false;
             _dirty = false; _needReq = false; _lastSentSeq = 0;
             _savePending = false; _tapeUses = 0;
             _announced.Clear();
         }
-
-        /// <summary>Bench only (IBMP_KEYUSE_ALL_SINGLE=1): arbitrate every key like a single-use one, to test the
-        /// gate on scenes whose locks only take tools.</summary>
-        private static readonly bool BenchAllSingleUse =
-            Environment.GetEnvironmentVariable("IBMP_KEYUSE_ALL_SINGLE") == "1";
 
         public static void Tick()
         {
@@ -170,12 +167,14 @@ namespace IronBlightMP.Sync
                 if (connected != _wasConnected)
                 {
                     _wasConnected = connected;
-                    ResetUse();
+                    if (!connected) ResetHoldings();
                     if (connected)
                     {
                         _lastSentSeq = 0;   // nothing outstanding on a fresh link
                         _needReq = true;
                         _dirty = true;
+                        _holdersDirty = true;
+                        _holdingsDirty = true;
                     }
                 }
 
@@ -202,8 +201,8 @@ namespace IronBlightMP.Sync
                     _haveBaseline = true;
                     _hasCand = false;
                     _tapeUses = 0;
-                    if (CoopNet.IsHost) _dirty = true;
-                    else { _needReq = true; _snapFresh = _snapEntries != null; }
+                    if (CoopNet.IsHost) { _dirty = true; _holdersDirty = true; }
+                    else { _needReq = true; _snapFresh = _snapEntries != null; _holdingsDirty = true; }
                 }
                 else
                 {
@@ -297,10 +296,20 @@ namespace IronBlightMP.Sync
         /// <summary>The local owned multiset changed by <paramref name="delta"/> (not caused by the pool).</summary>
         private static void OnLocalChange(byte kind, int value, int delta)
         {
+            string tag = IsKeyItem(kind, value) ? "keyitem" : "keypool";
+            string dest = IsKeyItem(kind, value) ? "holdings" : "pool";
             if (delta > 0 && !OnGained(kind, value))
-                MelonLogger.Msg($"[keypool] local gain {HumanizeKey(kind, value)} x{delta} without a world pickup (script/cutscene) -> pool");
+                MelonLogger.Msg($"[{tag}] local gain {HumanizeKey(kind, value)} x{delta} without a world pickup (script/cutscene) -> {dest}");
             else if (delta < 0)
-                MelonLogger.Msg($"[keypool] local loss {HumanizeKey(kind, value)} x{-delta} -> pool");
+                MelonLogger.Msg($"[{tag}] local loss {HumanizeKey(kind, value)} x{-delta} -> {dest}");
+
+            if (IsKeyItem(kind, value))
+            {
+                // Single-owner items: no pool delta. The host re-derives the table; a client reports its holdings.
+                if (CoopNet.IsHost) { _holdersDirty = true; _dirty = true; }
+                else _holdingsDirty = true;
+                return;
+            }
 
             int saves = 0;
             if (kind == KindCassette && delta < 0)
@@ -426,7 +435,6 @@ namespace IronBlightMP.Sync
         private static void HostTick(float t, Player player, PuzzleKeyHandler handler)
         {
             bool toolsChanged = false, changed = false, cassettesChanged = false;
-            PurgeOutstanding(t);
             if (_savePending)
             {
                 if (SaveSync.CanHostSave())
@@ -460,8 +468,7 @@ namespace IronBlightMP.Sync
                     _dirty = true;
                     continue;
                 }
-                if (!ValidEntry(d.kind, d.value) || d.delta == 0) continue;
-                if (d.kind == 2 && d.delta < 0) ReleaseOutstanding(d.token, d.value, "used");
+                if (!IsPooled(d.kind, d.value) || !ValidEntry(d.kind, d.value) || d.delta == 0) continue;   // per-player key items are not pooled
                 int n = Math.Min(Math.Abs(d.delta), MaxCount);
                 for (int i = 0; i < n; i++)
                 {
@@ -483,6 +490,8 @@ namespace IronBlightMP.Sync
                 _owned = Snapshot(player, handler);   // don't echo what the clients just told us
             }
 
+            HostKeyItems(player, handler);
+
             if (!CoopNet.HasPeer) return;
             if (!_dirty && t < _nextBroadcast) return;
             _dirty = false;
@@ -503,8 +512,10 @@ namespace IronBlightMP.Sync
             w.Put(++_hostSeq);
             w.Put(_acks.Count);
             foreach (var a in _acks) { w.Put(a.Key); w.Put(a.Value); }
-            w.Put(_owned.Count);
-            foreach (var e in _owned) { w.Put(e.Key.Item1); w.Put(e.Key.Item2); w.Put(e.Value); }
+            var pooled = new List<KeyValuePair<(byte, int), int>>();
+            foreach (var e in _owned) if (e.Value > 0 && IsPooled(e.Key.Item1, e.Key.Item2)) pooled.Add(e);
+            w.Put(pooled.Count);
+            foreach (var e in pooled) { w.Put(e.Key.Item1); w.Put(e.Key.Item2); w.Put(Math.Min(e.Value, MaxCount)); }
             CoopNet.SendKeyPoolState(w);
         }
 
@@ -527,8 +538,8 @@ namespace IronBlightMP.Sync
                 for (int i = 0; i < ne; i++)
                 {
                     byte kind = r.GetByte(); int value = r.GetInt(); int count = r.GetInt();
-                    if (!ValidEntry(kind, value) || count < 1 || count > MaxCount) continue;
-                    entries[(kind, value)] = kind == 1 ? 1 : count;
+                    if (!IsPooled(kind, value) || !ValidEntry(kind, value) || count < 1 || count > MaxCount) continue;   // pool = tapes + reusable tools
+                    entries[(kind, value)] = count;
                 }
                 _snapEntries = entries; _snapAcks = acks; _snapFresh = true;
             }
@@ -537,10 +548,11 @@ namespace IronBlightMP.Sync
 
         private static void ClientTick(Player player, PuzzleKeyHandler handler)
         {
-            if (_useReq != null && UnityEngine.Time.unscaledTime - _useReq.SentAt > UseReqTimeout)
+            if (_drops.Count > 0) ApplyDrops(player, handler);
+            if (_holdingsDirty && CoopNet.HasPeer)
             {
-                MelonLogger.Msg($"[keyuse] client req {_useReq.ReqId} timed out -> dropped");
-                _useReq = null;
+                _holdingsDirty = false;
+                SendHoldings();
             }
             if (_needReq && CoopNet.HasPeer)
             {
@@ -558,7 +570,8 @@ namespace IronBlightMP.Sync
             if (ack < _lastSentSeq) return;
             _snapFresh = false;
 
-            var have = Snapshot(player, handler);
+            var have = new Dictionary<(byte, int), int>();
+            foreach (var e in Snapshot(player, handler)) if (IsPooled(e.Key.Item1, e.Key.Item2)) have[e.Key] = e.Value;
             var keys = new HashSet<(byte, int)>(have.Keys);
             foreach (var k in _snapEntries.Keys) keys.Add(k);
             var added = new List<(byte, int)>();
@@ -602,70 +615,412 @@ namespace IronBlightMP.Sync
             CoopMessages.Push("Shared from your team: " + text);
         }
 
-        // ---- single-use key arbitration (host decides who may use a single-use key) ----
+        // ---- single-owner key items (kinds 1/2): holdings registry, holders table, drops, migration ----
 
-        private const float GrantTtl = 20f;
-        private const float UseReqTimeout = 3f;
-
-        private sealed class Grant { public int Token; public int Type; public float ExpireAt; }
-        private sealed class UseReq
+        private sealed class PeerHold
         {
-            public int ReqId, Type; public float SentAt; public IntPtr Self, Mi;
-            public CoopPauseInputBlock.CtxHandlerDel Orig;
+            public string Name = "A teammate";
+            public Dictionary<(byte, int), int> Items = new Dictionary<(byte, int), int>();
+            /// <summary>First report after (re)joining checked for duplicates. Only that one is: the world can hold several
+            /// copies of a tool type (lockpicks), so a later matching pickup is a real second copy, not a duplicate.</summary>
+            public bool Resolved;
         }
 
-        // Host: grants handed out and not yet consumed (the requester's -1 delta releases one).
-        private static readonly List<Grant> _outstanding = new List<Grant>();
-        // Client: the one request in flight.
-        private static UseReq _useReq;
-        private static int _useReqSeq;
-        private static IntPtr _replayBuf;
+        private struct Holder { public byte Kind; public int Value; public int Key; public string Name; }
 
-        /// <summary>Last GateUse decision (bench: usekeyreq reports it).</summary>
-        internal static string LastDecision = "none";
+        private const int HostHolderKey = -1;
+        private const int MaxHolders = 256;
 
-        private static void ResetUse()
+        // Host: peerKey -> what that client reports holding (duplicates already removed).
+        private static readonly Dictionary<int, PeerHold> _registry = new Dictionary<int, PeerHold>();
+        // Host: latest KeyHoldings packet per peer, processed on the next HostTick.
+        private static readonly Dictionary<int, List<(byte kind, int value, int count)>> _incoming =
+            new Dictionary<int, List<(byte, int, int)>>();
+        // Host: peers that left holding items (name, items), migrated to the host on the next HostTick.
+        private static readonly List<(string name, List<(byte kind, int value, int count)> items)> _migrations =
+            new List<(string, List<(byte, int, int)>)>();
+        // Both: who holds what (host builds it, clients receive it).
+        private static List<Holder> _holders = new List<Holder>();
+        private static bool _holdersDirty;
+        private static float _nextHolders;
+        // Client: report our holdings to the host on the next tick; drops received from the host.
+        private static bool _holdingsDirty;
+        private static readonly List<(byte kind, int value, int count, string holder)> _drops =
+            new List<(byte, int, int, string)>();
+        private static readonly Dictionary<int, float> _lockNoticeAt = new Dictionary<int, float>();
+        private const float LockNoticeInterval = 4f;
+
+        private static void ResetHoldings(bool full = false)
         {
-            if (_outstanding.Count > 0) MelonLogger.Msg($"[keyuse] session reset: {_outstanding.Count} outstanding grant(s) dropped");
-            _outstanding.Clear();
-            _useReq = null;
+            // Migrations survive a plain disconnect: the leaver's items still have to reach the host.
+            if (full) _migrations.Clear();
+            _registry.Clear(); _incoming.Clear(); _drops.Clear();
+            _holders = new List<Holder>();
+            _holdersDirty = false; _holdingsDirty = false;
         }
 
-        private static void PurgeOutstanding(float t)
+        /// <summary>Per-player (single-owner) key items: door keys and SINGLE-USE tools (PuzzleKey.usage).</summary>
+        private static bool IsKeyItem(byte kind, int value) => kind == KindDoorKey || (kind == KindTool && IsSingleUse(value));
+        /// <summary>Shared pool: tapes and reusable tools.</summary>
+        private static bool IsPooled(byte kind, int value) => kind == KindCassette || (kind == KindTool && !IsSingleUse(value));
+
+        // The game's own flag (PuzzleKey.usage on PuzzleKeyHandler.puzzleKeys), cached once read; until the handler exists
+        // the known v1.08 single-use set is used (same answer, checked 2026-12-20).
+        private static readonly HashSet<int> KnownSingleUse = new HashSet<int>
         {
-            for (int i = _outstanding.Count - 1; i >= 0; i--)
+            (int)PuzzleKey.KeyType.CarBattery, (int)PuzzleKey.KeyType.CircuitBoard, (int)PuzzleKey.KeyType.PumpGauge,
+            (int)PuzzleKey.KeyType.ConnectorKey, (int)PuzzleKey.KeyType.MidtownKey, (int)PuzzleKey.KeyType.WorkshopAlleyKey,
+            (int)PuzzleKey.KeyType.PunchCard,
+        };
+        private static HashSet<int> _singleUse;
+        private static bool IsSingleUse(int type)
+        {
+            if (_singleUse == null)
             {
-                if (_outstanding[i].ExpireAt > t) continue;
-                MelonLogger.Msg($"[keyuse] host grant expired: {UseName(_outstanding[i].Type)} (token {_outstanding[i].Token}) never used");
-                _outstanding.RemoveAt(i);
+                try
+                {
+                    var keys = PuzzleKeyHandler.instance != null ? PuzzleKeyHandler.instance.puzzleKeys : null;
+                    if (keys != null && keys.Count > 0)
+                    {
+                        var set = new HashSet<int>();
+                        foreach (var k in keys) if (k != null && k.usage == PuzzleKey.Usage.SingleUse) set.Add((int)k.keyType);
+                        _singleUse = set;
+                        MelonLogger.Msg($"[keyitem] single-use key items from the game: {set.Count} type(s)");
+                    }
+                }
+                catch (Exception e) { MelonLogger.Warning("[keyitem] reading PuzzleKey.usage threw: " + e.Message); }
+            }
+            return (_singleUse ?? KnownSingleUse).Contains(type);
+        }
+
+        private static void RefreshKeys(Player player)
+        {
+            try { player.SetKeys(); }
+            catch (Exception e) { MelonLogger.Warning("[keyitem] SetKeys threw: " + e.Message); }
+        }
+
+        private static List<(byte kind, int value, int count)> LocalHoldings()
+        {
+            var l = new List<(byte, int, int)>();
+            foreach (var e in _owned)
+                if (IsKeyItem(e.Key.Item1, e.Key.Item2)) l.Add((e.Key.Item1, e.Key.Item2, e.Value));
+            return l;
+        }
+
+        /// <summary>Client: report our key items to the host (full list).</summary>
+        private static void SendHoldings()
+        {
+            var w = new LiteNetLib.Utils.NetDataWriter();
+            w.Put((byte)PacketType.KeyHoldings);
+            var l = LocalHoldings();
+            w.Put(l.Count);
+            foreach (var e in l) { w.Put(e.kind); w.Put(e.value); w.Put(e.count); }
+            CoopNet.SendKeyHoldings(w);
+            MelonLogger.Msg($"[keyitem] reported {l.Count} key item(s) to the host");
+        }
+
+        /// <summary>Host: a client's full key-item list arrived.</summary>
+        public static void OnHoldings(int peerKey, LiteNetLib.Utils.NetDataReader r)
+        {
+            if (Disabled) return;
+            try
+            {
+                int n = r.GetInt();
+                if (n < 0 || n > MaxHolders) return;
+                var l = new List<(byte, int, int)>();
+                for (int i = 0; i < n; i++)
+                {
+                    byte kind = r.GetByte(); int value = r.GetInt(); int count = r.GetInt();
+                    if (!IsKeyItem(kind, value) || !ValidEntry(kind, value) || count < 1 || count > MaxCount) continue;
+                    l.Add((kind, value, kind == 1 ? 1 : count));
+                }
+                _incoming[peerKey] = l;
+            }
+            catch (Exception e) { MelonLogger.Warning("[keyitem] bad holdings packet: " + e.Message); }
+        }
+
+        /// <summary>Host: a client's connection ended (call BEFORE PlayerSync.RemovePeer so the name is still known).
+        /// Whatever they held moves to the host on the next tick.</summary>
+        public static void HostOnPeerLeft(int peerKey)
+        {
+            if (Disabled) return;
+            try
+            {
+                _incoming.Remove(peerKey);
+                if (!_registry.TryGetValue(peerKey, out var hold)) return;
+                _registry.Remove(peerKey);
+                if (hold.Items.Count == 0) return;
+                var items = new List<(byte, int, int)>();
+                foreach (var e in hold.Items) items.Add((e.Key.Item1, e.Key.Item2, e.Value));
+                string name = PlayerSync.PeerName(peerKey, hold.Name);
+                _migrations.Add((name, items));
+                _holdersDirty = true;
+                MelonLogger.Msg($"[keyitem] {name} left holding {items.Count} key item(s); migrating to the host");
+            }
+            catch (Exception e) { MelonLogger.Warning("[keyitem] peer-left handling threw: " + e.Message); }
+        }
+
+        private static bool HostOwns(byte kind, int value) => _owned.ContainsKey((kind, value));
+
+        /// <summary>Host: fold incoming holdings into the registry (dropping duplicates), enforce the host's priority,
+        /// migrate leavers' items, and rebuild the holders table. Returns true if our own inventory changed.</summary>
+        private static void HostKeyItems(Player player, PuzzleKeyHandler handler)
+        {
+            bool toolsChanged = false, keysChanged = false, hostChanged = false;
+
+            // 1. Leavers' items move to the host.
+            if (_migrations.Count > 0)
+            {
+                foreach (var m in _migrations)
+                {
+                    var names = new List<string>();
+                    foreach (var it in m.items)
+                    {
+                        if (!ValidEntry(it.kind, it.value)) continue;
+                        if (it.kind == 1 && HostOwns(it.kind, it.value)) continue;   // door keys are a set; tools add up
+                        int n = it.kind == 1 ? 1 : it.count;
+                        for (int i = 0; i < n; i++)
+                        {
+                            if (!ApplyOne(player, handler, it.kind, it.value, true)) break;
+                            hostChanged = true;
+                            if (it.kind == 1) keysChanged = true; else toolsChanged = true;
+                        }
+                        _everHeld.Add((it.kind, it.value));
+                        names.Add(HumanizeKey(it.kind, it.value));
+                    }
+                    if (names.Count > 0)
+                        CoopMessages.Push($"{m.name} left - you now carry the {string.Join(", ", names)}");
+                }
+                _migrations.Clear();
+                if (hostChanged)
+                {
+                    if (keysChanged) RefreshKeys(player);
+                    if (toolsChanged) RefreshTools(handler);
+                    _owned = Snapshot(player, handler);
+                }
+                _holdersDirty = true;
+            }
+
+            // 2. Incoming holdings: the host's own copy wins, then the first reporter.
+            if (_incoming.Count > 0)
+            {
+                var keys = new List<int>(_incoming.Keys);
+                foreach (int peer in keys)
+                {
+                    var list = _incoming[peer];
+                    _incoming.Remove(peer);
+                    var hold = GetHold(peer);
+                    var items = new Dictionary<(byte, int), int>();
+                    var drops = new List<(byte, int, int, string)>();
+                    foreach (var e in list)
+                    {
+                        var k = (e.kind, e.value);
+                        string other = hold.Resolved ? null : HolderOtherThan(peer, k);
+                        if (other != null) drops.Add((e.kind, e.value, e.count, other));
+                        else items[k] = e.count;
+                    }
+                    bool same = items.Count == hold.Items.Count;
+                    if (same) foreach (var e in items) { if (!hold.Items.TryGetValue(e.Key, out int c) || c != e.Value) { same = false; break; } }
+                    hold.Items = items;
+                    if (!same) _holdersDirty = true;
+                    if (drops.Count > 0) SendDrops(peer, drops);
+                    hold.Resolved = true;
+                }
+            }
+
+            // Old pooled saves / keys migrated on disconnect are settled by the first report above (host keeps).
+            // No later duplicate rule: a pickup is hidden for everyone, so a later same-type gain is another copy.
+
+            if (_holdersDirty || HostHoldersChanged()) RebuildHolders();
+            if (CoopNet.HasPeer && (_holdersDirty || UnityEngine.Time.unscaledTime >= _nextHolders))
+            {
+                _holdersDirty = false;
+                _nextHolders = UnityEngine.Time.unscaledTime + BroadcastInterval;
+                BroadcastHolders();
             }
         }
 
-        private static void ReleaseOutstanding(int token, int type, string why)
+        private static PeerHold GetHold(int peer)
         {
-            for (int i = 0; i < _outstanding.Count; i++)
-            {
-                var g = _outstanding[i];
-                if (g.Token != token || g.Type != type) continue;
-                _outstanding.RemoveAt(i);
-                MelonLogger.Msg($"[keyuse] host release: {UseName(type)} ({why}, token {token})");
-                return;
-            }
+            if (!_registry.TryGetValue(peer, out var h)) _registry[peer] = h = new PeerHold();
+            h.Name = PlayerSync.PeerName(peer, h.Name);
+            return h;
         }
 
-        private static int OutstandingCount(int type)
+        /// <summary>Name of whoever else (host, or another peer) holds that key item; null if nobody.</summary>
+        private static string HolderOtherThan(int peer, (byte, int) k)
         {
+            if (HostOwns(k.Item1, k.Item2)) return PlayerSync.LocalPlayerName();
+            foreach (var kv in _registry)
+                if (kv.Key != peer && kv.Value.Items.ContainsKey(k)) return PlayerSync.PeerName(kv.Key, kv.Value.Name);
+            return null;
+        }
+
+        private static bool HostHoldersChanged()
+        {
+            // The host's own inventory feeds the table: compare against the last build.
             int n = 0;
-            foreach (var g in _outstanding) if (g.Type == type) n++;
-            return n;
+            foreach (var h in _holders) if (h.Key == HostHolderKey) n++;
+            int mine = 0;
+            foreach (var e in _owned) if (IsKeyItem(e.Key.Item1, e.Key.Item2)) mine++;
+            return n != mine;
         }
 
-        private static string UseName(int type)
+        private static void RebuildHolders()
         {
-            try { return HumanizeKey(2, type); } catch { return "key " + type; }
+            var l = new List<Holder>();
+            string me = PlayerSync.LocalPlayerName();
+            foreach (var e in _owned)
+                if (IsKeyItem(e.Key.Item1, e.Key.Item2)) l.Add(new Holder { Kind = e.Key.Item1, Value = e.Key.Item2, Key = HostHolderKey, Name = me });
+            foreach (var kv in _registry)
+                foreach (var e in kv.Value.Items)
+                    l.Add(new Holder { Kind = e.Key.Item1, Value = e.Key.Item2, Key = kv.Key, Name = PlayerSync.PeerName(kv.Key, kv.Value.Name) });
+            _holders = l;
         }
 
-        private static int OwnedCount(PuzzleKeyHandler handler, int type)
+        private static void BroadcastHolders()
+        {
+            var w = new LiteNetLib.Utils.NetDataWriter();
+            w.Put((byte)PacketType.KeyHolders);
+            int n = Math.Min(_holders.Count, MaxHolders);
+            w.Put(n);
+            for (int i = 0; i < n; i++)
+            {
+                var h = _holders[i];
+                w.Put(h.Kind); w.Put(h.Value); w.Put(h.Key); w.Put(h.Name ?? "");
+            }
+            CoopNet.SendKeyHolders(w);
+        }
+
+        private static void SendDrops(int peer, List<(byte kind, int value, int count, string holder)> drops)
+        {
+            var w = new LiteNetLib.Utils.NetDataWriter();
+            w.Put((byte)PacketType.KeyDrop);
+            w.Put(drops.Count);
+            foreach (var d in drops) { w.Put(d.kind); w.Put(d.value); w.Put(d.count); w.Put(d.holder ?? ""); }
+            CoopNet.SendKeyDrop(peer, w);
+            foreach (var d in drops)
+                MelonLogger.Msg($"[keyitem] duplicate {HumanizeKey(d.kind, d.value)} from peer {peer}: {d.holder} keeps it -> KeyDrop");
+        }
+
+        /// <summary>Client: the host's holders table.</summary>
+        public static void OnHolders(LiteNetLib.Utils.NetDataReader r)
+        {
+            if (Disabled) return;
+            try
+            {
+                int n = r.GetInt();
+                if (n < 0 || n > MaxHolders) return;
+                var l = new List<Holder>();
+                for (int i = 0; i < n; i++)
+                {
+                    byte kind = r.GetByte(); int value = r.GetInt(); int key = r.GetInt(); string name = r.GetString();
+                    if (IsKeyItem(kind, value) && ValidEntry(kind, value)) l.Add(new Holder { Kind = kind, Value = value, Key = key, Name = name });
+                }
+                _holders = l;
+            }
+            catch (Exception e) { MelonLogger.Warning("[keyitem] bad holders packet: " + e.Message); }
+        }
+
+        /// <summary>Client: the host says a teammate already carries these; remove our copies on the next tick.</summary>
+        public static void OnDrop(LiteNetLib.Utils.NetDataReader r)
+        {
+            if (Disabled) return;
+            try
+            {
+                int n = r.GetInt();
+                if (n < 0 || n > MaxHolders) return;
+                for (int i = 0; i < n; i++)
+                {
+                    byte kind = r.GetByte(); int value = r.GetInt(); int count = r.GetInt(); string holder = r.GetString();
+                    if (IsKeyItem(kind, value) && ValidEntry(kind, value)) _drops.Add((kind, value, count, holder));
+                }
+            }
+            catch (Exception e) { MelonLogger.Warning("[keyitem] bad drop packet: " + e.Message); }
+        }
+
+        private static void ApplyDrops(Player player, PuzzleKeyHandler handler)
+        {
+            bool keysChanged = false, toolsChanged = false;
+            foreach (var d in _drops)
+            {
+                bool removed = false;
+                int n = d.kind == 1 ? 1 : Math.Min(d.count, MaxCount);
+                for (int i = 0; i < n; i++)
+                {
+                    if (!ApplyOne(player, handler, d.kind, d.value, false)) break;
+                    removed = true;
+                }
+                if (!removed) continue;
+                if (d.kind == 1) keysChanged = true; else toolsChanged = true;
+                string holder = string.IsNullOrEmpty(d.holder) ? "Your teammate" : d.holder;
+                CoopMessages.Push($"{holder} already carries the {HumanizeKey(d.kind, d.value)}");
+                MelonLogger.Msg($"[keyitem] dropped duplicate {HumanizeKey(d.kind, d.value)} ({holder} keeps it)");
+            }
+            _drops.Clear();
+            if (keysChanged) RefreshKeys(player);
+            if (toolsChanged) RefreshTools(handler);
+            _owned = Snapshot(player, handler);
+            _holdingsDirty = true;
+        }
+
+        // ---- lock notice ----
+
+        /// <summary>The notice for the lock this object is (null if none): a locked door or puzzle lock whose key
+        /// item a teammate holds and the local player lacks.</summary>
+        internal static string LockNoticeFor(GameObject go, out string why)
+        {
+            why = "no object";
+            if (go == null) return null;
+            var player = Player.instance; var handler = PuzzleKeyHandler.instance;
+            if (player == null || handler == null) { why = "no player"; return null; }
+
+            var wanted = new List<(byte kind, int value)>();
+            var pl = go.GetComponent<PuzzleLock>() ?? go.GetComponentInParent<PuzzleLock>();
+            if (pl != null && !pl.isUnlocked)
+            {
+                var kts = pl.keyTypes;
+                if (kts != null)
+                    for (int i = 0; i < kts.Count; i++)
+                    {
+                        var kv = kts[i];
+                        if (kv == null) continue;
+                        // Il2CppInterop misreads this generic class's fields; IDA shows the key int at +24.
+                        int kt = Marshal.ReadInt32(kv.Pointer, 24);
+                        if (kt != (int)PuzzleKey.KeyType.None && Enum.IsDefined(typeof(PuzzleKey.KeyType), kt)) wanted.Add((2, kt));
+                    }
+            }
+            if (wanted.Count == 0)   // no PuzzleLock, an unlocked one, or one without key types: a key door?
+            {
+                var io = go.GetComponent<InteractionObject>() ?? go.GetComponentInParent<InteractionObject>();
+                if (io == null) { why = "no interaction object"; return null; }
+                int dk = (int)io.doorKey;
+                if (io.isLocked && dk >= (int)InteractionObject.DoorKey.redKey && dk <= (int)InteractionObject.DoorKey.blackKey)
+                    wanted.Add((1, dk));
+                else if (io.isLocked && io.doorKey == InteractionObject.DoorKey.puzzleLocked
+                    && io.puzzleKeyType != PuzzleKey.KeyType.None
+                    && Enum.IsDefined(typeof(PuzzleKey.KeyType), (int)io.puzzleKeyType))
+                    wanted.Add((2, (int)io.puzzleKeyType));
+                if (wanted.Count == 0) { why = $"not a key lock (doorKey={io.doorKey}, locked={io.isLocked})"; return null; }
+            }
+            if (wanted.Count == 0) { why = "not a key lock"; return null; }
+
+            foreach (var w in wanted)
+                if (w.kind == 1 ? (player.collectedKeys != null && player.collectedKeys.Contains((InteractionObject.DoorKey)w.value))
+                                : OwnedToolCount(handler, w.value) > 0)
+                { why = "local player has it"; return null; }
+            foreach (var w in wanted)
+                foreach (var h in _holders)
+                {
+                    if (h.Kind != w.kind || h.Value != w.value) continue;
+                    why = $"held by {h.Name}";
+                    return $"{(string.IsNullOrEmpty(h.Name) ? "Your teammate" : h.Name)} has the {HumanizeKey(w.kind, w.value)}";
+                }
+            why = "nobody holds it (wants " + string.Join(", ", wanted.ConvertAll(w => w.kind + ":" + w.value)) + ")";
+            return null;
+        }
+
+        private static int OwnedToolCount(PuzzleKeyHandler handler, int type)
         {
             var tools = handler.ownedKeyTypes;
             if (tools == null) return 0;
@@ -674,143 +1029,47 @@ namespace IronBlightMP.Sync
             return c;
         }
 
-        /// <summary>Called from the PuzzleKeyHandler.UseCurrentKey detour (main thread). True = swallow the press.</summary>
-        internal static bool GateUse(IntPtr self, IntPtr mi, CoopPauseInputBlock.CtxHandlerDel orig)
+        /// <summary>Interaction.Interact prefix: the player pressed use on whatever they aim at.</summary>
+        internal static void OnInteract()
         {
-            if (Disabled || !CoopNet.IsRunning || !CoopNet.HasPeer) { LastDecision = "pass:no-session"; return false; }
-            var handler = PuzzleKeyHandler.instance;
-            if (handler == null || handler.Pointer != self) { LastDecision = "pass:other-handler"; return false; }
-
-            int type = (int)handler.currentKeyType;
-            PuzzleKey key = null;
-            var keys = handler.puzzleKeys;
-            if (keys != null)
-                foreach (var k in keys) if (k != null && (int)k.keyType == type) { key = k; break; }
-            if (key == null || (key.usage != PuzzleKey.Usage.SingleUse && !BenchAllSingleUse)) { LastDecision = "pass:not-single-use"; return false; }
-            var lk = handler.FindPuzzleLock(key);
-            if (lk == null || lk.isUnlocked) { LastDecision = "pass:no-lock"; return false; }
-            if (OwnedCount(handler, type) <= 0) { LastDecision = "pass:not-owned"; return false; }
-
-            string name = UseName(type);
+            if (Disabled || !CoopNet.IsRunning || !CoopNet.HasPeer) return;
+            var go = Interaction.instance != null ? Interaction.instance.interactGO : null;
+            if (go == null) return;
+            string msg = LockNoticeFor(go, out _);
+            if (msg == null) return;
+            int id = go.GetInstanceID();
             float t = UnityEngine.Time.unscaledTime;
-            if (CoopNet.IsHost)
-            {
-                PurgeOutstanding(t);
-                int avail = OwnedCount(handler, type) - OutstandingCount(type);
-                if (avail > 0) { LastDecision = "host-run"; MelonLogger.Msg($"[keyuse] host press {name}: available {avail} -> run"); return false; }
-                LastDecision = "swallow:host-reserved";
-                MelonLogger.Msg($"[keyuse] host press {name}: swallowed (reserved by teammate)");
-                CoopMessages.Push($"Your teammate is using the {name}");
-                return true;
-            }
-
-            if (_useReq != null && t - _useReq.SentAt <= UseReqTimeout && _useReq.Type == type)
-            {
-                LastDecision = "swallow:pending";
-                MelonLogger.Msg($"[keyuse] client press {name}: swallowed (request {_useReq.ReqId} pending)");
-                return true;
-            }
-            int reqId = ++_useReqSeq;
-            _useReq = new UseReq { ReqId = reqId, Type = type, SentAt = t, Self = self, Mi = mi, Orig = orig };
-            CoopNet.SendKeyUseReq(_token, reqId, type);
-            LastDecision = "swallow:requested";
-            MelonLogger.Msg($"[keyuse] client req {reqId} {name} sent");
-            return true;
+            if (_lockNoticeAt.TryGetValue(id, out float at) && t - at < LockNoticeInterval) return;
+            _lockNoticeAt[id] = t;
+            if (_lockNoticeAt.Count > 64) _lockNoticeAt.Clear();
+            CoopMessages.Push(msg);
         }
 
-        /// <summary>Host: a client wants to use a single-use key. True = granted.</summary>
-        public static bool OnUseReq(int token, int type)
+        /// <summary>Bench (AiTest keyholders): the holders table (host: the registry-built one; client: the last received).</summary>
+        internal static Dictionary<string, object> BenchHolders()
         {
-            if (Disabled || token == 0 || !Enum.IsDefined(typeof(PuzzleKey.KeyType), type)) return false;
-            string name = UseName(type);
-            var handler = PuzzleKeyHandler.instance;
-            if (handler == null) return false;
-            float t = UnityEngine.Time.unscaledTime;
-            PurgeOutstanding(t);
-            // The same player asking again (loud-key warning press, failed attempt, a second lock) keeps the
-            // grant it already holds: renew it instead of counting it against them.
-            for (int i = 0; i < _outstanding.Count; i++)
-            {
-                if (_outstanding[i].Token != token || _outstanding[i].Type != type) continue;
-                var g = _outstanding[i]; g.ExpireAt = t + GrantTtl; _outstanding[i] = g;
-                MelonLogger.Msg($"[keyuse] host renew {name} (token {token}), outstanding {OutstandingCount(type)}");
-                return true;
-            }
-            int avail = OwnedCount(handler, type) - OutstandingCount(type);
-            if (avail <= 0)
-            {
-                MelonLogger.Msg($"[keyuse] host deny {name} (token {token}): none available");
-                return false;
-            }
-            _outstanding.Add(new Grant { Token = token, Type = type, ExpireAt = t + GrantTtl });
-            MelonLogger.Msg($"[keyuse] host grant {name} (token {token}), outstanding now {OutstandingCount(type)}");
-            return true;
-        }
-
-        /// <summary>Client: the host answered our request.</summary>
-        public static void OnUseResp(int reqId, bool granted, int type)
-        {
-            if (Disabled) return;
-            var req = _useReq;
-            if (req == null || req.ReqId != reqId)
-            {
-                MelonLogger.Msg($"[keyuse] client resp {reqId} ignored (stale or dropped)");
-                return;
-            }
-            _useReq = null;
-            string name = UseName(req.Type);
-            if (!granted)
-            {
-                MelonLogger.Msg($"[keyuse] client req {reqId} {name} denied");
-                CoopMessages.Push($"Your teammate already used the {name}");
-                return;
-            }
-            var handler = PuzzleKeyHandler.instance;
-            if (handler == null || handler.Pointer != req.Self)
-            {
-                MelonLogger.Msg($"[keyuse] client req {reqId} granted but handler changed -> replay dropped");
-                return;
-            }
-            if (CoopPauseInputBlock.IsSuppressed(false))
-            {
-                MelonLogger.Msg($"[keyuse] client req {reqId} granted but pause/debug menu active -> replay dropped");
-                return;
-            }
-            try
-            {
-                if (_replayBuf == IntPtr.Zero)
+            var list = new List<Dictionary<string, object>>();
+            foreach (var h in _holders)
+                list.Add(new Dictionary<string, object>
                 {
-                    _replayBuf = Marshal.AllocHGlobal(64);
-                    for (int i = 0; i < 64; i += 8) Marshal.WriteInt64(_replayBuf, i, 0L);
-                }
-                MelonLogger.Msg($"[keyuse] client req {reqId} {name} granted -> replay");
-                req.Orig(req.Self, _replayBuf, req.Mi);
-            }
-            catch (Exception e) { MelonLogger.Warning("[keyuse] replay threw: " + e.Message); }
-        }
-
-        /// <summary>Bench (AiTest usekeyreq): press the key through the real native entry (so the detour and gate run).</summary>
-        internal static Dictionary<string, object> BenchUseReq(int type)
-        {
-            var h = PuzzleKeyHandler.instance ?? throw new InvalidOperationException("no PuzzleKeyHandler");
-            var mi = HarmonyLib.AccessTools.Method(typeof(PuzzleKeyHandler), "UseCurrentKey");
-            IntPtr ptr = mi != null ? NativeHooks.ResolveNative(mi, "PuzzleKeyHandler.UseCurrentKey") : IntPtr.Zero;
-            if (ptr == IntPtr.Zero) throw new InvalidOperationException("UseCurrentKey native pointer unresolved");
-            if (_replayBuf == IntPtr.Zero)
-            {
-                _replayBuf = Marshal.AllocHGlobal(64);
-                for (int i = 0; i < 64; i += 8) Marshal.WriteInt64(_replayBuf, i, 0L);
-            }
-            h.currentKeyType = (PuzzleKey.KeyType)type;
-            LastDecision = "none (detour not reached)";
-            var fn = Marshal.GetDelegateForFunctionPointer<CoopPauseInputBlock.CtxHandlerDel>(ptr);
-            fn(h.Pointer, _replayBuf, IntPtr.Zero);
-            string d = LastDecision;
+                    ["kind"] = (int)h.Kind, ["value"] = h.Value, ["item"] = HumanizeKey(h.Kind, h.Value),
+                    ["holderKey"] = h.Key, ["holder"] = h.Name,
+                });
+            var reg = new List<Dictionary<string, object>>();
+            foreach (var kv in _registry)
+                reg.Add(new Dictionary<string, object> { ["peer"] = kv.Key, ["name"] = kv.Value.Name, ["items"] = kv.Value.Items.Count });
             return new Dictionary<string, object>
             {
-                ["type"] = type, ["decision"] = d, ["swallowed"] = d.StartsWith("swallow"),
-                ["outstanding"] = _outstanding.Count, ["ownedCount"] = OwnedCount(h, type),
+                ["role"] = CoopNet.IsHost ? "host" : "client", ["holders"] = list, ["registry"] = reg,
+                ["local"] = LocalHoldings().ConvertAll(e => (object)$"{e.kind}:{e.value}x{e.count}"),
             };
+        }
+
+        /// <summary>Bench (AiTest lockcheck): the notice this object would give (no throttle, nothing shown).</summary>
+        internal static Dictionary<string, object> BenchLockCheck(GameObject go)
+        {
+            string msg = LockNoticeFor(go, out string why);
+            return new Dictionary<string, object> { ["notice"] = msg, ["reason"] = why };
         }
 
         /// <summary>Bench (AiTest keypool): optionally grant/remove locally as if the game did it, then list

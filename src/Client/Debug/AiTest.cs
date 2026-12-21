@@ -176,13 +176,17 @@ namespace IronBlightMP.Debugging
             ("objs", "objs [kind=door|item|key|all] [radius=15]  (InteractionObjects near the player: guid, state, item)", CmdObjs),
             ("lookat", "lookat id=<guid> | at=x,y,z  (aim the camera at that InteractionObject)", CmdLookAt),
             ("rva", "rva  (GameAssembly RVAs of the key-use methods, for IDA)", CmdRva),
+            ("savegame", "savegame [trigger=0|1]  (SaveSystem.SaveGame through the detour, as the game would)", a => new Dictionary<string, object> { ["called"] = SaveDetours.CallSaveGame(a.Bool("trigger", false)) }),
+            ("lastinv", "lastinv [call=1] [slot=N]  (MainMenu.lastLevelName / slotToLoad (slot= sets it); call=1 runs Player.LoadLastSceneInventory())", a => { var r = new Dictionary<string, object>(); try { r["lastLevelName"] = MainMenu.instance?.lastLevelName; if (a.Has("slot")) MainMenu.instance.slotToLoad = a.Int("slot", -1); r["slotToLoad"] = MainMenu.instance?.slotToLoad; r["latestPath"] = SaveSystem.GetLatestValidSavePath(); } catch (Exception e) { r["lastLevelName"] = "err " + e.Message; } if (a.Bool("call", false)) { Player.instance.LoadLastSceneInventory(); r["called"] = true; } return r; }),
+            ("keyvis", "keyvis  (Player.collectedKeys and which backpack key objects are shown; refresh=1 calls Player.SetKeys first)", CmdKeyVis),
             ("locks", "locks [radius=500]  (PuzzleLocks: guid, pos, unlocked, key types)", CmdLocks),
             ("keystate", "keystate  (PuzzleKeyHandler: currentLock, currentKeyType, isPreventUse, key usage table)", CmdKeyState),
             ("usekey", "usekey type=<KeyType int>  (sets currentKeyType, calls PuzzleKeyHandler.TryUnlockForward)", CmdUseKey),
-            ("usekeyreq", "usekeyreq type=<KeyType int>  (presses UseCurrentKey via its native entry: runs the single-use arbitration gate; reports the decision)", CmdUseKeyReq),
+            ("keyholders", "keyholders  (single-owner key items: host = the registry-built holders table, client = the last table received)", a => IronBlightMP.Sync.KeyItemSync.BenchHolders()),
+            ("lockcheck", "lockcheck [id=<guid>]  (the 'X has the Y' notice the aimed object, or that guid, would show; nothing is pushed)", CmdLockCheck),
             ("track", "track id=<guid> [seconds=2] | get=1  (sample that object every frame: active, pos, scale, renderer centre, camera)", CmdTrack),
             ("take", "take id=<guid>  (InteractionObject.InteractObject natively on that object: the game's own pickup/use path)", CmdTake),
-            ("keypool", "keypool [give=kind:value] [remove=kind:value]  (kind 1 door key | 2 tool; changes the local owned set as if the game did it, then lists it)", CmdKeyPool),
+            ("keypool", "keypool [give=kind:value] [remove=kind:value]  (kind 1 door key | 2 tool | 3 cassette; changes the local owned set as if the game did it, then lists it)", CmdKeyPool),
             ("interact", "interact  (Interaction.Interact(); reports what it was aiming at. Real input: demo step=t@use)", CmdInteract),
             ("crouch", "crouch on=0|1", CmdCrouch),
             ("god", "god on=0|1", CmdGod),
@@ -1213,6 +1217,26 @@ namespace IronBlightMP.Debugging
         private delegate void InteractObjectDel(IntPtr self, byte isKicked, byte forceClose, IntPtr methodInfo);
         private static InteractObjectDel _interactObjectFn;
 
+        private static Dictionary<string, object> CmdKeyVis(Args args)
+        {
+            var p = Player.instance ?? throw new InvalidOperationException("no Player");
+            if (args.Bool("refresh", false)) p.SetKeys();
+            var res = new Dictionary<string, object>();
+            var keys = new List<string>();
+            if (p.collectedKeys != null) foreach (var k in p.collectedKeys) keys.Add(k.ToString());
+            res["collectedKeys"] = keys;
+            void List(string label, Il2CppSystem.Collections.Generic.List<GameObject> l)
+            {
+                var rows = new List<string>();
+                if (l != null) foreach (var go in l) if (go != null) rows.Add($"{go.name}={(go.activeSelf ? "on" : "off")}");
+                res[label] = rows;
+            }
+            List("small", p.keyListSmallBackpack);
+            List("medium", p.keyListMediumBackpack);
+            List("large", p.keyListLargeBackpack);
+            return res;
+        }
+
         private static Dictionary<string, object> CmdRva(Args args)
         {
             var mod = System.Diagnostics.Process.GetCurrentProcess().Modules;
@@ -1239,6 +1263,11 @@ namespace IronBlightMP.Debugging
             Add(typeof(InventorySlotSelector), "UseCurrentKey");
             Add(typeof(Player), "AddCassette"); Add(typeof(Player), "UseCassette"); Add(typeof(Player), "UpdateCassettes");
             Add(typeof(InteractionObject), "InteractObject"); Add(typeof(SaveSystem), "SaveGame");
+            Add(typeof(Player), "CheckLevelLeave"); Add(typeof(Player), "LoadLastSceneInventory"); Add(typeof(Player), "LoadSaveLastPart");
+            Add(typeof(Player), "Start"); Add(typeof(Player), "SetKeys"); Add(typeof(Player), "AddKey"); Add(typeof(InteractionObject), "RotateHandleLocked");
+            Add(typeof(SaveSystem), "LoadInventoryAttachmentsAndTools"); Add(typeof(SaveSystem), "LoadGame"); Add(typeof(SaveSystem), "ResolveSavePath");
+            Add(typeof(MainMenu), "OnLoadLevel"); Add(typeof(MainMenu), "OnContinue"); Add(typeof(MainMenu), "OnSaveSlotSelected"); Add(typeof(MainMenu), "OnNewGame");
+            Add(typeof(MainMenu._SceneLoadInitRoutine_d__37), "MoveNext"); Add(typeof(MainMenu._LoadSceneAsync_d__49), "MoveNext"); Add(typeof(Interaction), "Interact");
             return res;
         }
 
@@ -1291,12 +1320,20 @@ namespace IronBlightMP.Debugging
             return CmdKeyState(args);
         }
 
-        private static Dictionary<string, object> CmdUseKeyReq(Args args)
+        private static Dictionary<string, object> CmdLockCheck(Args args)
         {
-            return IronBlightMP.Sync.KeyItemSync.BenchUseReq((int)args.Float("type", 0f));
+            GameObject go = null;
+            if (args.Has("id"))
+            {
+                string id = args.ReqStr("id");
+                foreach (var pl in UnityEngine.Object.FindObjectsOfType<PuzzleLock>(true))
+                    if (pl != null && Sync.LootSync.GuidOf(pl.gameObject) == id) { go = pl.gameObject; break; }
+                if (go == null) go = FindIo(id).gameObject;
+            }
+            else go = Interaction.instance != null ? Interaction.instance.interactGO : null;
+            return IronBlightMP.Sync.KeyItemSync.BenchLockCheck(go);
         }
 
-        // ---- track: per-frame samples of one object (measures the vanilla pickup "absorb") ----
         private static GameObject _trackGo;
         private static float _trackUntil;
         private static readonly List<object> _trackSamples = new List<object>();

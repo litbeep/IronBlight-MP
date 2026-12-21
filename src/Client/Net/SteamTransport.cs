@@ -148,6 +148,7 @@ namespace IronBlightMP.Net
                         try { SteamNetworkingSockets.Internal.CloseConnection(c, 0, "dropped", false); } catch { }
                         _connectedClients.RemoveAt(i);
                         _acceptedConns.Remove(cid);
+                        IronBlightMP.Sync.KeyItemSync.HostOnPeerLeft(0);
                         IronBlightMP.Sync.PlayerSync.RemovePeer(0); // single remote peer → avatar key 0
                     }
                 }

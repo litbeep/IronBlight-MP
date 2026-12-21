@@ -55,6 +55,7 @@ namespace IronBlightMP.Net
                 }
                 case PacketType.PlayerLeave:
                 {
+                    if (isHost) Sync.KeyItemSync.HostOnPeerLeft(peerId);   // before RemovePeer: the name is still known
                     Sync.PlayerSync.RemovePeer(peerId);   // instant, no heartbeat-timeout wait
                     if (!isHost && peerId == 0) { CoopNet.HostLeft(); CoopNet.ResetMyPlayerId(); Sync.EnemySync.OnDisconnected(); }   // Steam has no other notice of a host that quit
                     break;
@@ -379,27 +380,19 @@ namespace IronBlightMP.Net
                     if (!isHost) Sync.KeyItemSync.OnPoolState(reader);
                     break;
                 }
-                case PacketType.KeyUseReq:
+                case PacketType.KeyHoldings:
                 {
-                    int uToken = reader.GetInt();
-                    int uReq = reader.GetInt();
-                    int uType = reader.GetInt();
-                    if (isHost)
-                    {
-                        bool granted = Sync.KeyItemSync.OnUseReq(uToken, uType);
-                        var uw = new NetDataWriter();
-                        uw.Put((byte)PacketType.KeyUseResp);
-                        uw.Put(uReq); uw.Put(granted); uw.Put(uType);
-                        reply(uw, true);
-                    }
+                    if (isHost) Sync.KeyItemSync.OnHoldings(peerId, reader);
                     break;
                 }
-                case PacketType.KeyUseResp:
+                case PacketType.KeyHolders:
                 {
-                    int uReq = reader.GetInt();
-                    bool uGranted = reader.GetBool();
-                    int uType = reader.GetInt();
-                    if (!isHost) Sync.KeyItemSync.OnUseResp(uReq, uGranted, uType);
+                    if (!isHost) Sync.KeyItemSync.OnHolders(reader);
+                    break;
+                }
+                case PacketType.KeyDrop:
+                {
+                    if (!isHost) Sync.KeyItemSync.OnDrop(reader);
                     break;
                 }
                 case PacketType.LevelLoadBegin:

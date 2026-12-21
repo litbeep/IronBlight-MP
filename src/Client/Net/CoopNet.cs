@@ -565,13 +565,26 @@ namespace IronBlightMP.Net
             Either(w, true);
         }
 
-        public static void SendKeyUseReq(int token, int reqId, int keyType)
+        /// <summary>Client: report our key items (pre-built KeyHoldings packet) to the host.</summary>
+        public static void SendKeyHoldings(NetDataWriter w)
         {
-            if (!_running) return;
-            var w = new NetDataWriter();
-            w.Put((byte)PacketType.KeyUseReq);
-            w.Put(token); w.Put(reqId); w.Put(keyType);
+            if (!_running || IsHost) return;
             Either(w, true);
+        }
+
+        /// <summary>Host: broadcast a pre-built KeyHolders packet to all clients.</summary>
+        public static void SendKeyHolders(NetDataWriter w)
+        {
+            if (!_running || !IsHost) return;
+            Either(w, true);
+        }
+
+        /// <summary>Host: reliable KeyDrop to ONE peer (peerId = the router's transport peer id).</summary>
+        public static void SendKeyDrop(int peerId, NetDataWriter w)
+        {
+            if (!_running || !IsHost) return;
+            if (_steam) SteamTransport.SendToAll(w.CopyData(), true);   // Steam is single-client today
+            else _host?.SendTo(peerId, w, DeliveryMethod.ReliableOrdered);
         }
 
         /// <summary>Host: broadcast a pre-built KeyPoolState packet to all clients.</summary>

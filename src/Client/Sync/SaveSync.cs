@@ -157,6 +157,14 @@ namespace IronBlightMP.Sync
                 {
                     sub = "host";
                 }
+                // Dev: a second bench running beside a normal game must not share IBMP_Coop\host (all copies of the
+                // game share one LocalLow save root). IBMP_SAVE_TAG=<tag> -> IBMP_Coop\<sub>_<tag>.
+                string tag = Environment.GetEnvironmentVariable("IBMP_SAVE_TAG");
+                if (!string.IsNullOrWhiteSpace(tag))
+                {
+                    foreach (char c in Path.GetInvalidFileNameChars()) tag = tag.Replace(c, '_');
+                    sub += "_" + tag.Trim();
+                }
                 return Path.Combine(orig, "IBMP_Coop", sub);
             }
         }
@@ -620,7 +628,7 @@ namespace IronBlightMP.Sync
             var data = ReadLatestSave(out _);
             if (data == null) { SendLoadDeny("host has no save file to load"); return; }
             Log("honouring client reload request: host OnContinue");
-            SaveDetours.CallOnContinue(false, viaDetour: true);   // -> HostBeginLoad -> LoadBegin
+            SaveDetours.CallOnContinue(true, viaDetour: true);   // -> HostBeginLoad -> LoadBegin
         }
 
         public static void OnLoadReady(int id)
@@ -756,7 +764,7 @@ namespace IronBlightMP.Sync
                 {
                     _deferred = false;
                     Warn("host link never came up - running the deferred vanilla Continue");
-                    SaveDetours.CallOnContinue(false, viaDetour: false);
+                    SaveDetours.CallOnContinue(true, viaDetour: false);
                 }
             }
             if (_capStage != 0) TickCapture();
@@ -809,9 +817,9 @@ namespace IronBlightMP.Sync
                         if (!MergeAndStage(data, _cHash)) { ClientAbort("merge failed", true); return; }
                         _cStage = CStage.WaitScene; _cAwaitScene = true; _cSceneAt = 0f;
                         _frozen = true;
-                        Log($"calling OnContinue(false) on the merged co-op save");
+                        Log($"calling OnContinue(true) on the merged co-op save");
                         DifficultySync.EnsureFiles();
-                        if (!SaveDetours.CallOnContinue(false, viaDetour: false)) ClientAbort("OnContinue failed", true);
+                        if (!SaveDetours.CallOnContinue(true, viaDetour: false)) ClientAbort("OnContinue failed", true);
                     }
                     else if (Now - _cBlobSince > BlobWaitSeconds)
                         ClientAbort($"host blob sha={_cHash.Substring(0, Math.Min(12, _cHash.Length))} never arrived", true);
@@ -840,10 +848,34 @@ namespace IronBlightMP.Sync
         public static void OnSceneInitialized(string scene)
         {
             if (Disabled) return;
+            // Level restores read the inventory from MainMenu.slotToLoad; -1 = the latest save (OnContinue(true) sets it
+            // too). Left at 0 every level change would restore the stale slot 0.
+            try { if (CoopNet.IsRunning && MainMenu.instance != null) MainMenu.instance.slotToLoad = -1; }
+            catch (Exception e) { Warn("slotToLoad reset threw: " + e.Message); }
             if (CoopNet.IsClient && _cStage == CStage.WaitScene && _cAwaitScene && !(scene == "MainMenu" && _cScene != "MainMenu"))
             { _cSceneAt = Now; Log($"client scene init '{scene}' (settling {SettleSeconds}s)"); }
             if (CoopNet.IsHost && _hActive && _hLocalLoading && _hAwaitScene && !(scene == "MainMenu" && _hostScene != "MainMenu"))
             { _hSceneAt = Now; Log($"host scene init '{scene}' (settling {SettleSeconds}s)"); }
+        }
+
+        // ================= level-exit save =================
+        /// <summary>Time (realtimeSinceStartup) of the last SaveGame call, set by SaveDetours.SaveGameDetour.</summary>
+        internal static float LastSaveAt = -100f;
+
+        /// <summary>MainMenu.OnLoadLevel prefix (main thread): the local player is leaving for <paramref name="target"/>.
+        /// Vanilla saves at the exit only on one peer (the other follows via SceneSync), so save here too, otherwise
+        /// the next level restores a stale inventory. Skipped during coordinated loads, same-scene reloads, a dead or
+        /// downed player, an unfinished save, and when vanilla just saved.</summary>
+        public static void OnLevelExit(string target)
+        {
+            if (Disabled || !CoopNet.IsRunning || Loading) return;
+            string from = SceneSync.LocalScene;
+            if (string.IsNullOrEmpty(from) || from == "MainMenu" || string.IsNullOrEmpty(target) || target == "MainMenu" || from == target) return;
+            var p = Player.instance;
+            if (p == null || DownedState.IsDowned || p.health <= 0f || IsSaving()) return;
+            if (Now - LastSaveAt < 3f) { Log($"level-exit save skipped ({from} -> {target}): saved {Now - LastSaveAt:0.0}s ago"); return; }
+            Log($"level-exit save ({from} -> {target})");
+            SaveDetours.CallSaveGame(false);
         }
 
         // ================= merge =================
@@ -1214,7 +1246,7 @@ namespace IronBlightMP.Sync
             if (Environment.GetEnvironmentVariable("IBMP_SAVE_SELFTEST") != "1") return;
             if (_hActive || _localLoading || !CoopNet.HasPeer || Player.instance == null || !InGameplay()) { if (_stStage == 0) _stAt = Now; return; }
             if (_stStage == 0 && Now - _stAt > 25f) { _stStage = 1; _stAt = Now; Log("SELFTEST: host SaveGame(false)"); SaveDetours.CallSaveGame(false); }
-            else if (_stStage == 1 && Now - _stAt > 6f) { _stStage = 2; Log("SELFTEST: host OnContinue (reload round)"); SaveDetours.CallOnContinue(false, viaDetour: true); }
+            else if (_stStage == 1 && Now - _stAt > 6f) { _stStage = 2; Log("SELFTEST: host OnContinue (reload round)"); SaveDetours.CallOnContinue(true, viaDetour: true); }
         }
 
         // ================= debug menu =================

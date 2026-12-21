@@ -37,7 +37,13 @@ New for melee tests: `state` also reports `sickness`, `sicknessMode`, `bitRoutin
 - A type change (`setprefab`) has to reach both peers before the spawn; `aitest.ps1 spawn prefab=` does that.
 - Positions: `feet` is what to compare with enemies and dolls. The player's own transform (`pos`) sits 1.15 m higher.
 - `NavMesh.CalculateTriangulation` is stripped from the game, hence the ray-column sampling in `AiTestPoints.cs`.
-- The instances use the normal save folder and continue the latest save.
+- The instances continue the latest save. Every copy of the game shares ONE LocalLow save root, so a bench host and the
+  user's own co-op host both write `IBMP_Coop\host` unless the bench sets `IBMP_SAVE_TAG=<tag>` (-> `IBMP_Coop\host_<tag>`,
+  client `<hostKey>_<tag>`): pass `-HostEnv @{ IBMP_SAVE_TAG = 'bench' } -ClientEnv @{ IBMP_SAVE_TAG = 'bench' }` to `up`
+  whenever someone may be playing. A new tagged folder is seeded from the vanilla slots.
+- Save/inventory commands: `savegame [trigger=1]`, `lastinv [slot=N] [call=1]` (MainMenu.slotToLoad, latest path,
+  LoadLastSceneInventory), `keyvis [refresh=1]` (collectedKeys vs the backpack key objects; refresh = Player.SetKeys),
+  `dbgmenu op=dump|grant_ammo type=pistol amount=8`. Inventory: `demo step=tShow/HideInventory`.
 
 ## Throttling (so the owner's foreground game stays smooth)
 `aitest.ps1 up` throttles the two instances it starts, and only those pids: `-FpsCap 30` (default), `-Cores 4` logical processors

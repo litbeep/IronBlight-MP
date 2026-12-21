@@ -5,7 +5,7 @@ namespace IronBlightMP.Net
     {
         /// <summary>Connection key — clients must present this to be accepted (also a coarse
         /// version gate: bump it on breaking protocol changes so mismatched builds bounce).</summary>
-        public const string Key = "ironblight-mp/19";
+        public const string Key = "ironblight-mp/20";
 
         /// <summary>Default listen/connect port for direct LiteNetLib connections.</summary>
         public const int DefaultPort = 47600;
@@ -70,8 +70,10 @@ namespace IronBlightMP.Net
         KeyPoolDelta = 50,      // client → host, reliable: the client's owned key/tool set changed (token, seq, kind, value, delta; kind 1 key, 2 tool, 3 cassette, 4 tape save) (Sync/KeyItemSync.cs)
         KeyPoolState = 51,      // host → clients, reliable: the shared key/tool pool (hostSeq, per-client acks, kind/value/count entries)
         KeyPoolReq = 52,        // client → host, reliable, no payload: please send KeyPoolState
-        KeyUseReq = 53,         // client → host, reliable: may I use this single-use key? (token, reqId, keyType) (Sync/KeyItemSync.cs)
-        KeyUseResp = 54,        // host → that client, reliable: (reqId, granted, keyType)
+        // 53 and 54 were KeyUseReq/KeyUseResp (single-use key arbitration, removed in /20): reserved, never reuse.
+        KeyHoldings = 55,       // client → host, reliable: the client's full key-item list (count, then kind, value, count each) (Sync/KeyItemSync.cs)
+        KeyHolders = 56,        // host → clients, reliable: who holds which key item (count, then kind, value, holderKey, holderName each)
+        KeyDrop = 57,           // host → one client, reliable: duplicates to remove, a teammate already carries them (count, then kind, value, count, holderName each)
         CutsceneTime = 34,    // host → client: ~1 Hz cutscene timeline heartbeat (name, idx, elapsed, timeScale) for catch-up/drift correction
     }
 }

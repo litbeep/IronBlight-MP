@@ -130,7 +130,7 @@ namespace IronBlightMP.UI
             if (hasSave)
             {
                 Hide();
-                SaveDetours.CallOnContinue(false, viaDetour: true);
+                SaveDetours.CallOnContinue(true, viaDetour: true);
             }
             else
             {
@@ -173,7 +173,7 @@ namespace IronBlightMP.UI
             try { hasSave = SaveSystem.IsThereSave(); } catch { }
             if (!hasSave) return;
             Hide();
-            SaveDetours.CallOnContinue(false, viaDetour: true);
+            SaveDetours.CallOnContinue(true, viaDetour: true);
         }
 
         private static void ClickDeleteSave()
