@@ -33,6 +33,7 @@ namespace IronBlightMP.Sync
             Misc = 6,       // state unused — MiscInteraction
             PuzzleSwitch = 7, // state unused — NextPuzzleSwitchState
             PuzzleUnlock = 8, // state unused — a PuzzleLock was unlocked with a key (e.g. blowtorch bar)
+            Button = 9,     // state unused — PressButton (gate/elevator buttons; presses repeat, so no dedupe)
         }
 
         // True while applying a received change, so our own Postfixes don't rebroadcast it.
@@ -51,16 +52,122 @@ namespace IronBlightMP.Sync
 
         private static bool InGrace => Time.time < _graceUntil;
 
+        // World changes only make sense between players in the same scene. During a level load the NEW
+        // scene restores its save (LoadObjectState) BEFORE scene init opens the grace window, which used to
+        // broadcast a burst of door/generator "changes" to a teammate still elsewhere ("unknown object").
+        private static bool OutOfScene => SceneSync.LoadingLocally || !SceneSync.SameScene;
+
+        // An autoload / save-load from the main menu goes through SaveSync, not the level-load hook: both peers
+        // still report "MainMenu" while the gameplay scene restores. So the object itself must live in the
+        // scene we're in.
+        private static bool InLocalScene(Component c) => c != null && c.gameObject.scene.name == SceneSync.LocalScene;
+
         // ---- Send side ----
 
-        private static string GuidOf(InteractionObject io)
+        // Identity of an InteractionObject on the wire. Gates/barricades/elevator doors have NO
+        // ObjectStateSave, and many buttons share their PARENT's guid, so a guid is only used when the
+        // ObjectStateSave found maps back to this very object; otherwise a scene path key
+        // "p:scene|name#k/name#k" (k = ordinal among same-NAME siblings, inactive included, so a destroyed
+        // unrelated sibling can't shift it). Both peers load the same scene asset, so static objects match.
+        private static string KeyOf(InteractionObject io)
         {
             if (io == null) return null;
             var oss = io.GetComponent<ObjectStateSave>()
                    ?? io.GetComponentInParent<ObjectStateSave>()
                    ?? io.GetComponentInChildren<ObjectStateSave>(true);
-            return oss != null ? oss.GetGuid() : null;
+            if (oss != null)
+            {
+                var mapped = oss.interactionObject;
+                bool mine = mapped != null ? mapped.gameObject == io.gameObject
+                                           : oss.gameObject == io.gameObject;
+                if (mine)
+                {
+                    string guid = oss.GetGuid();
+                    if (!string.IsNullOrEmpty(guid)) return guid;
+                }
+            }
+            return PathKeyOf(io.transform);
         }
+
+        private static string PathKeyOf(Transform t)
+        {
+            var scene = t.gameObject.scene;
+            var segs = new List<string>();
+            for (var cur = t; cur != null; cur = cur.parent)
+            {
+                string name = cur.name;
+                int k = 0;
+                var parent = cur.parent;
+                if (parent != null)
+                {
+                    int n = parent.childCount;
+                    for (int i = 0; i < n; i++)
+                    {
+                        var c = parent.GetChild(i);
+                        if (c.gameObject == cur.gameObject) break;
+                        if (c.name == name) k++;
+                    }
+                }
+                else
+                {
+                    var roots = scene.GetRootGameObjects();
+                    for (int i = 0; i < roots.Length; i++)
+                    {
+                        var r = roots[i];
+                        if (r == cur.gameObject) break;
+                        if (r.name == name) k++;
+                    }
+                }
+                segs.Add(name + "#" + k);
+            }
+            segs.Reverse();
+            return "p:" + scene.name + "|" + string.Join("/", segs);
+        }
+
+        private static InteractionObject FindByPath(string key)
+        {
+            int bar = key.IndexOf('|');
+            if (bar < 0) return null;
+            string sceneName = key.Substring(2, bar - 2);
+            var scene = UnityEngine.SceneManagement.SceneManager.GetSceneByName(sceneName);
+            if (!scene.isLoaded) return null;
+            var segs = key.Substring(bar + 1).Split('/');
+            Transform cur = null;
+            foreach (var seg in segs)
+            {
+                int hash = seg.LastIndexOf('#');
+                if (hash < 0 || !int.TryParse(seg.Substring(hash + 1), out int k)) return null;
+                string name = seg.Substring(0, hash);
+                Transform found = null;
+                int seen = 0;
+                if (cur == null)
+                {
+                    var roots = scene.GetRootGameObjects();
+                    for (int i = 0; i < roots.Length; i++)
+                    {
+                        var r = roots[i];
+                        if (r == null || r.name != name) continue;
+                        if (seen++ == k) { found = r.transform; break; }
+                    }
+                }
+                else
+                {
+                    int n = cur.childCount;
+                    for (int i = 0; i < n; i++)
+                    {
+                        var c = cur.GetChild(i);
+                        if (c == null || c.name != name) continue;
+                        if (seen++ == k) { found = c; break; }
+                    }
+                }
+                if (found == null) return null;
+                cur = found;
+            }
+            return cur != null ? cur.GetComponent<InteractionObject>() : null;
+        }
+
+        private static InteractionObject FindIo(string key) =>
+            key.StartsWith("p:") ? FindByPath(key) : FindByGuid(key);
 
         // Last state we broadcast (or applied) per object+kind. The game re-calls state methods
         // like ToggleDoor periodically (auto-close/obstacle re-checks) with an UNCHANGED state; without
@@ -75,12 +182,13 @@ namespace IronBlightMP.Sync
             return true;
         }
 
-        private static void Broadcast(InteractionObject io, Kind kind, int state)
+        private static void Broadcast(InteractionObject io, Kind kind, int state, bool dedupe = true)
         {
-            if (Suppress || InGrace) return; // network echo, or save-restore noise
-            string guid = GuidOf(io);
+            if (Suppress || InGrace || OutOfScene) return; // network echo, save-restore noise, or not together
+            if (!InLocalScene(io)) return;   // the object's scene is still loading behind the menu
+            string guid = KeyOf(io);
             if (string.IsNullOrEmpty(guid)) return;
-            if (!StateChanged(guid, kind, state)) return; // unchanged — don't echo the same state
+            if (dedupe && !StateChanged(guid, kind, state)) return; // unchanged — don't echo the same state
             CoopNet.SendObjectState(guid, (byte)kind, state);
             MelonLogger.Msg($"[world] local {kind} on {guid} (state={state}) → broadcast");
         }
@@ -90,15 +198,23 @@ namespace IronBlightMP.Sync
         // save-restore at scene load — a deterministic crash). They're hooked with RAW NATIVE DETOURS
         // (Hooks/WorldStateDetours.cs); these plain handlers hold the logic the detour shims call (§6).
         //
-        // ToggleDoor: compute the TARGET state in the handler (it runs BEFORE the original). ToggleDoor
-        // animates and only flips `isDoorOpen` at the end, so reading it afterward gives the stale
-        // pre-toggle value. Before the call: forceClose ⇒ target closed; otherwise it toggles.
-        public static void HandleToggleDoor(InteractionObject io, bool forceClose)
+        // ToggleDoor runs AFTER the original: on a locked/sealed door it only unlocks or rattles, and an
+        // isOnlyOpen door that is already open skips the toggle. Every real toggle leaves isAnimating set
+        // (the tween clears it), every no-op path doesn't. The TARGET comes from the pre-call state because
+        // `isDoorOpen` only flips at the end of the animation.
+        public static void HandleToggleDoor(InteractionObject io, bool forceClose, bool lockedBefore,
+            bool sealedBefore, bool onlyOpenBefore, bool openBefore)
         {
             if (io == null) return;
-            int target = forceClose ? 0 : (io.isDoorOpen ? 0 : 1);
+            if (lockedBefore || sealedBefore || (onlyOpenBefore && openBefore && !forceClose)) return;
+            if (!io.isAnimating) return;
+            int target = forceClose ? 0 : (openBefore ? 0 : 1);
             Broadcast(io, Kind.Door, target);
         }
+
+        // Runs BEFORE the original. Presses can repeat with the same "state", so no dedupe; echo is
+        // blocked by Suppress and the game guards the target move itself.
+        public static void HandlePressButton(InteractionObject io) => Broadcast(io, Kind.Button, 0, dedupe: false);
 
         public static void HandleUnlockDoor(InteractionObject io) => Broadcast(io, Kind.Unlock, 0);
 
@@ -175,7 +291,8 @@ namespace IronBlightMP.Sync
                 if (pl == null) { _pendingUnlock.RemoveAt(i); continue; }
                 if (!pl.isUnlocked) continue; // still locked (failed/incomplete attempt) — keep waiting
                 _pendingUnlock.RemoveAt(i);
-                if (Suppress || InGrace) continue;
+                if (Suppress || InGrace || OutOfScene) continue;
+                if (!InLocalScene(pl)) continue;
                 string guid = GuidOfPuzzle(pl);
                 if (string.IsNullOrEmpty(guid)) continue;
                 CoopNet.SendObjectState(guid, (byte)Kind.PuzzleUnlock, 0);
@@ -197,6 +314,11 @@ namespace IronBlightMP.Sync
         public static void ApplyRemote(string guid, byte kindByte, int state)
         {
             var kind = (Kind)kindByte;
+            if (OutOfScene)   // sent from (or arriving in) another scene / mid-load: the object isn't ours to change
+            {
+                MelonLogger.Msg($"[world] dropped remote {kind} on {guid}: not in the teammate's scene (local '{SceneSync.LocalScene}', teammate '{SceneSync.RemoteScene}', loading={SceneSync.LoadingLocally})");
+                return;
+            }
             // Remember what we just applied, so if the local game re-affirms this same state
             // (e.g. an auto-close re-fires ToggleDoor) we don't echo it straight back.
             _lastState[guid + ":" + (int)kind] = state;
@@ -207,6 +329,7 @@ namespace IronBlightMP.Sync
                 var pl = FindPuzzleByGuid(guid);
                 if (pl == null) { MelonLogger.Warning($"[world] remote PuzzleUnlock for unknown lock {guid}"); return; }
                 if (pl.isUnlocked) return; // already unlocked here
+                if (!InLocalScene(pl)) { MelonLogger.Msg($"[world] dropped remote PuzzleUnlock on {guid}: lock is not in our scene"); return; }
                 Suppress = true;
                 try { pl.UnlockByLoadGame(); MelonLogger.Msg($"[world] applied remote PuzzleUnlock on {guid}"); }
                 catch (System.Exception e) { MelonLogger.Warning($"[world] apply PuzzleUnlock on {guid} threw: {e.Message}"); }
@@ -214,12 +337,13 @@ namespace IronBlightMP.Sync
                 return;
             }
 
-            var io = FindByGuid(guid);
+            var io = FindIo(guid);
             if (io == null)
             {
                 MelonLogger.Warning($"[world] remote change for unknown object {guid} (kind={kindByte})");
                 return;
             }
+            if (!InLocalScene(io)) { MelonLogger.Msg($"[world] dropped remote {kind} on {guid}: object is not in our scene"); return; }
 
             Suppress = true;
             try
@@ -228,6 +352,7 @@ namespace IronBlightMP.Sync
                 {
                     case Kind.Door:
                         bool wantOpen = state != 0;
+                        if (wantOpen && io.isLocked) io.UnlockDoor(false); // peer opened it, so it is unlocked there
                         if (io.isDoorOpen != wantOpen)
                             io.ToggleDoor(false, !wantOpen, 1f, true, true); // forceClose when closing
                         break;
@@ -238,6 +363,7 @@ namespace IronBlightMP.Sync
                     case Kind.Seal:         io.SetTargetAsTransform(); break;
                     case Kind.Misc:         io.MiscInteraction(); break;
                     case Kind.PuzzleSwitch: io.NextPuzzleSwitchState(); break;
+                    case Kind.Button:       io.PressButton(true); break;
                 }
                 MelonLogger.Msg($"[world] applied remote {kind} on {guid} (state={state})");
             }
@@ -256,8 +382,10 @@ namespace IronBlightMP.Sync
             foreach (var oss in all)
             {
                 if (oss == null) continue;
-                if (oss.GetGuid() == guid)
-                    return oss.interactionObject ?? oss.GetComponent<InteractionObject>();
+                if (oss.GetGuid() != guid) continue;
+                // Several objects can share a parent's guid; prefer one that actually has an InteractionObject.
+                var io = oss.interactionObject ?? oss.GetComponent<InteractionObject>();
+                if (io != null) return io;
             }
             return null;
         }

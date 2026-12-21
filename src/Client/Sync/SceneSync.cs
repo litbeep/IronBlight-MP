@@ -118,7 +118,7 @@ namespace IronBlightMP.Sync
         private const int MaxFollows = 3; private const float FollowWindow = 30f;
         private static readonly System.Collections.Generic.Queue<float> _followTimes = new();
         private static float _breakerUntil;
-        private static bool LoadingLocally =>
+        internal static bool LoadingLocally =>
             _loadingInto != null && UnityEngine.Time.realtimeSinceStartup - _loadingSince < 60f;
 
         /// <summary>The local game is starting to load <paramref name="scene"/> (called from the load prefixes).</summary>

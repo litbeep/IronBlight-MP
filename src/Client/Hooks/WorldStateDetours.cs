@@ -26,6 +26,8 @@ namespace IronBlightMP.Hooks
         public delegate void UnlockDoorDel(IntPtr self, byte isSFX, IntPtr methodInfo);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         public delegate void SetStateDel(IntPtr self, int state, IntPtr methodInfo);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void PressButtonDel(IntPtr self, byte playSfx, IntPtr methodInfo);
 
         private static NativeHook<ToggleDoorDel> _tdHook;
         private static ToggleDoorDel _tdDetour, _tdOrig;
@@ -33,13 +35,15 @@ namespace IronBlightMP.Hooks
         private static UnlockDoorDel _udDetour, _udOrig;
         private static NativeHook<SetStateDel> _ssHook;
         private static SetStateDel _ssDetour, _ssOrig;
+        private static NativeHook<PressButtonDel> _pbHook;
+        private static PressButtonDel _pbDetour, _pbOrig;
 
-        private static bool _tdDone, _udDone, _ssDone, _disabled;
+        private static bool _tdDone, _udDone, _ssDone, _pbDone, _disabled;
 
         public static void TryInstall()
         {
             if (_disabled) return;
-            if (!_tdDone || !_udDone || !_ssDone)
+            if (!_tdDone || !_udDone || !_ssDone || !_pbDone)
             {
                 if (Environment.GetEnvironmentVariable("IBMP_NO_DAMAGE_DETOUR") == "1") { _disabled = true; return; }
                 if (Player.instance == null) return;
@@ -48,6 +52,7 @@ namespace IronBlightMP.Hooks
             if (!_tdDone) _tdDone = InstallTd();
             if (!_udDone) _udDone = InstallUd();
             if (!_ssDone) _ssDone = InstallSs();
+            if (!_pbDone) _pbDone = InstallPb();
         }
 
         private static bool InstallTd()
@@ -95,13 +100,41 @@ namespace IronBlightMP.Hooks
             catch (Exception e) { MelonLogger.Error("[native] InteractionObject.SetState install failed: " + e); return true; }
         }
 
+        private static bool InstallPb()
+        {
+            try
+            {
+                IntPtr ptr = NativeHooks.ResolveNative(typeof(InteractionObject), nameof(InteractionObject.PressButton),
+                    new Type[] { typeof(bool) }, "InteractionObject.PressButton");
+                if (ptr == IntPtr.Zero) return false;
+                _pbDetour = PbDetour;
+                _pbOrig = NativeHooks.Attach(ptr, _pbDetour, out _pbHook);
+                MelonLogger.Msg($"[native] InteractionObject.PressButton native detour ATTACHED (orig={(_pbOrig != null)}).");
+                return true;
+            }
+            catch (Exception e) { MelonLogger.Error("[native] InteractionObject.PressButton install failed: " + e); return true; }
+        }
+
         // ---- shims (broadcast BEFORE the original, matching the former prefixes; then run vanilla) ----
 
+        // ToggleDoor on a locked/sealed door only unlocks or rattles, so the broadcast happens AFTER the
+        // original and only if the door really started animating; the pre-call state is read first
+        // (isDoorOpen flips at the end of the tween).
         private static void TdDetour(IntPtr self, byte isNPC, byte forceClose, float doorOpenSpeed, byte isPlaySFX, byte enableObstacle, IntPtr mi)
         {
-            try { WorldSync.HandleToggleDoor(new InteractionObject(self), forceClose != 0); }
-            catch (Exception e) { MelonLogger.Error("[world] ToggleDoor shim threw: " + e); }
+            InteractionObject io = null;
+            bool locked = false, sealedB = false, onlyOpen = false, open = false, pre = false;
+            try
+            {
+                io = new InteractionObject(self);
+                locked = io.isLocked; sealedB = io.isSealed; onlyOpen = io.isOnlyOpen; open = io.isDoorOpen;
+                pre = true;
+            }
+            catch (Exception e) { MelonLogger.Error("[world] ToggleDoor shim (pre) threw: " + e); }
             if (_tdOrig != null) _tdOrig(self, isNPC, forceClose, doorOpenSpeed, isPlaySFX, enableObstacle, mi);
+            if (!pre) return;
+            try { WorldSync.HandleToggleDoor(io, forceClose != 0, locked, sealedB, onlyOpen, open); }
+            catch (Exception e) { MelonLogger.Error("[world] ToggleDoor shim threw: " + e); }
         }
 
         private static void UdDetour(IntPtr self, byte isSFX, IntPtr mi)
@@ -116,6 +149,13 @@ namespace IronBlightMP.Hooks
             try { WorldSync.HandleSetState(new InteractionObject(self), state); }
             catch (Exception e) { MelonLogger.Error("[world] SetState shim threw: " + e); }
             if (_ssOrig != null) _ssOrig(self, state, mi);
+        }
+
+        private static void PbDetour(IntPtr self, byte playSfx, IntPtr mi)
+        {
+            try { WorldSync.HandlePressButton(new InteractionObject(self)); }
+            catch (Exception e) { MelonLogger.Error("[world] PressButton shim threw: " + e); }
+            if (_pbOrig != null) _pbOrig(self, playSfx, mi);
         }
     }
 }

@@ -228,6 +228,18 @@ Consolidated 2026-12-18 from older per-subsystem notes.
   SetTargetAsTransform/MiscInteraction/NextPuzzleSwitchState`, `PuzzleLock.TryUnlock`.
 - Tool-gated locks apply on the peer via `PuzzleLock.UnlockByLoadGame()` (unlocks + fires `onUnlock`).
 - See General patterns for grace window / dedupe / animated-state rules.
+- **`ToggleDoor` on a locked/sealed door only unlocks or rattles** (never opens), and `isOnlyOpen` + open skips the
+  toggle. The shim reads the pre-state, runs the original, and broadcasts only if `isAnimating` is set after the call
+  (target from the pre-call `isDoorOpen`). Applying `Door` open on a still-locked door calls `UnlockDoor(false)` first.
+- **`PressButton(bool)`** (gate/elevator buttons) is a native detour -> `Kind.Button` (9), no `StateChanged` dedupe
+  (presses repeat; the game guards the target move itself). Protocol /21.
+- **Identity**: gates, barricades, elevator doors have no `ObjectStateSave`, and many buttons share a PARENT's guid.
+  `KeyOf(io)` uses the guid only if that `ObjectStateSave` maps back to this object, else a path key
+  `p:scene|name#k/...` (k = ordinal among same-name siblings, inactive included). `FindIo` resolves either form.
+- **Same scene only**: send and apply require `SceneSync.SameScene`, not `SceneSync.LoadingLocally`, and the object's own
+  scene == `LocalScene`. A level load restores the new scene's save before scene init opens the grace window, and a
+  menu autoload/save-load runs while both peers still report "MainMenu": both used to send bursts ("unknown object").
+  Changes made while apart are not replayed on arrival.
 
 ## Loot — `Sync/LootSync.cs`
 

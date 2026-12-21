@@ -1186,6 +1186,9 @@ namespace IronBlightMP.Debugging
                     ["type"] = io.objectType.ToString(),
                     ["key"] = io.objectType == InteractionObject.ObjectType.Key ? io.doorKey.ToString()
                             : io.objectType == InteractionObject.ObjectType.puzzleKey ? io.puzzleKeyType.ToString() : null,
+                    ["target"] = io.targetObject != null ? io.targetObject.name : null,
+                    ["unlocks"] = io.doorToUnlock != null ? io.doorToUnlock.name : null,
+                    ["pressed"] = io.isButtonActivated,
                 }));
             }
             rows.Sort((a, c) => a.d.CompareTo(c.d));
@@ -1268,6 +1271,13 @@ namespace IronBlightMP.Debugging
             Add(typeof(SaveSystem), "LoadInventoryAttachmentsAndTools"); Add(typeof(SaveSystem), "LoadGame"); Add(typeof(SaveSystem), "ResolveSavePath");
             Add(typeof(MainMenu), "OnLoadLevel"); Add(typeof(MainMenu), "OnContinue"); Add(typeof(MainMenu), "OnSaveSlotSelected"); Add(typeof(MainMenu), "OnNewGame");
             Add(typeof(MainMenu._SceneLoadInitRoutine_d__37), "MoveNext"); Add(typeof(MainMenu._LoadSceneAsync_d__49), "MoveNext"); Add(typeof(Interaction), "Interact");
+            foreach (var n in new[] { "PressButton", "ToggleDoor", "UnlockDoor", "SetDoorState", "ApplyDoorState", "SetState", "UseElevator", "StartElevator", "RotateDoor" })
+                Add(typeof(InteractionObject), n);
+            if (args.Has("t") && args.Has("m"))   // any other: rva t=<Il2Cpp type name, nested with +> m=<method>
+            {
+                var t = typeof(InteractionObject).Assembly.GetType("Il2Cpp." + args.Str("t"));
+                if (t != null) Add(t, args.Str("m")); else res["t"] = "type not found";
+            }
             return res;
         }
 
