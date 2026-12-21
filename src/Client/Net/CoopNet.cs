@@ -558,12 +558,13 @@ namespace IronBlightMP.Net
             Either(w, true);
         }
 
-        public static void SendItemPickup(string guid)
+        // sourceKey/exceptPeerId: same relay semantics as SendKeyItemPickup.
+        public static void SendItemPickup(string guid, int sourceKey = 0, int exceptPeerId = -1)
         {
             if (!_running || string.IsNullOrEmpty(guid)) return;
             var w = new NetDataWriter();
-            w.Put((byte)PacketType.ItemPickup); w.Put(guid);
-            Either(w, true);
+            w.Put((byte)PacketType.ItemPickup); w.Put(guid); w.Put(sourceKey);
+            Deliver(w, true, exceptPeerId);
         }
 
         public static void SendRevive()

@@ -232,6 +232,7 @@ public class ModEntry : MelonMod
         CoopSession.Tick();
         PlayerSync.Tick();            // broadcast our transform
         PlayerSync.UpdateAvatars();   // interpolate remote avatars
+        Sync.PickupAbsorb.Tick();     // fly teammate-taken items into their doll
         Sync.InventorySync.UpdateVisuals(UnityEngine.Time.unscaledDeltaTime); // remote 3D inventory visuals
         Sync.FpRigProbe.Tick();
         Sync.WeaponSync.Tick();       // poll + broadcast the equipped weapon (state/flags/attachments)
@@ -329,6 +330,7 @@ public class ModEntry : MelonMod
     {
         KeepRunningInBackground(); // re-assert; the game may reset it on scene loads
         PlayerSync.ClearAvatars(); // drop stale dolls; they respawn from incoming transforms
+        Sync.PickupAbsorb.Clear();    // finish in-flight pickup absorbs
         Sync.LocalShadowSync.Clear(); // drop the local shadow body; it respawns in the new scene
         Sync.MeleeProxy.ClearAll("scene change");
         Sync.EnemySync.Clear();    // drop stale enemy mirrors; they re-resolve from incoming state

@@ -180,6 +180,7 @@ namespace IronBlightMP.Debugging
             ("keystate", "keystate  (PuzzleKeyHandler: currentLock, currentKeyType, isPreventUse, key usage table)", CmdKeyState),
             ("usekey", "usekey type=<KeyType int>  (sets currentKeyType, calls PuzzleKeyHandler.TryUnlockForward)", CmdUseKey),
             ("usekeyreq", "usekeyreq type=<KeyType int>  (presses UseCurrentKey via its native entry: runs the single-use arbitration gate; reports the decision)", CmdUseKeyReq),
+            ("track", "track id=<guid> [seconds=2] | get=1  (sample that object every frame: active, pos, scale, renderer centre, camera)", CmdTrack),
             ("take", "take id=<guid>  (InteractionObject.InteractObject natively on that object: the game's own pickup/use path)", CmdTake),
             ("keypool", "keypool [give=kind:value] [remove=kind:value]  (kind 1 door key | 2 tool; changes the local owned set as if the game did it, then lists it)", CmdKeyPool),
             ("interact", "interact  (Interaction.Interact(); reports what it was aiming at. Real input: demo step=t@use)", CmdInteract),
@@ -286,6 +287,7 @@ namespace IronBlightMP.Debugging
                 for (int i = _clients.Count - 1; i >= 0; i--) PumpClient(i);
                 ScanEvents();
                 TickTrace();
+                TickTrack();
             }
             catch (Exception e) { MelonLogger.Warning("[aitest] tick error: " + e.Message); }
         }
@@ -1290,6 +1292,43 @@ namespace IronBlightMP.Debugging
         private static Dictionary<string, object> CmdUseKeyReq(Args args)
         {
             return IronBlightMP.Sync.KeyItemSync.BenchUseReq((int)args.Float("type", 0f));
+        }
+
+        // ---- track: per-frame samples of one object (measures the vanilla pickup "absorb") ----
+        private static GameObject _trackGo;
+        private static float _trackUntil;
+        private static readonly List<object> _trackSamples = new List<object>();
+
+        private static Dictionary<string, object> CmdTrack(Args args)
+        {
+            if (args.Bool("get", false))
+                return new Dictionary<string, object> { ["running"] = _trackGo != null, ["samples"] = new List<object>(_trackSamples) };
+            var io = FindIo(args.ReqStr("id"));
+            _trackGo = io.gameObject;
+            _trackUntil = UnityEngine.Time.unscaledTime + args.Float("seconds", 2f);
+            _trackSamples.Clear();
+            TickTrack();
+            return new Dictionary<string, object> { ["name"] = io.name, ["started"] = true };
+        }
+
+        private static void TickTrack()
+        {
+            if ((object)_trackGo == null) return;
+            if (UnityEngine.Time.unscaledTime > _trackUntil || _trackSamples.Count > 2000) { _trackGo = null; return; }
+            var s = new Dictionary<string, object> { ["f"] = UnityEngine.Time.frameCount, ["t"] = F(UnityEngine.Time.unscaledTime) };
+            if (_trackGo == null) { s["destroyed"] = true; _trackSamples.Add(s); _trackGo = null; return; }
+            var tr = _trackGo.transform;
+            s["active"] = _trackGo.activeInHierarchy;
+            s["parent"] = tr.parent != null ? tr.parent.name : null;
+            s["pos"] = V(tr.position);
+            s["scale"] = V(tr.lossyScale);
+            var r = _trackGo.GetComponentInChildren<Renderer>(true);
+            if (r != null) { s["rc"] = V(r.bounds.center); s["rOn"] = r.enabled && r.gameObject.activeInHierarchy; }
+            var cam = Camera.main;
+            if (cam != null) s["cam"] = V(cam.transform.position);
+            var p = Player.instance;
+            if (p != null) s["player"] = V(p.transform.position);
+            _trackSamples.Add(s);
         }
 
         private static Dictionary<string, object> CmdTake(Args args)

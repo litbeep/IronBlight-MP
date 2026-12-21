@@ -5,7 +5,7 @@ namespace IronBlightMP.Net
     {
         /// <summary>Connection key — clients must present this to be accepted (also a coarse
         /// version gate: bump it on breaking protocol changes so mismatched builds bounce).</summary>
-        public const string Key = "ironblight-mp/16";
+        public const string Key = "ironblight-mp/17";
 
         /// <summary>Default listen/connect port for direct LiteNetLib connections.</summary>
         public const int DefaultPort = 47600;
@@ -33,7 +33,7 @@ namespace IronBlightMP.Net
         NpcDamage = 12,         // client → host: "I hit this enemy" (spawner GUID, amount)
         PlayerDowned = 13,      // either → other: local player entered/left the downed state (bool)
         PlayerRevive = 14,      // reviver → downed: "you are revived"
-        ItemPickup = 15,        // either → other: a world loot item was taken (ObjectStateSave GUID)
+        ItemPickup = 15,        // either → other: a world loot item was taken (ObjectStateSave GUID, sourceKey; host relays except origin)
         PlayerScene = 16,       // either → other: which scene I'm now in (co-location gating)
         Cutscene = 17,          // either → other: cutscene play(0)/stop(1) — shared story beats
         PlayerName = 18,        // either → other: sender's display name (Steam name), exchanged at handshake

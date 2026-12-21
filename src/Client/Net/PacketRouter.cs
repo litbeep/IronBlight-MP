@@ -339,7 +339,11 @@ namespace IronBlightMP.Net
                 case PacketType.ItemPickup:
                 {
                     string guid = reader.GetString();
-                    Sync.LootSync.ApplyRemotePickup(guid);
+                    int iSrc = reader.AvailableBytes >= 4 ? reader.GetInt() : 0;
+                    int iRoute = iSrc != 0 ? iSrc : peerId;
+                    Sync.LootSync.ApplyRemotePickup(guid, iRoute);
+                    if (isHost)
+                        CoopNet.SendItemPickup(guid, iRoute, peerId);
                     break;
                 }
                 case PacketType.KeyItemPickup:

@@ -765,16 +765,33 @@ namespace IronBlightMP.Sync
                     if (!string.IsNullOrEmpty(local)) shown = local;
                 }
                 catch { }
-                Suppress = true;
+                var ioGo = io.gameObject;
+                // The map icon can live on the item itself or a parent: hiding it now would hide the item
+                // before the absorb. Then it is hidden with the item when the absorb finishes.
+                GameObject lateIcon = null;
                 try
                 {
                     var icon = io.mapIcon;
-                    if (icon != null) icon.gameObject.SetActive(false);
-                    io.gameObject.SetActive(false);
-                    MelonLogger.Msg($"[keyitem] removed '{io.gameObject.name}' ({guid}) — teammate took it");
+                    if (icon != null)
+                    {
+                        var it = icon.transform;
+                        if (it == ioGo.transform || ioGo.transform.IsChildOf(it)) lateIcon = icon.gameObject;
+                        else icon.gameObject.SetActive(false);
+                    }
                 }
-                catch (Exception e) { MelonLogger.Warning("[keyitem] remove threw: " + e.Message); }
-                finally { Suppress = false; }
+                catch (Exception e) { MelonLogger.Warning("[keyitem] map icon hide threw: " + e.Message); }
+                Sync.PickupAbsorb.Begin(ioGo, srcKey, () =>
+                {
+                    Suppress = true;
+                    try
+                    {
+                        ioGo.SetActive(false);
+                        if (lateIcon != null) lateIcon.SetActive(false);
+                        MelonLogger.Msg($"[keyitem] removed '{ioGo.name}' ({guid}) — teammate took it");
+                    }
+                    catch (Exception e) { MelonLogger.Warning("[keyitem] remove threw: " + e.Message); }
+                    finally { Suppress = false; }
+                });
             }
             else
             {

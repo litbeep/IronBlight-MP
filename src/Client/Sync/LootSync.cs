@@ -48,7 +48,7 @@ namespace IronBlightMP.Sync
         }
 
         /// <summary>The peer took a world item — remove our copy so it can't be picked up twice.</summary>
-        public static void ApplyRemotePickup(string guid)
+        public static void ApplyRemotePickup(string guid, int peerKey = 0)
         {
             var go = FindByGuid(guid);
             if (go == null)
@@ -56,10 +56,13 @@ namespace IronBlightMP.Sync
                 MelonLogger.Msg($"[loot] remote pickup {guid} — item already gone here");
                 return;
             }
-            Suppress = true;
-            try { go.SetActive(false); MelonLogger.Msg($"[loot] removed '{go.name}' ({guid}) — teammate took it"); }
-            catch (System.Exception e) { MelonLogger.Warning("[loot] remove threw: " + e.Message); }
-            finally { Suppress = false; }
+            PickupAbsorb.Begin(go, peerKey, () =>
+            {
+                Suppress = true;
+                try { go.SetActive(false); MelonLogger.Msg($"[loot] removed '{go.name}' ({guid}) — teammate took it"); }
+                catch (System.Exception e) { MelonLogger.Warning("[loot] remove threw: " + e.Message); }
+                finally { Suppress = false; }
+            });
         }
 
         private static GameObject FindByGuid(string guid)

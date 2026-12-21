@@ -283,6 +283,20 @@ Consolidated 2026-12-18 from older per-subsystem notes.
   `failurePasswordLines`, so the card likely has to be punched at the "Punch Card Puzzle" machine first). Pressure Control
   was not reachable by `tp`+`lookat` from 1.5 m offsets.
 
+### Pickup absorb (`Sync/PickupAbsorb.cs`)
+- Vanilla: a picked-up world item flies to the player over a fixed ~0.35 s, ease-in-out, ending at a point ~1.2-1.4 m
+  behind / below the camera, no scale change, then `SetActive(false)`. Measured with the bench: `track id=<guid>`, then
+  `take id=<guid>`, then `track get=1`.
+- Peers used to hide the item at once. Now `LootSync.ApplyRemotePickup` / `KeyItemSync.ApplyRemote` pass their
+  `SetActive(false)` as a `finish` callback to `PickupAbsorb.Begin(go, peerKey, finish)`, which lerps the item to the
+  picker's doll torso (root + 1 m) over 0.35 s (colliders off, rigidbodies kinematic meanwhile, restored after).
+  No doll, inactive item or > 6 m away = instant hide. `ItemPickup` carries `sourceKey` (host relays, protocol /17) so a
+  3rd peer sees the right picker. Kill switch `IBMP_NO_PICKUP_ABSORB=1`.
+- A key/tool's `mapIcon` can sit on the item's own GameObject (or a parent): hiding the icon first hid the item and
+  skipped the absorb. `KeyItemSync.ApplyRemote` now hides such an icon in the finish callback, other icons at once.
+- Verified 2026-12-20 on the bench (Dormitory): client loot pickup seen on the host, host tool pickup seen on the
+  client, both ending at the doll torso in ~0.35 s; 0 errors. Not tested: a human pressing E, Steam, 3+ peers.
+
 ## 3D inventory on the doll — `Sync/InventorySync.cs`, `Sync/DollInventory.cs`
 Visual only: inventories stay per player. While a player has the pack or journal open, peers see a live copy of it
 at their doll. Kill-switch `IBMP_NO_INVENTORY_SYNC=1`.
