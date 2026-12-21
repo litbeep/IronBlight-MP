@@ -57,7 +57,7 @@ namespace IronBlightMP.Net
             : (_client != null ? _client.IsConnectedToServer : (_host != null && _host.PeerCount > 0));
 
         /// <summary>Send a pre-built packet reliably to the peer(s) (client to host, host to clients).</summary>
-        public static void SendReliable(NetDataWriter w) { if (_running) Either(w, true); }
+        public static void SendReliable(NetDataWriter w) { if (_running) { Sync.VisualHistory.Record(w); Either(w, true); } }
 
         /// <summary>This process is the authoritative host (runs enemy AI, etc.).</summary>
         public static bool IsHost => _steam ? _steamHost : (_host != null && _client == null);
@@ -99,6 +99,7 @@ namespace IronBlightMP.Net
         // that skips the originating peer.
         private static void Deliver(NetDataWriter w, bool reliable, int exceptPeerId)
         {
+            Sync.VisualHistory.Record(w);   // host: remember persistent marks for a rejoining client, even with no peer now
             if (exceptPeerId >= 0) ToAllExcept(exceptPeerId, w, reliable);
             else Either(w, reliable);
         }
@@ -220,6 +221,7 @@ namespace IronBlightMP.Net
             _client?.Stop();
             _host?.Stop();
             IronBlightMP.Sync.EnemySync.Shutdown();      // while IsClient still says who we were
+            IronBlightMP.Sync.VisualHistory.Clear();
             _running = false;
             ResetMyPlayerId();
             IronBlightMP.Sync.NpcRangeTrigger.ClearCaches();
@@ -315,6 +317,7 @@ namespace IronBlightMP.Net
         public static void RelayReliable(int exceptPeerId, byte[] data)
         {
             if (!_running || data == null) return;
+            Sync.VisualHistory.Record(data);
             var w = new NetDataWriter();
             w.Put(data);
             ToAllExcept(exceptPeerId, w, true);
@@ -553,9 +556,38 @@ namespace IronBlightMP.Net
         public static void SendKeyItemPickup(string guid, byte kind, int value, string name, int sourceKey = 0, int exceptPeerId = -1)
         {
             if (!_running || string.IsNullOrEmpty(guid)) return;
+            if (IsHost) Sync.ChangeLog.RecordHide(guid, Sync.ChangeLog.HideItem);
             var w = new NetDataWriter();
             w.Put((byte)PacketType.KeyItemPickup);
             w.Put(guid); w.Put(kind); w.Put(value); w.Put(name ?? ""); w.Put(sourceKey);
+            Deliver(w, true, exceptPeerId);
+        }
+
+        // sourceKey/exceptPeerId: same relay semantics as SendKeyItemPickup (guid may be empty).
+        public static void SendJournalPickup(string guid, string name, int sourceKey = 0, int exceptPeerId = -1)
+        {
+            if (!_running) return;
+            if (IsHost && !string.IsNullOrEmpty(guid)) Sync.ChangeLog.RecordHide(guid, Sync.ChangeLog.HideItem);
+            var w = new NetDataWriter();
+            w.Put((byte)PacketType.JournalPickup);
+            w.Put(guid ?? ""); w.Put(name ?? ""); w.Put(sourceKey);
+            Deliver(w, true, exceptPeerId);
+        }
+
+        /// <summary>Client: our owned journal pages to the host. Host: to one peer (toPeerId >= 0) or all clients.</summary>
+        public static void SendJournalSet(System.Collections.Generic.List<string> names, int toPeerId = -1, int exceptPeerId = -1)
+        {
+            if (!_running) return;
+            var w = new NetDataWriter();
+            w.Put((byte)PacketType.JournalSet);
+            w.Put(names.Count);
+            foreach (var n in names) w.Put(n ?? "");
+            if (IsHost && toPeerId >= 0)
+            {
+                if (_steam) SteamTransport.SendToAll(w.CopyData(), true);   // Steam is single-client today
+                else _host?.SendTo(toPeerId, w, DeliveryMethod.ReliableOrdered);
+                return;
+            }
             Deliver(w, true, exceptPeerId);
         }
 
@@ -598,6 +630,26 @@ namespace IronBlightMP.Net
             else _host?.SendTo(peerId, w, DeliveryMethod.ReliableOrdered);
         }
 
+        /// <summary>Host: reliable WorldReplay (the change log since the last save) to ONE peer.</summary>
+        internal static void SendWorldReplay(int peerId, System.Collections.Generic.List<Sync.ChangeLog.Entry> entries)
+        {
+            if (!_running || !IsHost || entries == null || entries.Count == 0) return;
+            var w = new NetDataWriter();
+            w.Put((byte)PacketType.WorldReplay);
+            w.Put(entries.Count);
+            foreach (var e in entries) { w.Put(e.Type); w.Put(e.Key ?? ""); w.Put(e.Kind); w.Put(e.State); }
+            if (_steam) SteamTransport.SendToAll(w.CopyData(), true);   // Steam is single-client today
+            else _host?.SendTo(peerId, w, DeliveryMethod.ReliableOrdered);
+        }
+
+        /// <summary>Host: reliable pre-built packet to ONE peer (Steam is single-client today).</summary>
+        internal static void SendToPeer(int peerId, NetDataWriter w)
+        {
+            if (!_running || !IsHost) return;
+            if (_steam) SteamTransport.SendToAll(w.CopyData(), true);
+            else _host?.SendTo(peerId, w, DeliveryMethod.ReliableOrdered);
+        }
+
         /// <summary>Host: broadcast a pre-built KeyPoolState packet to all clients.</summary>
         public static void SendKeyPoolState(NetDataWriter w)
         {
@@ -609,6 +661,7 @@ namespace IronBlightMP.Net
         public static void SendItemPickup(string guid, int sourceKey = 0, int exceptPeerId = -1)
         {
             if (!_running || string.IsNullOrEmpty(guid)) return;
+            if (IsHost) Sync.ChangeLog.RecordHide(guid, Sync.ChangeLog.HideLoot);
             var w = new NetDataWriter();
             w.Put((byte)PacketType.ItemPickup); w.Put(guid); w.Put(sourceKey);
             Deliver(w, true, exceptPeerId);

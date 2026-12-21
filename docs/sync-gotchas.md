@@ -239,7 +239,9 @@ Consolidated 2026-12-18 from older per-subsystem notes.
 - **Same scene only**: send and apply require `SceneSync.SameScene`, not `SceneSync.LoadingLocally`, and the object's own
   scene == `LocalScene`. A level load restores the new scene's save before scene init opens the grace window, and a
   menu autoload/save-load runs while both peers still report "MainMenu": both used to send bursts ("unknown object").
-  Changes made while apart are not replayed on arrival.
+  Changes made while apart are not replayed on arrival, except for a rejoin: the host records pickups (hide by guid)
+  and world changes in `Sync/ChangeLog.cs` (recorded in `Broadcast` BEFORE the same-scene gate, so it works with the
+  client away; client changes recorded in the router) and replays them after the catch-up load (see Saves & loads).
 
 ## Loot — `Sync/LootSync.cs`
 
@@ -326,6 +328,26 @@ Consolidated 2026-12-18 from older per-subsystem notes.
 - Verified on the bench 2026-12-20/21: pickups pool 2/2; client recorder -> host SaveGame + mirror, pool 1/1; host
   recorder -> 0/0; recorder with 0 tapes -> no save; 3 tapes -> client recorder save (stamped 2) -> reload -> 2/2 on
   both -> host recorder -> 1/1 (stamped 1); 0 errors, vanilla folder untouched.
+
+### Journal pages (`Sync/JournalSync.cs`)
+- Game (v1.08): a page is a `Readable` ScriptableObject; `InteractionObject.InteractObject` case 0xE calls
+  `ReadableSwapper.AddReadable(Readable)` (no duplicate check, sets `readableIndex`, opens the journal), then tweens the
+  page away. No events. Saves store `ownedReadables` by asset name (`SaveSystem.LoadGame` matches against `allReadables`).
+  Some names exist as several world copies.
+- Local pickup = Harmony PREFIX on `AddReadable` (reference-only signature, safe). In co-op an already-owned name is
+  skipped (`return false`, "Already in your journal"); otherwise the page runs and `JournalPickup` (58: guid or "",
+  asset name, sourceKey) is sent; the guid comes from the aimed `InteractionObject` when its `readable` matches.
+- Receivers add straight to `ownedReadables` (never `AddReadable`: no pop-up/sound), refresh the page buttons/number if
+  the journal is open, show "<peer> found a journal entry: <label>", and hide the world copy only in the same scene.
+- `JournalSet` (59: count + names) is the catch-up: client -> host on link-up and each rebase, host replies (or
+  broadcasts its grown set). Pages are never removed, so a union is correct. Names apply only 4 s after a rebase
+  (swapper/Player pointer or scene change) because `LoadGame` refills the list. Kill switch `IBMP_NO_JOURNAL_SYNC=1`.
+- `Readable.englishLabel` is a localization ID (`READ_LORE_11_HEADER`): resolve it with `KeyItemSync.Localize`.
+- An empty journal keeps `readableIndex = -1` (only AddReadable/LoadReadables set it): after a direct `ownedReadables.Add`
+  set it to 0 if negative, or opening the journal would index -1.
+- Bench `journal` (owned names, index, open). Verified 2026-12-21: pickups both ways (notice + world copy hidden), offline
+  pickup caught up on reconnect, duplicate copy skipped. Not tested: real E press, opening the journal on the receiver,
+  Steam, 3+ peers.
 
 ### Pickup absorb (`Sync/PickupAbsorb.cs`)
 - Vanilla: a picked-up world item flies to the player over a fixed ~0.35 s, ease-in-out, ending at a point ~1.2-1.4 m
@@ -568,6 +590,32 @@ at their doll. Kill-switch `IBMP_NO_INVENTORY_SYNC=1`.
   path) never save: `SaveSync.OnLevelExit` (OnLoadLevel prefix) saves on every peer unless a coordinated load is running,
   same scene, downed/dead, saving, or a save ran < 3 s ago. SMG ammo items are dropped on load while `allowSmgAmmo=false`
   (vanilla). Bench-verified 2026-12-21: unsaved items survive Prasnova <-> Dormitory on both peers.
+- **Rejoin replay (`Sync/ChangeLog.cs`, `WorldReplay` = 60, key /23).** The catch-up pushes the host's LAST save, so
+  changes since then are stale on the client. The host logs them (cap 4000; trimmed to entries after `LastSaveAt` when
+  a save is mirrored in `SetHostBlob`, cleared on a host "load" and when the session ends). On `LoadReady` of a
+  catch-up round (`_hCatchUp`) the log goes to that one peer; the client queues it and applies in order once not
+  loading, same scene and out of the grace window (30 s limit): hide by guid, `WorldSync.ApplyRemote` for the rest.
+  Kill switch `IBMP_NO_CHANGE_REPLAY=1`. Not covered: changes made while in different scenes, enemies, decals.
+  The replay arrives at `LoadReady`, BEFORE the host releases the round: gate on `SaveSync.Loading` too, or it applies
+  before the client's `EndLoading` opens the grace window. Enemies killed while the client was away come back dead at
+  the right spot via the `NpcRoster` resend (bench 2026-12-21); gibbed corpses and decals on rejoin are unchecked.
+
+- **Visual replay (`Sync/VisualHistory.cs`, `VisualReplay` = 61, key /24).** Decals are runtime-only, so a rejoining client has none
+  of the marks made since the host's scene load. The host records the raw bytes of SurfaceDecal/WallBloodDecal/ExplosionDecal/
+  BulletImpacts/Gib-SubDecal in `CoopNet.Deliver`/`SendReliable`/`RelayReliable` (before the per-peer loop, so it works with no
+  peer; cap 6000; cleared on host scene change, host load, session end), sends them on catch-up `LoadReady`, and the client
+  feeds them through `PacketRouter.DispatchFromHost` once `ChangeLog.WorldSettled` (150 per tick). `VisualHistory.Replaying`
+  makes ImpactSync skip sound/particles (water splashes skipped) and GibSync accept the client's own old decals.
+  Rested gib chunks (`GibSync.RestedPackets`) are appended: the roster-request `ResendRested` lands DURING the rejoin load
+  and the load wipes it. Kill switch `IBMP_NO_VISUAL_REPLAY=1`; bench `visuals`. Not covered: marks made while apart.
+- **Debris snapshot (`Sync/DebrisSnapshot.cs`, `DebrisSnapshot` = 62, key /25).** Casings/mags spawn from the doll's gun with
+  velocities, so they are not replayed: on catch-up `LoadReady` the host scans active Rigidbodies whose OWN MeshFilter
+  mesh matches a resolved EjectionSync casing/mag prefab body (the game unparents the body `Model` to the scene root, the
+  `...(Clone)` root stays at the ejection point; enemy roots and anything under an `InteractionObject`/`ObjectStateSave` --
+  world ammo/mag loot shares the meshes -- are excluded). The client spawns each asleep once `WorldSettled` (25 per tick,
+  AudioSources muted 1 s, tracked in EjectionSync's pools). Kill switch `IBMP_NO_DEBRIS_REPLAY=1`; bench `debris`.
+  Bench 2026-12-21: wall impacts, gib blood, head gib (missing part + 3 chunks at the host's exact poses) and 4 casings
+  all matched after a rejoin. Magazine drops and explosion decals not yet exercised.
 
 ## Main menu / lobby UI - `UI/MainMenuButton.cs`, `UI/LobbyMenu.cs`, `UI/MenuClone.cs`
 - Main buttons: `3d GUI/MainMenu/Button Grid` (WorldSpace canvas, scene object, rebuilt each MainMenu load). Panels live

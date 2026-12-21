@@ -477,6 +477,8 @@ namespace IronBlightMP.Sync
 
         private static bool SetHostBlob(byte[] data, string src)
         {
+            if (src == "load") { ChangeLog.Clear(); VisualHistory.Clear(); }   // host loaded a save: the world was reset
+            else if (src == "autosave") ChangeLog.TrimBefore(LastSaveAt);   // changes before that SaveGame are in the blob
             string h = Sha(data);
             if (h == _hostHash) return false;
             _hostBlob = data; _hostHash = h; _hostScene = SceneOf(data); _hostBlobAt = Now;
@@ -509,6 +511,7 @@ namespace IronBlightMP.Sync
         private static int _hId;
         private static bool _hActive, _hLocalLoading, _hAwaitScene, _hHostReady, _hClientReady, _hExpectClient;
         private static float _hSince, _hSceneAt;
+        private static bool _hCatchUp;   // the open round is a catch-up (rejoin): replay the change log after LoadReady
         private static bool _pullAfterNewGame;   // lobby New Campaign: JoinTick must not drop the pull while still at the menu
         private static bool _joinPending, _joinSavedOnce; private static float _joinSince, _pulledAt = -999f;
 
@@ -548,7 +551,7 @@ namespace IronBlightMP.Sync
             SetHostBlob(data, "load");
             if (RedirectActive) KeyItemSync.SetPendingTapes(ReadTapes(data));
             bool peer = CoopNet.HasPeer;
-            _hId++; _hSince = Now; _hActive = true; _hLocalLoading = true; _hAwaitScene = true; _hSceneAt = 0f;
+            _hId++; _hSince = Now; _hActive = true; _hLocalLoading = true; _hAwaitScene = true; _hSceneAt = 0f; _hCatchUp = false;
             _hHostReady = false; _hExpectClient = peer; _hClientReady = !peer;
             if (peer) _pulledAt = Now;
             CutsceneSync.OnLoadStarted();
@@ -566,7 +569,7 @@ namespace IronBlightMP.Sync
         {
             if (_hostBlob == null) return;
             _pulledAt = Now;
-            _hId++; _hSince = Now; _hActive = true; _hLocalLoading = false; _hAwaitScene = false;
+            _hId++; _hSince = Now; _hActive = true; _hLocalLoading = false; _hAwaitScene = false; _hCatchUp = true;
             _hHostReady = true; _hExpectClient = true; _hClientReady = false;
             SendBlobIfNeeded(force: true);
             SendLoadBegin(_hId, _hostHash, _hostScene ?? "", true);
@@ -631,12 +634,13 @@ namespace IronBlightMP.Sync
             SaveDetours.CallOnContinue(true, viaDetour: true);   // -> HostBeginLoad -> LoadBegin
         }
 
-        public static void OnLoadReady(int id)
+        public static void OnLoadReady(int id, int peerId)
         {
             if (Disabled || !CoopNet.IsHost) return;
             if (!_hActive || id != _hId) { Log($"stale LoadReady #{id} ignored (round #{_hId} active={_hActive})"); return; }
             _hClientReady = true;
             Log($"LoadReady #{id} from client");
+            if (_hCatchUp) { ChangeLog.SendReplay(peerId); VisualHistory.SendReplay(peerId); DebrisSnapshot.Send(peerId); }
             HostTryRelease();
         }
 

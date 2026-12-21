@@ -258,6 +258,10 @@ public class ModEntry : MelonMod
         Sync.CutsceneSync.Tick();         // finish a deferred cutscene PLAY on a just-activated manager
         Sync.SceneSync.Tick();            // host: 3 s authoritative-scene heartbeat
         Sync.WorldSync.Tick();            // broadcast puzzle-lock unlocks (was a TryUnlock postfix)
+        Sync.JournalSync.Tick();          // journal pages -> shared + notice
+        Sync.ChangeLog.Tick();            // host change log: replay to a rejoined client
+        Sync.DebrisSnapshot.Tick();       // host casing/mag snapshot: spawn for a rejoined client
+        Sync.VisualHistory.Tick();        // host decal/impact history: replay to a rejoined client
         Sync.KeyItemSync.Tick();          // key/tool pickups -> hide for peers + notice
         Hooks.FacingDetours.TryInstall();
         Hooks.MeleeDetours.TryInstall();       // native detours on Player.ZombieBite/ZombiePunch (stand-in melee)

@@ -1,0 +1,240 @@
+using System;
+using System.Collections.Generic;
+using LiteNetLib.Utils;
+using Il2Cpp;
+using MelonLoader;
+using UnityEngine;
+using IronBlightMP.Net;
+
+namespace IronBlightMP.Sync
+{
+    /// <summary>
+    /// Host-side log of world changes (pickups hidden, doors/switches changed) since the last host save, replayed to
+    /// a client right after a catch-up load (rejoin). The catch-up pushes the host's LAST save, so anything done
+    /// after it (while the client was away) would otherwise be stale on the client. The log is trimmed when the host
+    /// saves (SaveSync.SetHostBlob) and cleared when the host loads a save or the session ends.
+    /// Kill switch: IBMP_NO_CHANGE_REPLAY=1.
+    /// </summary>
+    internal static class ChangeLog
+    {
+        private static readonly bool Disabled = Environment.GetEnvironmentVariable("IBMP_NO_CHANGE_REPLAY") == "1";
+
+        internal const byte TypeHide = 0, TypeWorld = 1;
+        internal const byte HideLoot = 0, HideItem = 1;   // HideLoot: the ObjectStateSave object; HideItem: its InteractionObject
+        private const int Cap = 4000, MaxReplay = 8000;
+        private const float ApplyTimeout = 30f;
+
+        internal sealed class Entry
+        {
+            public float T;
+            public byte Type;
+            public string Key;
+            public byte Kind;
+            public int State;
+        }
+
+        private static readonly List<Entry> _log = new List<Entry>();
+        private static readonly Dictionary<string, int> _recLast = new Dictionary<string, int>();
+        private static bool _capWarned;
+
+        // client
+        private static List<Entry> _pending;
+        private static float _pendingAt;
+        private static string _lastResult = "none";
+
+        // ---- record (host only, never throws) ----
+
+        internal static void RecordHide(string guid, byte how)
+        {
+            if (Disabled || string.IsNullOrEmpty(guid)) return;
+            try
+            {
+                if (!CoopNet.IsRunning || !CoopNet.IsHost) return;
+                Add(new Entry { T = Time.realtimeSinceStartup, Type = TypeHide, Key = guid, Kind = how });
+            }
+            catch (Exception e) { MelonLogger.Warning("[replay] record hide threw: " + e.Message); }
+        }
+
+        internal static void RecordWorld(string key, byte kind, int state, bool dedupe)
+        {
+            if (Disabled || string.IsNullOrEmpty(key)) return;
+            try
+            {
+                if (!CoopNet.IsRunning || !CoopNet.IsHost) return;
+                string k = key + ":" + kind;
+                if (dedupe && _recLast.TryGetValue(k, out int prev) && prev == state) return;
+                _recLast[k] = state;
+                Add(new Entry { T = Time.realtimeSinceStartup, Type = TypeWorld, Key = key, Kind = kind, State = state });
+            }
+            catch (Exception e) { MelonLogger.Warning("[replay] record world threw: " + e.Message); }
+        }
+
+        private static void Add(Entry e)
+        {
+            _log.Add(e);
+            if (_log.Count > Cap)
+            {
+                _log.RemoveAt(0);
+                if (!_capWarned) { _capWarned = true; MelonLogger.Warning($"[replay] change log hit {Cap} entries - dropping the oldest"); }
+            }
+        }
+
+        /// <summary>A scene (re)load restores state: forget the record-side dedupe.</summary>
+        internal static void OnSceneLoaded() => _recLast.Clear();
+
+        internal static void Clear()
+        {
+            if (_log.Count > 0) MelonLogger.Msg($"[replay] change log cleared ({_log.Count} entries)");
+            _log.Clear(); _recLast.Clear(); _capWarned = false;
+        }
+
+        /// <summary>The host saved at realtime t: entries before it are in the new blob.</summary>
+        internal static void TrimBefore(float t)
+        {
+            int n = _log.RemoveAll(e => e.T < t);
+            if (n > 0) MelonLogger.Msg($"[replay] trimmed {n} entries covered by the host save ({_log.Count} left)");
+        }
+
+        // ---- host: send ----
+
+        internal static void SendReplay(int peerId)
+        {
+            if (Disabled) return;
+            try
+            {
+                if (_log.Count == 0) { MelonLogger.Msg("[replay] nothing to replay"); return; }
+                CoopNet.SendWorldReplay(peerId, new List<Entry>(_log));
+                MelonLogger.Msg($"[replay] sent {_log.Count} changes to peer {peerId}");
+            }
+            catch (Exception e) { MelonLogger.Warning("[replay] send threw: " + e.Message); }
+        }
+
+        // ---- client: receive + apply ----
+
+        internal static void OnReplay(NetDataReader r)
+        {
+            if (Disabled) return;
+            try
+            {
+                int n = r.GetInt();
+                if (n < 0 || n > MaxReplay) { MelonLogger.Warning($"[replay] bad count {n}"); return; }
+                var list = new List<Entry>(n);
+                for (int i = 0; i < n; i++)
+                    list.Add(new Entry { Type = r.GetByte(), Key = r.GetString(), Kind = r.GetByte(), State = r.GetInt() });
+                _pending = list; _pendingAt = Time.realtimeSinceStartup;
+                MelonLogger.Msg($"[replay] received {n} changes - applying once the world is settled");
+            }
+            catch (Exception e) { MelonLogger.Warning("[replay] receive threw: " + e.Message); }
+        }
+
+        /// <summary>The catch-up load is over and the world is ours to modify (also gates VisualHistory's replay).</summary>
+        internal static bool WorldSettled =>
+            !SaveSync.Loading && !SceneSync.LoadingLocally && SceneSync.SameScene && !WorldSync.InGraceNow;
+
+        internal static void Tick()
+        {
+            if (!CoopNet.IsRunning)
+            {
+                if (_log.Count > 0 || _pending != null || _recLast.Count > 0) { _log.Clear(); _recLast.Clear(); _pending = null; _capWarned = false; }
+                return;
+            }
+            if (_pending == null) return;
+            if (Time.realtimeSinceStartup - _pendingAt > ApplyTimeout)
+            {
+                _lastResult = $"dropped {_pending.Count} (world never settled in {ApplyTimeout:0}s)";
+                MelonLogger.Warning("[replay] " + _lastResult);
+                _pending = null; return;
+            }
+            // The replay arrives at LoadReady, before the host releases the round: SaveSync.Loading stays true until the
+            // client's EndLoading, which then opens WorldSync's post-load grace (the save-restore noise). Wait for both.
+            if (!WorldSettled) return;
+            var list = _pending; _pending = null;
+            Apply(list);
+        }
+
+        private static void Apply(List<Entry> list)
+        {
+            int hide = 0, world = 0, skipped = 0;
+            Dictionary<string, ObjectStateSave> map = null;
+            foreach (var e in list)
+            {
+                try
+                {
+                    if (e.Type == TypeHide)
+                    {
+                        if (map == null)
+                        {
+                            map = new Dictionary<string, ObjectStateSave>();
+                            foreach (var oss in UnityEngine.Object.FindObjectsOfType<ObjectStateSave>())
+                            {
+                                if (oss == null) continue;
+                                string g = oss.GetGuid();
+                                if (!string.IsNullOrEmpty(g) && !map.ContainsKey(g)) map[g] = oss;
+                            }
+                        }
+                        if (map.TryGetValue(e.Key, out var o) && o != null && HideOne(o, e.Kind)) hide++; else skipped++;
+                    }
+                    else
+                    {
+                        WorldSync.ApplyRemote(e.Key, e.Kind, e.State);
+                        world++;
+                    }
+                }
+                catch (Exception ex) { skipped++; MelonLogger.Warning("[replay] apply threw: " + ex.Message); }
+            }
+            _lastResult = $"applied {hide + world} (hide {hide}, world {world}), skipped {skipped}";
+            MelonLogger.Msg("[replay] " + _lastResult);
+        }
+
+        private static bool HideOne(ObjectStateSave oss, byte how)
+        {
+            GameObject go = oss.gameObject;
+            InteractionObject io = null;
+            if (how == HideItem)
+            {
+                io = oss.GetComponent<InteractionObject>() ?? oss.GetComponentInChildren<InteractionObject>(true);
+                if (io != null) go = io.gameObject;
+            }
+            if (!go.activeSelf) return false;   // already gone
+            if (io != null)
+            {
+                try
+                {
+                    var icon = io.mapIcon;   // same rule as KeyItemSync: not when it is the item itself or a parent
+                    if (icon != null)
+                    {
+                        var it = icon.transform;
+                        if (it != go.transform && !go.transform.IsChildOf(it)) icon.gameObject.SetActive(false);
+                    }
+                }
+                catch (Exception e) { MelonLogger.Warning("[replay] map icon hide threw: " + e.Message); }
+            }
+            go.SetActive(false);
+            return true;
+        }
+
+        // ---- bench ----
+
+        internal static Dictionary<string, object> Bench()
+        {
+            var d = new Dictionary<string, object> { ["disabled"] = Disabled, ["host"] = CoopNet.IsHost };
+            if (CoopNet.IsHost)
+            {
+                d["entries"] = _log.Count;
+                var last = new List<string>();
+                for (int i = Math.Max(0, _log.Count - 10); i < _log.Count; i++)
+                {
+                    var e = _log[i];
+                    last.Add($"{e.T:0.0} {(e.Type == TypeHide ? "hide" : "world")} {e.Key} k={e.Kind} s={e.State}");
+                }
+                d["last"] = last;
+            }
+            else
+            {
+                d["pending"] = _pending?.Count ?? 0;
+                d["lastReplay"] = _lastResult;
+            }
+            return d;
+        }
+    }
+}

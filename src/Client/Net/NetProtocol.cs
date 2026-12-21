@@ -5,7 +5,7 @@ namespace IronBlightMP.Net
     {
         /// <summary>Connection key — clients must present this to be accepted (also a coarse
         /// version gate: bump it on breaking protocol changes so mismatched builds bounce).</summary>
-        public const string Key = "ironblight-mp/21";
+        public const string Key = "ironblight-mp/25";
 
         /// <summary>Default listen/connect port for direct LiteNetLib connections.</summary>
         public const int DefaultPort = 47600;
@@ -74,6 +74,11 @@ namespace IronBlightMP.Net
         KeyHoldings = 55,       // client → host, reliable: the client's full key-item list (count, then kind, value, count each) (Sync/KeyItemSync.cs)
         KeyHolders = 56,        // host → clients, reliable: who holds which key item (count, then kind, value, holderKey, holderName each)
         KeyDrop = 57,           // host → one client, reliable: duplicates to remove, a teammate already carries them (count, then kind, value, count, holderName each)
+        JournalPickup = 58,     // either → other, reliable: a journal page was picked up (guid or "", readable asset name, sourceKey) (Sync/JournalSync.cs)
+        JournalSet = 59,        // either → other, reliable: full owned journal page list (count, then asset names); client → host, host → one/all clients
+        WorldReplay = 60,       // host → one client, reliable, after a catch-up load: world changes since the host's last save (count, then type, key, kind, state each) (Sync/ChangeLog.cs)
+        VisualReplay = 61,      // host → one client, reliable, after a catch-up load: chunk of the recorded decal/impact/gib-decal packets (chunkIndex, chunkCount, count, then each packet with length) (Sync/VisualHistory.cs)
+        DebrisSnapshot = 62,    // host → one client, reliable, after a catch-up load: settled casings/magazines (chunkIndex, chunkCount, count, then kind, pos, rot each) (Sync/DebrisSnapshot.cs)
         CutsceneTime = 34,    // host → client: ~1 Hz cutscene timeline heartbeat (name, idx, elapsed, timeScale) for catch-up/drift correction
     }
 }

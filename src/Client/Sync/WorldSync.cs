@@ -48,9 +48,11 @@ namespace IronBlightMP.Sync
         {
             _graceUntil = Time.time + GraceSeconds;
             _lastState.Clear(); // states reset on (re)load; drop stale dedupe entries
+            ChangeLog.OnSceneLoaded();
         }
 
         private static bool InGrace => Time.time < _graceUntil;
+        internal static bool InGraceNow => InGrace;
 
         // World changes only make sense between players in the same scene. During a level load the NEW
         // scene restores its save (LoadObjectState) BEFORE scene init opens the grace window, which used to
@@ -184,10 +186,12 @@ namespace IronBlightMP.Sync
 
         private static void Broadcast(InteractionObject io, Kind kind, int state, bool dedupe = true)
         {
-            if (Suppress || InGrace || OutOfScene) return; // network echo, save-restore noise, or not together
+            if (Suppress || InGrace || SceneSync.LoadingLocally) return; // network echo, save-restore noise, or loading
             if (!InLocalScene(io)) return;   // the object's scene is still loading behind the menu
             string guid = KeyOf(io);
             if (string.IsNullOrEmpty(guid)) return;
+            ChangeLog.RecordWorld(guid, (byte)kind, state, dedupe);   // host change log, independent of the teammate being here
+            if (OutOfScene) return;   // not together: nothing to send
             if (dedupe && !StateChanged(guid, kind, state)) return; // unchanged — don't echo the same state
             CoopNet.SendObjectState(guid, (byte)kind, state);
             MelonLogger.Msg($"[world] local {kind} on {guid} (state={state}) → broadcast");
@@ -291,10 +295,12 @@ namespace IronBlightMP.Sync
                 if (pl == null) { _pendingUnlock.RemoveAt(i); continue; }
                 if (!pl.isUnlocked) continue; // still locked (failed/incomplete attempt) — keep waiting
                 _pendingUnlock.RemoveAt(i);
-                if (Suppress || InGrace || OutOfScene) continue;
+                if (Suppress || InGrace || SceneSync.LoadingLocally) continue;
                 if (!InLocalScene(pl)) continue;
                 string guid = GuidOfPuzzle(pl);
                 if (string.IsNullOrEmpty(guid)) continue;
+                ChangeLog.RecordWorld(guid, (byte)Kind.PuzzleUnlock, 0, true);
+                if (OutOfScene) continue;
                 CoopNet.SendObjectState(guid, (byte)Kind.PuzzleUnlock, 0);
                 MelonLogger.Msg($"[world] local PuzzleUnlock on {guid} → broadcast");
             }

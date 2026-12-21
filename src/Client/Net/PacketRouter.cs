@@ -20,6 +20,20 @@ namespace IronBlightMP.Net
         {
             var type = (PacketType)reader.GetByte();
             if (!isHost) CoopNet.NoteHostPacket();
+            Dispatch(type, peerId, isHost, reader, reply, log);
+        }
+
+        /// <summary>Feed one recorded raw packet (type byte first) through the normal handlers as if the host had just sent it.</summary>
+        internal static void DispatchFromHost(byte[] data)
+        {
+            var reader = new NetDataReader(data);
+            var type = (PacketType)reader.GetByte();
+            Dispatch(type, 0, false, reader, (w, reliable) => { }, s => { });
+        }
+
+        private static void Dispatch(PacketType type, int peerId, bool isHost, NetDataReader reader,
+                                     Action<NetDataWriter, bool> reply, Action<string> log)
+        {
             switch (type)
             {
                 case PacketType.Welcome:
@@ -143,9 +157,13 @@ namespace IronBlightMP.Net
                     string guid = reader.GetString();
                     byte kind = reader.GetByte();
                     int state = reader.GetInt();
+                    if (isHost) Sync.ChangeLog.RecordWorld(guid, kind, state, false);   // a client's change: part of the host world now
                     Sync.WorldSync.ApplyRemote(guid, kind, state);
                     break;
                 }
+                case PacketType.WorldReplay: if (!isHost) Sync.ChangeLog.OnReplay(reader); break;
+                case PacketType.DebrisSnapshot: if (!isHost) Sync.DebrisSnapshot.OnSnapshot(reader); break;
+                case PacketType.VisualReplay: if (!isHost) Sync.VisualHistory.OnReplay(reader); break;
                 case PacketType.NpcSnapshot: Sync.EnemySync.OnSnapshot(reader); break;
                 case PacketType.NpcRoster: Sync.EnemySync.OnRoster(reader); break;
                 case PacketType.NpcRosterReq: if (isHost) Sync.EnemySync.OnRosterRequest(); break;
@@ -360,6 +378,26 @@ namespace IronBlightMP.Net
                         CoopNet.SendKeyItemPickup(kGuid, kKind, kValue, kName, kRoute, peerId);
                     break;
                 }
+                case PacketType.JournalPickup:
+                {
+                    string jGuid = reader.GetString();
+                    string jName = reader.GetString();
+                    int jSrc = reader.GetInt();
+                    int jRoute = jSrc != 0 ? jSrc : peerId;
+                    Sync.JournalSync.ApplyRemote(jRoute, jGuid, jName);
+                    if (isHost)
+                        CoopNet.SendJournalPickup(jGuid, jName, jRoute, peerId);
+                    break;
+                }
+                case PacketType.JournalSet:
+                {
+                    int jCount = reader.GetInt();
+                    if (jCount < 0 || jCount > 512) break;
+                    var jNames = new System.Collections.Generic.List<string>(jCount);
+                    for (int i = 0; i < jCount; i++) jNames.Add(reader.GetString());
+                    Sync.JournalSync.OnSet(peerId, jNames, fromHost: !isHost);
+                    break;
+                }
                 case PacketType.KeyPoolDelta:
                 {
                     int dToken = reader.GetInt();
@@ -451,7 +489,7 @@ namespace IronBlightMP.Net
                 case PacketType.LoadReady:
                 {
                     int id = reader.GetInt();
-                    if (isHost) Sync.SaveSync.OnLoadReady(id);
+                    if (isHost) Sync.SaveSync.OnLoadReady(id, peerId);
                     break;
                 }
                 case PacketType.LoadRelease:

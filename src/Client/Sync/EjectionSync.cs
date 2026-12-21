@@ -64,7 +64,7 @@ namespace IronBlightMP.Sync
             _cachedPP91ExtendedMag = null;
         }
 
-        private static void TrackCasing(GameObject casing)
+        internal static void TrackCasing(GameObject casing)
         {
             if (casing == null) return;
             _spawnedCasings.Enqueue(casing);
@@ -75,7 +75,7 @@ namespace IronBlightMP.Sync
             }
         }
 
-        private static void TrackMagazine(GameObject mag)
+        internal static void TrackMagazine(GameObject mag)
         {
             if (mag == null) return;
             _spawnedMagazines.Enqueue(mag);

@@ -81,7 +81,7 @@ namespace IronBlightMP.Sync
             {
                 _isApplyingRemote = false;
             }
-            MelonLogger.Msg($"[decal] applied remote surface decal: type={(Surface.Type)surfaceType}, pos={pos}");
+            if (!VisualHistory.Replaying) MelonLogger.Msg($"[decal] applied remote surface decal: type={(Surface.Type)surfaceType}, pos={pos}");
         }
 
         /// <summary>
@@ -230,7 +230,7 @@ namespace IronBlightMP.Sync
             {
                 _isApplyingRemote = false;
             }
-            MelonLogger.Msg($"[decal] applied remote wall blood decal: pos={position}");
+            if (!VisualHistory.Replaying) MelonLogger.Msg($"[decal] applied remote wall blood decal: pos={position}");
         }
 
         /// <summary>Apply a received explosion decal from a peer.</summary>
@@ -254,7 +254,7 @@ namespace IronBlightMP.Sync
             {
                 _isApplyingRemote = false;
             }
-            MelonLogger.Msg($"[decal] applied remote explosion decal: pos={pos}");
+            if (!VisualHistory.Replaying) MelonLogger.Msg($"[decal] applied remote explosion decal: pos={pos}");
         }
     }
 

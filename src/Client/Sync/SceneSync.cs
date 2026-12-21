@@ -97,6 +97,7 @@ namespace IronBlightMP.Sync
         /// <summary>Local player entered a scene — record it and tell the peer.</summary>
         public static void NotifyLocalScene(string sceneName)
         {
+            if (Net.CoopNet.IsHost && LocalScene != sceneName) VisualHistory.Clear();   // decals belong to the scene they were made in
             LocalScene = sceneName;
             _following = false; // we've arrived somewhere; clear any in-flight follow
             _loadingInto = null;

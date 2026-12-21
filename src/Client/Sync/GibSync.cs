@@ -254,7 +254,7 @@ namespace IronBlightMP.Sync
                 Buffer.BlockCopy(r.RawData, from, relay, 0, relay.Length);
             }
             byte sub = r.GetByte(), origin = r.GetByte();
-            if (!isHost && origin == Me && sub != SubRest) return;
+            if (!isHost && origin == Me && sub != SubRest && !VisualHistory.Replaying) return;   // a replay brings our own old decals back too
             switch (sub)
             {
                 case SubBurst:
@@ -506,6 +506,20 @@ namespace IronBlightMP.Sync
                 CoopNet.SendReliable(BurstPacket(at, 0));
                 CoopNet.SendReliable(RestPacket(set.B));
             }
+        }
+
+        /// <summary>Host: the rested chunks as raw packets (burst-at-rest + rest per set), for a catch-up replay to one peer.</summary>
+        internal static List<byte[]> RestedPackets()
+        {
+            var list = new List<byte[]>();
+            foreach (var set in _sets.Values)
+            {
+                if (!set.Rested || set.B.Rest == null) continue;
+                var at = new Burst { Guid = set.B.Guid, Part = set.B.Part, Pos = set.B.Pos, Rot = set.B.Rot, Chunks = set.B.Rest };
+                list.Add(BurstPacket(at, 0).CopyData());
+                list.Add(RestPacket(set.B).CopyData());
+            }
+            return list;
         }
 
         /// <summary>Client roster: parts the host's enemy lacks.</summary>

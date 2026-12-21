@@ -392,6 +392,22 @@ namespace IronBlightMP.Sync
             }
         }
 
+        /// <summary>Replay: switch off every particle system that is not part of the decal projector's own object.</summary>
+        private static void MuteImpact(GameObject go)
+        {
+            try
+            {
+                foreach (var ps in go.GetComponentsInChildren<ParticleSystem>(true))
+                {
+                    if (ps == null) continue;
+                    var pg = ps.gameObject;
+                    if (pg.GetComponentInChildren<UnityEngine.Rendering.Universal.DecalProjector>(true) != null) continue;   // never hide the mark
+                    pg.SetActive(false);
+                }
+            }
+            catch (Exception ex) { MelonLogger.Warning("[visreplay] mute impact threw: " + ex.Message); }
+        }
+
         public static void ApplyRemoteImpacts(int peerKey, Entry[] entries, int count)
         {
             if (entries == null || count <= 0) return;
@@ -400,6 +416,7 @@ namespace IronBlightMP.Sync
             _isApplyingRemote = true;
             int applied = 0;
             int soundsPlayed = 0;
+            bool silent = VisualHistory.Replaying;   // rejoin replay: keep the decal, drop smoke/debris FX and sound
             try
             {
                 ResolvePrefabs();
@@ -409,6 +426,7 @@ namespace IronBlightMP.Sync
                 {
                     var e = entries[i];
                     byte kind = e.Kind > 2 ? KindConcrete : e.Kind;
+                    if (silent && kind == KindWater) continue;   // a splash leaves no mark
                     var template = _prefabs[kind];
                     if (template == null)
                     {
@@ -431,10 +449,11 @@ namespace IronBlightMP.Sync
                         go.transform.SetParent(parentCol, true);
 
                     go.SetActive(true);
+                    if (silent) MuteImpact(go);
                     TrackImpact(go);
                     applied++;
 
-                    if (soundsPlayed < MaxSoundsPerPacket && AudioManager.instance != null)
+                    if (!silent && soundsPlayed < MaxSoundsPerPacket && AudioManager.instance != null)
                     {
                         try
                         {
