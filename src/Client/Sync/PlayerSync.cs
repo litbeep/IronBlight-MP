@@ -361,6 +361,8 @@ namespace IronBlightMP.Sync
         private static string PeerNameOr(int key, string fallback)
             => _peerNames.TryGetValue(key, out string n) && !string.IsNullOrEmpty(n) ? n : fallback;
 
+        internal static string PeerName(int key, string fallback) => PeerNameOr(key, fallback);
+
         /// <summary>Note that we've seen a peer (via avatar spawn or name packet) and (re)evaluate whether
         /// to announce their join now.</summary>
         private static void MarkSeen(int key)

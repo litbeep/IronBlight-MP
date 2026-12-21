@@ -231,9 +231,50 @@ Consolidated 2026-12-18 from older per-subsystem notes.
 
 ## Loot — `Sync/LootSync.cs`
 
-- Inventories are per-player; only **world loot** syncs (pickup → `ItemPickup` GUID → peer deactivates).
+- Backpack inventories are per-player (key items/tools are a shared pool, below); only **world loot** syncs (pickup → `ItemPickup` GUID → peer deactivates).
 - Backpack upgrades intentionally not deduped (both players want capacity). Dropped items don't sync yet
   (vanilla dropped-weapon mag-refill bug — careful). Containers (`BoxItems`) untested.
+- **Key items / tools bypass `TryAddItem`** (`Sync/KeyItemSync.cs`): door keys (`ObjectType.Key`, `Player.collectedKeys`)
+  and tools/puzzle items (`ObjectType.puzzleKey`, `PuzzleKeyHandler.ownedKeyTypes`) are added by value-param methods,
+  so no hook: a polling tick remembers the aimed `Interaction.interactGO` object and, when the owned set grows for
+  that kind+value within 5 s, sends `KeyItemPickup` (GUID, kind, value, name). Baseline resets on
+  scene/Player/handler change.
+- The peer hides the object plus its `mapIcon` (never `RemoveFromMap`: value param) and pushes a `CoopMessages`
+  notice "<name> picked up the <item>". 
+- Shared pool: the HOST's own owned set is the pool (persists in its save, so late joiners/reconnects get it).
+  Every local multiset change (pickup, script grant, single-use key consumed) goes client -> host as
+  `KeyPoolDelta(token, seq, kind, value, delta)`; the host applies it and broadcasts `KeyPoolState` (hostSeq, per-token
+  acks, kind/value/count entries) on change, on `KeyPoolReq` (sent on every client rebase) and every 10 s. A client
+  reconciles exactly to the pool (host wins) but skips a snapshot while its token's ack < its last sent seq. Grants
+  use `collectedKeys.Add/Remove` and `ownedKeyTypes.Add/Remove` + `SetKeyStates()` (never `Player.AddKey`); applied
+  changes update the local baseline so they don't echo. A reconcile that adds items shows "Shared from your team: ...".
+  Bench: `keypool [give=kind:value] [remove=kind:value]`. Kill switch `IBMP_NO_KEYITEM_SYNC=1`.
+- `InteractionObject.nameText` is a localization ID (`PUZZLE_ITEM_LOCKPICK_NAME`): resolve it with
+  `LocalizationManager.instance.GetText(id)`; door keys have none, so the notice humanizes the enum ("black key").
+  Pool-only tool names are built as `PUZZLE_ITEM_<UPPER_SNAKE>_NAME` (works for Hammer, Screwdriver, Car Battery);
+  `Util.GetPuzzleKeyLocalizationID` would be exact but has a value-type param. The "Shared" notice skips anything the
+  player already held this process (a reconnect's catch-up reload would otherwise repeat it).
+- Bench: `objs kind=key` lists keys/tools with their type; `take id=<guid>` runs the game's own
+  `InteractObject` natively. Synthetic E/F input does not pick up on the hidden desktop. `take` sets `interactGO` and grants
+  in the same frame, so `lookat` the object first for an instantly granted door key, or it counts as a script grant
+  (still pooled, but the world object is not hidden for peers).
+- Kill switch `IBMP_NO_KEYITEM_SYNC=1`. Verified 2026-12-20 on the bench: tools host->client and client->host, door key,
+  pool: pickups both ways, removal (use) propagates, client netstop -> host gains 2 -> netconnect -> client gets both + one notice.
+- **Single-use arbitration** (`KeyItemSync.GateUse`, packets `KeyUseReq`/`KeyUseResp`, log `[keyuse]`): the only use path is
+  `PuzzleKeyHandler.UseCurrentKey(CallbackContext)` (already natively detoured in `CoopPauseHooks`); it consumes the key later
+  inside an animated coroutine, so two simultaneous uses would both succeed. The detour gates only single-use keys
+  (`PuzzleKey.usage`) aimed at a still-locked lock. Host decides: available = own count - outstanding grants.
+- `UseCurrentKey` never reads its ctx, so a client press is swallowed, sent as a request, and on grant replayed by calling the
+  trampoline with a zeroed 64-byte buffer (bypasses the detour, no permit needed; dropped if paused or the handler changed).
+- Outstanding grants are released by the requester's `KeyPoolDelta` -1 of that type, a 20 s expiry (unlock failed, loud-key
+  warning, walked away), or session reset. A re-request by the SAME player renews its grant (loud tools warn on the first
+  press and act on the second). Single-use types: CarBattery, CircuitBoard, PumpGauge, ConnectorKey, MidtownKey,
+  WorkshopAlleyKey, PunchCard. `FindPuzzleLock` raycasts from the screen centre (the player must look at the lock).
+- Bench: `usekeyreq type=N` presses through the native entry and reports the decision; `locks` lists lock key types
+  (`KeyValPair` fields misread by Il2CppInterop: read key int at +24, flag byte at +28); `lookat at=x,y,z`;
+  `IBMP_KEYUSE_ALL_SINGLE=1` arbitrates every key (Dormitory has no single-use lock). Verified 2026-12-20: contested press
+  (client granted in ~35 ms and unlocked, host refused), release on use, loud-key renew. Not exercised: client-side deny
+  (needs 3+ players or a stale pool), a real single-use lock.
 
 ## 3D inventory on the doll — `Sync/InventorySync.cs`, `Sync/DollInventory.cs`
 Visual only: inventories stay per player. While a player has the pack or journal open, peers see a live copy of it

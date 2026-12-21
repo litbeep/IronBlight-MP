@@ -150,7 +150,9 @@ namespace IronBlightMP.Hooks
             {
                 _label = label;
                 _passWhileDebugMenu = Array.IndexOf(DebugMenuPassThrough, label) >= 0;
+                _gateUse = label == "PuzzleKeyHandler.UseCurrentKey";   // single-use key arbitration
             }
+            private readonly bool _gateUse;
 
             public bool Install(IntPtr nativePtr)
             {
@@ -162,16 +164,27 @@ namespace IronBlightMP.Hooks
 
             private void Detour(IntPtr self, IntPtr ctx, IntPtr mi)
             {
-                bool suppress = false;
-                try
+                if (IsSuppressed(_passWhileDebugMenu)) return;   // swallow the input while paused / in the debug menu
+                if (_gateUse && _orig != null)
                 {
-                    suppress = MainMenu_Update_NoPauseFreeze.PersonalPauseActive
-                        || (!_passWhileDebugMenu && Debugging.DebugMenu.IsOpen); // clicks in the F1 menu
+                    bool swallowed = false;
+                    try { swallowed = Sync.KeyItemSync.GateUse(self, mi, _orig); }
+                    catch (Exception e) { MelonLogger.Warning("[keyuse] gate threw (fail open): " + e.Message); }
+                    if (swallowed) return;
                 }
-                catch { }
-                if (suppress) return;               // swallow the input while paused / in the debug menu
                 if (_orig != null) _orig(self, ctx, mi);
             }
+        }
+
+        // True while the personal pause menu is open (or, unless exempt, the F1 debug menu).
+        internal static bool IsSuppressed(bool passWhileDebugMenu)
+        {
+            try
+            {
+                return MainMenu_Update_NoPauseFreeze.PersonalPauseActive
+                    || (!passWhileDebugMenu && Debugging.DebugMenu.IsOpen); // clicks in the F1 menu
+            }
+            catch { return false; }
         }
 
         private static readonly System.Collections.Generic.List<InputBlockHook> _hooks =

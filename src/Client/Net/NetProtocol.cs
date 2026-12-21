@@ -5,7 +5,7 @@ namespace IronBlightMP.Net
     {
         /// <summary>Connection key — clients must present this to be accepted (also a coarse
         /// version gate: bump it on breaking protocol changes so mismatched builds bounce).</summary>
-        public const string Key = "ironblight-mp/15";
+        public const string Key = "ironblight-mp/16";
 
         /// <summary>Default listen/connect port for direct LiteNetLib connections.</summary>
         public const int DefaultPort = 47600;
@@ -66,6 +66,12 @@ namespace IronBlightMP.Net
         BulletImpacts = 46,     // either → other: batched bullet impacts (kind, pos, rot) from ImpactSync; host relays
         Difficulty = 47,        // host → client, reliable: gameMode, modifier bits, and 9 Player difficulty/modifier flags (Sync/DifficultySync.cs)
         ReturnToLobby = 48,     // host → client, reliable, no payload: the host quit to the main menu; clients return to the lobby (CoopSession)
-        CutsceneTime = 34,      // host → client: ~1 Hz cutscene timeline heartbeat (name, idx, elapsed, timeScale) for catch-up/drift correction
+        KeyItemPickup = 49,     // either → other, reliable: a key/tool was picked up (guid, kind, value, name, sourceKey) (Sync/KeyItemSync.cs)
+        KeyPoolDelta = 50,      // client → host, reliable: the client's owned key/tool set changed (token, seq, kind, value, delta) (Sync/KeyItemSync.cs)
+        KeyPoolState = 51,      // host → clients, reliable: the shared key/tool pool (hostSeq, per-client acks, kind/value/count entries)
+        KeyPoolReq = 52,        // client → host, reliable, no payload: please send KeyPoolState
+        KeyUseReq = 53,         // client → host, reliable: may I use this single-use key? (token, reqId, keyType) (Sync/KeyItemSync.cs)
+        KeyUseResp = 54,        // host → that client, reliable: (reqId, granted, keyType)
+        CutsceneTime = 34,    // host → client: ~1 Hz cutscene timeline heartbeat (name, idx, elapsed, timeScale) for catch-up/drift correction
     }
 }

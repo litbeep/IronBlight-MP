@@ -255,6 +255,7 @@ public class ModEntry : MelonMod
         Sync.ImpactSync.Tick();                         // capture game-spawned bullet impacts right after LocalShotTick
         Sync.CutsceneSync.Tick();         // finish a deferred cutscene PLAY on a just-activated manager
         Sync.WorldSync.Tick();            // broadcast puzzle-lock unlocks (was a TryUnlock postfix)
+        Sync.KeyItemSync.Tick();          // key/tool pickups -> hide for peers + notice
         Hooks.FacingDetours.TryInstall();
         Hooks.MeleeDetours.TryInstall();       // native detours on Player.ZombieBite/ZombiePunch (stand-in melee)
         Sync.MeleeProxy.HostTick();            // host: impact timeline for melee on a stand-in

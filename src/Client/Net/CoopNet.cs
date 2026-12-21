@@ -515,6 +515,49 @@ namespace IronBlightMP.Net
             Either(w, true);
         }
 
+        // sourceKey/exceptPeerId: same relay semantics as SendCasingEjection.
+        public static void SendKeyItemPickup(string guid, byte kind, int value, string name, int sourceKey = 0, int exceptPeerId = -1)
+        {
+            if (!_running || string.IsNullOrEmpty(guid)) return;
+            var w = new NetDataWriter();
+            w.Put((byte)PacketType.KeyItemPickup);
+            w.Put(guid); w.Put(kind); w.Put(value); w.Put(name ?? ""); w.Put(sourceKey);
+            Deliver(w, true, exceptPeerId);
+        }
+
+        public static void SendKeyPoolDelta(int token, int seq, byte kind, int value, int delta)
+        {
+            if (!_running) return;
+            var w = new NetDataWriter();
+            w.Put((byte)PacketType.KeyPoolDelta);
+            w.Put(token); w.Put(seq); w.Put(kind); w.Put(value); w.Put(delta);
+            Either(w, true);
+        }
+
+        public static void SendKeyPoolReq()
+        {
+            if (!_running) return;
+            var w = new NetDataWriter();
+            w.Put((byte)PacketType.KeyPoolReq);
+            Either(w, true);
+        }
+
+        public static void SendKeyUseReq(int token, int reqId, int keyType)
+        {
+            if (!_running) return;
+            var w = new NetDataWriter();
+            w.Put((byte)PacketType.KeyUseReq);
+            w.Put(token); w.Put(reqId); w.Put(keyType);
+            Either(w, true);
+        }
+
+        /// <summary>Host: broadcast a pre-built KeyPoolState packet to all clients.</summary>
+        public static void SendKeyPoolState(NetDataWriter w)
+        {
+            if (!_running || !IsHost) return;
+            Either(w, true);
+        }
+
         public static void SendItemPickup(string guid)
         {
             if (!_running || string.IsNullOrEmpty(guid)) return;

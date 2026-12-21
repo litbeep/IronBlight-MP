@@ -173,8 +173,15 @@ namespace IronBlightMP.Debugging
             ("points", "points [ref=x,y,z | npc=<id>] [where=indoor|outdoor] [los=clear|blocked] [min=] [max=] [reach=1] [samefloor=1] [npcclear=N] [sort=near|far] [count=5] [seed=1] | describe=x,y,z", CmdPoints),
             ("where", "where", CmdWhere),
             ("look", "look yaw=deg pitch=deg | npc=<id>", CmdLook),
-            ("objs", "objs [kind=door|item|all] [radius=15]  (InteractionObjects near the player: guid, state, item)", CmdObjs),
-            ("lookat", "lookat id=<guid>  (aim the camera at that InteractionObject)", CmdLookAt),
+            ("objs", "objs [kind=door|item|key|all] [radius=15]  (InteractionObjects near the player: guid, state, item)", CmdObjs),
+            ("lookat", "lookat id=<guid> | at=x,y,z  (aim the camera at that InteractionObject)", CmdLookAt),
+            ("rva", "rva  (GameAssembly RVAs of the key-use methods, for IDA)", CmdRva),
+            ("locks", "locks [radius=500]  (PuzzleLocks: guid, pos, unlocked, key types)", CmdLocks),
+            ("keystate", "keystate  (PuzzleKeyHandler: currentLock, currentKeyType, isPreventUse, key usage table)", CmdKeyState),
+            ("usekey", "usekey type=<KeyType int>  (sets currentKeyType, calls PuzzleKeyHandler.TryUnlockForward)", CmdUseKey),
+            ("usekeyreq", "usekeyreq type=<KeyType int>  (presses UseCurrentKey via its native entry: runs the single-use arbitration gate; reports the decision)", CmdUseKeyReq),
+            ("take", "take id=<guid>  (InteractionObject.InteractObject natively on that object: the game's own pickup/use path)", CmdTake),
+            ("keypool", "keypool [give=kind:value] [remove=kind:value]  (kind 1 door key | 2 tool; changes the local owned set as if the game did it, then lists it)", CmdKeyPool),
             ("interact", "interact  (Interaction.Interact(); reports what it was aiming at. Real input: demo step=t@use)", CmdInteract),
             ("crouch", "crouch on=0|1", CmdCrouch),
             ("god", "god on=0|1", CmdGod),
@@ -1160,6 +1167,8 @@ namespace IronBlightMP.Debugging
                 bool isDoor = !isItem && (io.doorHandle != null || io.doorOpenObject != null || io.isDoorOpen || io.isOpenAtStart);
                 if (kind == "item" && !isItem) continue;
                 if (kind == "door" && !isDoor) continue;
+                bool isKey = io.objectType == InteractionObject.ObjectType.Key || io.objectType == InteractionObject.ObjectType.puzzleKey;
+                if (kind == "key" && !isKey) continue;
                 Vector3 pos = AimPos(io);
                 float d = Vector3.Distance(pos, pp);
                 if (d > radius) continue;
@@ -1168,6 +1177,9 @@ namespace IronBlightMP.Debugging
                     ["id"] = Sync.LootSync.GuidOf(io.gameObject), ["name"] = io.name, ["pos"] = V(pos), ["dist"] = F(d),
                     ["active"] = io.gameObject.activeInHierarchy, ["door"] = isDoor, ["open"] = io.isDoorOpen, ["locked"] = io.isLocked,
                     ["item"] = isItem ? io.item.itemName : null, ["state"] = io.currentState,
+                    ["type"] = io.objectType.ToString(),
+                    ["key"] = io.objectType == InteractionObject.ObjectType.Key ? io.doorKey.ToString()
+                            : io.objectType == InteractionObject.ObjectType.puzzleKey ? io.puzzleKeyType.ToString() : null,
                 }));
             }
             rows.Sort((a, c) => a.d.CompareTo(c.d));
@@ -1186,14 +1198,115 @@ namespace IronBlightMP.Debugging
 
         private static Dictionary<string, object> CmdLookAt(Args args)
         {
-            var io = FindIo(args.ReqStr("id"));
+            Vector3 target = args.Has("at") ? args.ReqVec3("at") : AimPos(FindIo(args.ReqStr("id")));
             var p = Player.instance ?? throw new InvalidOperationException("no local player");
             var camT = GetCamTransform();
-            Vector3 d = AimPos(io) - (camT != null ? camT.position : p.transform.position + Vector3.up * 1.6f);
+            Vector3 d = target - (camT != null ? camT.position : p.transform.position + Vector3.up * 1.6f);
             float yaw = Mathf.Atan2(d.x, d.z) * Mathf.Rad2Deg;
             if (yaw < 0f) yaw += 360f;
             ApplyLook(yaw, -Mathf.Atan2(d.y, Mathf.Sqrt(d.x * d.x + d.z * d.z)) * Mathf.Rad2Deg);
             return new Dictionary<string, object> { ["yaw"] = F(yaw), ["dist"] = F(d.magnitude) };
+        }
+
+        private delegate void InteractObjectDel(IntPtr self, byte isKicked, byte forceClose, IntPtr methodInfo);
+        private static InteractObjectDel _interactObjectFn;
+
+        private static Dictionary<string, object> CmdRva(Args args)
+        {
+            var mod = System.Diagnostics.Process.GetCurrentProcess().Modules;
+            long baseAddr = 0;
+            foreach (System.Diagnostics.ProcessModule m in mod) if (m.ModuleName == "GameAssembly.dll") baseAddr = (long)m.BaseAddress;
+            var res = new Dictionary<string, object> { ["base"] = baseAddr.ToString("X") };
+            void Add(Type t, string name)
+            {
+                foreach (var mi in t.GetMethods())
+                {
+                    if (mi.Name != name) continue;
+                    IntPtr p = NativeHooks.ResolveNative(mi, t.Name + "." + name);
+                    res[t.Name + "." + name + "/" + mi.GetParameters().Length] = p == IntPtr.Zero ? null : ((long)p - baseAddr).ToString("X");
+                }
+            }
+            Add(typeof(PuzzleKeyHandler), "UseCurrentKey"); Add(typeof(PuzzleKeyHandler), "TryUnlockForward");
+            Add(typeof(PuzzleKeyHandler), "WaitAndUnlock"); Add(typeof(PuzzleKeyHandler), "FindPuzzleLock");
+            Add(typeof(PuzzleKeyHandler), "SetKeyStates"); Add(typeof(PuzzleKeyHandler), "TogglePuzzleItemSelectorOn");
+            Add(typeof(PuzzleKeyHandler._WaitAndUnlock_d__15), "MoveNext");
+            Add(typeof(PuzzleKeyHandler.__c__DisplayClass15_0), "_WaitAndUnlock_b__0"); Add(typeof(PuzzleKeyHandler.__c__DisplayClass15_0), "_WaitAndUnlock_b__1");
+            Add(typeof(PuzzleKeyHandler.__c__DisplayClass15_0), "_WaitAndUnlock_b__2"); Add(typeof(PuzzleKeyHandler.__c__DisplayClass15_1), "_WaitAndUnlock_b__4");
+            Add(typeof(PuzzleKeyHandler.__c__DisplayClass18_0), "_TryUnlockForward_b__0");
+            Add(typeof(PuzzleLock), "TryUnlock"); Add(typeof(PuzzleLock), "CanUnlock"); Add(typeof(PuzzleLock), "InteractObject");
+            Add(typeof(InventorySlotSelector), "UseCurrentKey");
+            return res;
+        }
+
+        private static Dictionary<string, object> CmdLocks(Args args)
+        {
+            float radius = args.TryFloat("radius", out float r) ? r : 500f;
+            var p = Player.instance ?? throw new InvalidOperationException("no local player");
+            var list = new List<object>();
+            foreach (var pl in UnityEngine.Object.FindObjectsOfType<PuzzleLock>(true))
+            {
+                if (pl == null) continue;
+                float d = Vector3.Distance(pl.transform.position, p.transform.position);
+                if (d > radius) continue;
+                var types = new List<object>();
+                if (pl.keyTypes != null)
+                    for (int i = 0; i < pl.keyTypes.Count; i++) { var kv = pl.keyTypes[i]; if (kv == null) continue;
+                        // Il2CppInterop misreads this generic class's fields; IDA shows key int at +24, bool at +28.
+                        int kt = System.Runtime.InteropServices.Marshal.ReadInt32(kv.Pointer, 24); byte kb = System.Runtime.InteropServices.Marshal.ReadByte(kv.Pointer, 28);
+                        types.Add(((PuzzleKey.KeyType)kt).ToString() + "=" + kt + ":" + (kb != 0)); }
+                var oss = pl.GetComponent<ObjectStateSave>() ?? pl.GetComponentInParent<ObjectStateSave>();
+                list.Add(new Dictionary<string, object> { ["id"] = oss != null ? oss.GetGuid() : null, ["name"] = pl.name, ["pos"] = V(pl.transform.position),
+                    ["dist"] = F(d), ["active"] = pl.gameObject.activeInHierarchy, ["unlocked"] = pl.isUnlocked, ["keys"] = types });
+            }
+            return new Dictionary<string, object> { ["locks"] = list };
+        }
+
+        private static Dictionary<string, object> CmdKeyState(Args args)
+        {
+            var h = PuzzleKeyHandler.instance ?? throw new InvalidOperationException("no PuzzleKeyHandler");
+            var usage = new List<object>();
+            if (h.puzzleKeys != null)
+                foreach (var k in h.puzzleKeys) if (k != null) usage.Add(k.keyType + "=" + (int)k.keyType + ":" + k.usage);
+            var owned = new List<object>();
+            if (h.ownedKeyTypes != null) for (int i = 0; i < h.ownedKeyTypes.Count; i++) owned.Add(h.ownedKeyTypes[i].ToString());
+            var it = Interaction.instance;
+            return new Dictionary<string, object> { ["currentLock"] = h.currentLock != null ? h.currentLock.name : null,
+                ["currentKeyType"] = h.currentKeyType.ToString(), ["isPreventUse"] = h.isPreventUse, ["isToggling"] = h.isToggling,
+                ["aim"] = it != null && it.interactGO != null ? it.interactGO.name : null, ["owned"] = owned, ["usage"] = usage };
+        }
+
+        private static Dictionary<string, object> CmdUseKey(Args args)
+        {
+            var h = PuzzleKeyHandler.instance ?? throw new InvalidOperationException("no PuzzleKeyHandler");
+            var type = (PuzzleKey.KeyType)(int)args.Float("type", 0f);
+            PuzzleKey key = null;
+            foreach (var k in h.puzzleKeys) if (k != null && k.keyType == type) { key = k; break; }
+            if (key == null) throw new ArgumentException("no PuzzleKey asset for " + type);
+            h.currentKeyType = type;
+            h.TryUnlockForward(key);
+            return CmdKeyState(args);
+        }
+
+        private static Dictionary<string, object> CmdUseKeyReq(Args args)
+        {
+            return IronBlightMP.Sync.KeyItemSync.BenchUseReq((int)args.Float("type", 0f));
+        }
+
+        private static Dictionary<string, object> CmdTake(Args args)
+        {
+            var io = FindIo(args.ReqStr("id"));
+            if (_interactObjectFn == null)
+            {
+                var p = NativeHooks.ResolveNative(typeof(InteractionObject), nameof(InteractionObject.InteractObject),
+                    new[] { typeof(bool), typeof(bool) }, "InteractionObject.InteractObject");
+                if (p == IntPtr.Zero) throw new InvalidOperationException("InteractObject native pointer unresolved");
+                _interactObjectFn = System.Runtime.InteropServices.Marshal.GetDelegateForFunctionPointer<InteractObjectDel>(p);
+            }
+            // The aim tracker reads Interaction.interactGO: point it at the object like a real look would.
+            var it = Interaction.instance;
+            if (it != null) it.interactGO = io.gameObject;
+            _interactObjectFn(io.Pointer, 0, 0, IntPtr.Zero);
+            return new Dictionary<string, object> { ["name"] = io.name, ["type"] = io.objectType.ToString(), ["activeAfter"] = io.gameObject.activeInHierarchy };
         }
 
         private static Dictionary<string, object> CmdInteract(Args args)
@@ -1278,6 +1391,12 @@ namespace IronBlightMP.Debugging
             if (args.Has("on")) p.isSicknessMode = args.Bool("on", true);
             if (args.TryFloat("pct", out float pct)) p.currentSicknessPercent = pct;
             return new Dictionary<string, object> { ["sicknessMode"] = p.isSicknessMode, ["sickness"] = F(p.currentSicknessPercent) };
+        }
+
+        private static Dictionary<string, object> CmdKeyPool(Args args)
+        {
+            var list = IronBlightMP.Sync.KeyItemSync.BenchPool(args.Str("give"), args.Str("remove"));
+            return new Dictionary<string, object> { ["owned"] = list, ["count"] = list.Count };
         }
 
         private static Dictionary<string, object> CmdHeal(Args args)

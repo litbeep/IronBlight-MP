@@ -342,6 +342,62 @@ namespace IronBlightMP.Net
                     Sync.LootSync.ApplyRemotePickup(guid);
                     break;
                 }
+                case PacketType.KeyItemPickup:
+                {
+                    string kGuid = reader.GetString();
+                    byte kKind = reader.GetByte();
+                    int kValue = reader.GetInt();
+                    string kName = reader.GetString();
+                    int kSrc = reader.GetInt();
+                    int kRoute = kSrc != 0 ? kSrc : peerId;
+                    Sync.KeyItemSync.ApplyRemote(kRoute, kGuid, kKind, kValue, kName);
+                    if (isHost)
+                        CoopNet.SendKeyItemPickup(kGuid, kKind, kValue, kName, kRoute, peerId);
+                    break;
+                }
+                case PacketType.KeyPoolDelta:
+                {
+                    int dToken = reader.GetInt();
+                    int dSeq = reader.GetInt();
+                    byte dKind = reader.GetByte();
+                    int dValue = reader.GetInt();
+                    int dDelta = reader.GetInt();
+                    if (isHost) Sync.KeyItemSync.OnPoolDelta(dToken, dSeq, dKind, dValue, dDelta);
+                    break;
+                }
+                case PacketType.KeyPoolReq:
+                {
+                    if (isHost) Sync.KeyItemSync.OnPoolReq();
+                    break;
+                }
+                case PacketType.KeyPoolState:
+                {
+                    if (!isHost) Sync.KeyItemSync.OnPoolState(reader);
+                    break;
+                }
+                case PacketType.KeyUseReq:
+                {
+                    int uToken = reader.GetInt();
+                    int uReq = reader.GetInt();
+                    int uType = reader.GetInt();
+                    if (isHost)
+                    {
+                        bool granted = Sync.KeyItemSync.OnUseReq(uToken, uType);
+                        var uw = new NetDataWriter();
+                        uw.Put((byte)PacketType.KeyUseResp);
+                        uw.Put(uReq); uw.Put(granted); uw.Put(uType);
+                        reply(uw, true);
+                    }
+                    break;
+                }
+                case PacketType.KeyUseResp:
+                {
+                    int uReq = reader.GetInt();
+                    bool uGranted = reader.GetBool();
+                    int uType = reader.GetInt();
+                    if (!isHost) Sync.KeyItemSync.OnUseResp(uReq, uGranted, uType);
+                    break;
+                }
                 case PacketType.LevelLoadBegin:
                 {
                     string scene = reader.GetString();
