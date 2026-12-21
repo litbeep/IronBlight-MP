@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using Il2Cpp;
 using Il2CppInterop.Runtime;
@@ -14,6 +15,10 @@ namespace IronBlightMP.Hooks
     //   SaveSystem.GetSlotPath(int)      client: redirect slot files into IBMP_Coop\<host>\
     //   SaveSystem.ResolveSavePath(int)  (same)
     //   SaveSystem.get_saveIndexPath     (same, saveindex.json)
+    //   SaveSystem.get_saveDirectory     (same, root folder)
+    //   SaveSystem.get_modifiersSavePath (same)
+    //   SaveSystem.get_gameModeSavePath  (same)
+    //   SaveSystem.get_tutorialSavePath  (same)
     //   MainMenu.OnContinue(bool)        host: announce a coordinated load; client: swallow -> LoadRequest
     // SaveSystem.saveDirectory / *SavePath are computed get-only properties (no static field to patch), so
     // the redirect is done on the slot/index path getters; modifiers/gameMode/tutorial paths stay shared.
@@ -32,10 +37,16 @@ namespace IronBlightMP.Hooks
         private static NativeHook<PathIntDel> _gspHook;      private static PathIntDel _gspDetour, _gspOrig;
         private static NativeHook<PathIntDel> _rspHook;      private static PathIntDel _rspDetour, _rspOrig;
         private static NativeHook<PathGetDel> _sipHook;      private static PathGetDel _sipDetour, _sipOrig;
+        private static NativeHook<PathGetDel> _sdHook;       private static PathGetDel _sdDetour, _sdOrig;
+        private static NativeHook<PathGetDel> _modHook;      private static PathGetDel _modDetour, _modOrig;
+        private static NativeHook<PathGetDel> _gmHook;       private static PathGetDel _gmDetour, _gmOrig;
+        private static NativeHook<PathGetDel> _tutHook;      private static PathGetDel _tutDetour, _tutOrig;
+        private static NativeHook<PathGetDel> _fowHook;      private static PathGetDel _fowDetour, _fowOrig;   // FogOfWarManager.DefaultSavePath (map fog, 'FOW<scene>')
         private static IntPtr _sgPtr, _ocPtr, _omPtr;
-        private static bool _sgDone, _ocDone, _gspDone, _rspDone, _sipDone, _disabled;
+        private static bool _sgDone, _ocDone, _gspDone, _rspDone, _sipDone, _sdDone, _modDone, _gmDone, _tutDone, _fowDone, _disabled;
+        private static readonly HashSet<string> _nullLogged = new HashSet<string>();
 
-        public static bool Ready => _sgDone && _ocDone && _gspDone && _rspDone && _sipDone;
+        public static bool Ready => _sgDone && _ocDone && _gspDone && _rspDone && _sipDone && _sdDone && _modDone && _gmDone && _tutDone && _fowDone;
 
         public static void TryInstall()
         {
@@ -58,7 +69,12 @@ namespace IronBlightMP.Hooks
                 ref _gspDetour, GetSlotPathDetour, ref _gspOrig, ref _gspHook, "SaveSystem.GetSlotPath");
             if (!_rspDone) _rspDone = Install(typeof(SaveSystem), "ResolveSavePath", new[] { typeof(int) }, ref dummy,
                 ref _rspDetour, ResolveSavePathDetour, ref _rspOrig, ref _rspHook, "SaveSystem.ResolveSavePath");
-            if (!_sipDone) _sipDone = InstallIndexGetter();
+            if (!_sipDone) _sipDone = InstallPathGetter("saveIndexPath", SaveIndexPathDetour, ref _sipDetour, ref _sipOrig, ref _sipHook);
+            if (!_sdDone) _sdDone = InstallPathGetter("saveDirectory", SaveDirectoryDetour, ref _sdDetour, ref _sdOrig, ref _sdHook);
+            if (!_modDone) _modDone = InstallPathGetter("modifiersSavePath", ModifiersSavePathDetour, ref _modDetour, ref _modOrig, ref _modHook);
+            if (!_gmDone) _gmDone = InstallPathGetter("gameModeSavePath", GameModeSavePathDetour, ref _gmDetour, ref _gmOrig, ref _gmHook);
+            if (!_tutDone) _tutDone = InstallPathGetter("tutorialSavePath", TutorialSavePathDetour, ref _tutDetour, ref _tutOrig, ref _tutHook);
+            if (!_fowDone) _fowDone = InstallPathGetter("DefaultSavePath", FowSavePathDetour, ref _fowDetour, ref _fowOrig, ref _fowHook, typeof(FogOfWarManager));
         }
 
         private static bool Install<T>(Type type, string name, Type[] ps, ref IntPtr ptrField, ref T detourField, T detour,
@@ -77,19 +93,43 @@ namespace IronBlightMP.Hooks
             catch (Exception e) { MelonLogger.Error($"[native] {label} install failed: " + e); return true; }
         }
 
-        private static bool InstallIndexGetter()
+        private static bool InstallPathGetter(string propName, PathGetDel detour, ref PathGetDel detourField,
+            ref PathGetDel origField, ref NativeHook<PathGetDel> hookField, Type owner = null)
         {
+            owner ??= typeof(SaveSystem);
+            string label = $"{owner.Name}.get_{propName}";
             try
             {
-                var getter = typeof(SaveSystem).GetProperty("saveIndexPath")?.GetGetMethod(true);
-                IntPtr ptr = NativeHooks.ResolveNative(getter, "SaveSystem.get_saveIndexPath");
+                var getter = owner.GetProperty(propName)?.GetGetMethod(true);
+                if (getter == null)
+                {
+                    if (_nullLogged.Add(label)) MelonLogger.Warning($"[native] {label}: method is null");
+                    return false;
+                }
+                IntPtr ptr = NativeHooks.ResolveNative(getter, label);
                 if (ptr == IntPtr.Zero) return false;
-                _sipDetour = SaveIndexPathDetour;
-                _sipOrig = NativeHooks.Attach(ptr, _sipDetour, out _sipHook);
-                MelonLogger.Msg($"[native] SaveSystem.get_saveIndexPath native detour ATTACHED (orig={(_sipOrig != null)}).");
+                detourField = detour;
+                origField = NativeHooks.Attach(ptr, detourField, out hookField);
+                MelonLogger.Msg($"[native] {label} native detour ATTACHED (orig={(origField != null)}).");
                 return true;
             }
-            catch (Exception e) { MelonLogger.Error("[native] SaveSystem.get_saveIndexPath install failed: " + e); return true; }
+            catch (Exception e) { MelonLogger.Error($"[native] {label} install failed: " + e); return true; }
+        }
+
+        /// <summary>Calls the saveDirectory trampoline to obtain the un-redirected vanilla save folder.</summary>
+        public static string OriginalSaveDirectory()
+        {
+            if (_sdOrig == null) return null;
+            try
+            {
+                IntPtr p = _sdOrig(IntPtr.Zero);
+                return p == IntPtr.Zero ? null : IL2CPP.Il2CppStringToManaged(p);
+            }
+            catch (Exception e)
+            {
+                MelonLogger.Warning("[save-sync] OriginalSaveDirectory threw: " + e.Message);
+                return null;
+            }
         }
 
         // ---- our own calls (bypass our shims: invoke the trampolines / raw pointers) ----
@@ -145,6 +185,11 @@ namespace IronBlightMP.Hooks
         private static IntPtr GetSlotPathDetour(int slot, IntPtr mi) => RedirectResult(_gspOrig(slot, mi));
         private static IntPtr ResolveSavePathDetour(int slot, IntPtr mi) => RedirectResult(_rspOrig(slot, mi));
         private static IntPtr SaveIndexPathDetour(IntPtr mi) => RedirectResult(_sipOrig(mi));
+        private static IntPtr SaveDirectoryDetour(IntPtr mi) => RedirectResult(_sdOrig(mi));
+        private static IntPtr ModifiersSavePathDetour(IntPtr mi) => RedirectResult(_modOrig(mi));
+        private static IntPtr GameModeSavePathDetour(IntPtr mi) => RedirectResult(_gmOrig(mi));
+        private static IntPtr TutorialSavePathDetour(IntPtr mi) => RedirectResult(_tutOrig(mi));
+        private static IntPtr FowSavePathDetour(IntPtr mi) => RedirectResult(_fowOrig(mi));
 
         private static IntPtr RedirectResult(IntPtr il2cppString)
         {

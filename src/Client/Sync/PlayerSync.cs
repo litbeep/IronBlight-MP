@@ -422,6 +422,13 @@ namespace IronBlightMP.Sync
         }
 
         /// <summary>Our own display name for the handshake exchange (Steam name, else a fallback).</summary>
+        /// <summary>First known remote display name (from the PlayerName handshake), or null.</summary>
+        public static string FirstPeerName()
+        {
+            foreach (var kv in _peerNames) if (!string.IsNullOrEmpty(kv.Value)) return kv.Value;
+            return null;
+        }
+
         public static string LocalPlayerName()
         {
             try

@@ -221,6 +221,7 @@ namespace IronBlightMP.Debugging
             ("enemystats", "enemystats [reset=1]  (enemy sync counters)", CmdEnemyStats),
             ("emdie", "emdie id=<id> mode=damage|die [amount=N]  (kill, record method)", CmdEmDie),
             ("dbgmenu", "dbgmenu op=dump|menu open=0|1|reset|grant_ammo|refill|grant_weapon|equip_weapon|grant_all|catalog|spawn|break_melee|get_ammo|swing|pickup", CmdDbgMenu),
+            ("coopmenu", "coopmenu op=open|close|save|back|start|newgame|vanillaload|click name=<GameObject>|state", CmdCoopMenu),
             ("help", "help", CmdHelp),
         };
 
@@ -1664,6 +1665,37 @@ namespace IronBlightMP.Debugging
             }
             res["inv"] = DbgInvSnapshot(inv);
             return res;
+        }
+
+        private static Dictionary<string, object> CmdCoopMenu(Args a)
+        {
+            string op = (a.Str("op", "state") ?? "state").ToLowerInvariant();
+            switch (op)
+            {
+                case "open": IronBlightMP.UI.LobbyMenu.OpenFromMainMenu(); break;
+                case "close": IronBlightMP.UI.LobbyMenu.CloseAndLeave(); break;
+                case "save": IronBlightMP.UI.LobbyMenu.ShowSaveView(); break;
+                case "back": IronBlightMP.UI.LobbyMenu.ShowPlayersView(); break;
+                case "start": IronBlightMP.UI.LobbyMenu.ClickStart(); break;
+                case "newgame": IronBlightMP.UI.LobbyMenu.ClickNewCampaign(); break;
+                case "vanillaload": { var mc = UnityEngine.Object.FindObjectOfType<Il2Cpp.MainMenuCaller>(); mc?.OnDisplaySaveSlotsToTexts(); var c = IronBlightMP.UI.MenuClone.Find("Canvas/LoadGameMenu/Content"); c?.gameObject.SetActive(true); break; }   // dev: open the vanilla Load Game panel for visual reference
+                case "click":   // dev: fire a real Button.onClick (exercises our listeners) by GameObject name
+                {
+                    string n = a.ReqStr("name");
+                    foreach (var b in UnityEngine.Resources.FindObjectsOfTypeAll<UnityEngine.UI.Button>())
+                        if (b != null && b.name == n && b.gameObject.activeInHierarchy) { b.onClick.Invoke(); break; }
+                    break;
+                }
+                case "state": break;
+                default: throw new ArgumentException($"unknown coopmenu op '{op}'");
+            }
+            return new Dictionary<string, object>
+            {
+                ["state"] = CoopSession.Current.ToString(),
+                ["verified"] = SaveSync.RedirectVerified,
+                ["folder"] = SaveSync.CoopFolder ?? "",
+                ["open"] = IronBlightMP.UI.LobbyMenu.IsOpen
+            };
         }
 
         private static Dictionary<string, object> CmdHelp(Args args)

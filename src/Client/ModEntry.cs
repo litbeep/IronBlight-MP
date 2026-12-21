@@ -93,7 +93,7 @@ public class ModEntry : MelonMod
         // default to a passive client instead of hosting.
         //   IBMP_HOST = <address to connect to>          (LiteNet client mode; default 127.0.0.1)
         //   IBMP_PORT = <port>                           (default 47600)
-        string defaultMode = Net.SteamLobby.WantsColdStartJoin() ? "off" : "steamhost";
+        string defaultMode = "menu";
         string mode = Cfg("MODE", defaultMode).ToLowerInvariant();
         string host = Cfg("HOST", "127.0.0.1");
         int port = int.TryParse(Cfg("PORT", ""), out int p) ? p : NetProtocol.DefaultPort;
@@ -101,19 +101,49 @@ public class ModEntry : MelonMod
 
         switch (mode)
         {
-            case "host": CoopNet.StartHost(port); break;
-            case "client": CoopNet.Connect(host, port); break;
-            case "loopback": CoopNet.StartLoopbackSelfTest(port); break;
-            case "steamhost": CoopNet.StartSteamHost(); Net.SteamLobby.CreateHostLobby(); break;
+            case "menu":
+                LoggerInstance.Msg("[net] co-op idle until the Multiplayer menu is used");
+                break;
+            case "host":
+                CoopSession.DevMode = true;
+                CoopNet.StartHost(port);
+                CoopSession.MarkActiveFromDevMode();
+                break;
+            case "client":
+                CoopSession.DevMode = true;
+                CoopNet.Connect(host, port);
+                CoopSession.MarkActiveFromDevMode();
+                break;
+            case "loopback":
+                CoopSession.DevMode = true;
+                CoopNet.StartLoopbackSelfTest(port);
+                CoopSession.MarkActiveFromDevMode();
+                break;
+            case "steamhost":
+                CoopSession.DevMode = true;
+                CoopNet.StartSteamHost();
+                Net.SteamLobby.CreateHostLobby();
+                CoopSession.MarkActiveFromDevMode();
+                break;
             case "steamclient":
             {
+                CoopSession.DevMode = true;
                 string sid = Cfg("STEAM_HOST", "");
-                if (ulong.TryParse(sid, out ulong hostId)) CoopNet.ConnectSteam(hostId);
+                if (ulong.TryParse(sid, out ulong hostId))
+                {
+                    CoopNet.ConnectSteam(hostId);
+                    CoopSession.MarkActiveFromDevMode();
+                }
                 else LoggerInstance.Warning("[net] steamclient needs steam_host=<steamid64> (IBMP_STEAM_HOST or cfg)");
                 break;
             }
-            case "off": LoggerInstance.Msg("[net] networking disabled (IBMP_MODE=off)"); break;
-            default: LoggerInstance.Warning($"[net] unknown IBMP_MODE '{mode}', doing nothing"); break;
+            case "off":
+                CoopSession.Disabled = true;
+                LoggerInstance.Msg("[net] networking disabled (IBMP_MODE=off)");
+                break;
+            default:
+                LoggerInstance.Warning($"[net] unknown IBMP_MODE '{mode}', doing nothing");
+                break;
         }
 
         Net.SteamProbe.Log(); // confirm we can call the game's Facepunch Steam from interop
@@ -199,6 +229,7 @@ public class ModEntry : MelonMod
         if (System.Environment.GetEnvironmentVariable("IBMP_NATIVE_TEST") == "1") { Hooks.NativeDetourTest.TryInstall(); Hooks.NativeDetourTest.Tick(); }
         if (System.Environment.GetEnvironmentVariable("IBMP_MINIMAL") == "1") { TryAutoLoad(); return; }
         CoopNet.Poll();
+        CoopSession.Tick();
         PlayerSync.Tick();            // broadcast our transform
         PlayerSync.UpdateAvatars();   // interpolate remote avatars
         Sync.InventorySync.UpdateVisuals(UnityEngine.Time.unscaledDeltaTime); // remote 3D inventory visuals
@@ -216,6 +247,8 @@ public class ModEntry : MelonMod
         Sync.DownedState.Tick();    // both-down: fade + reload last autosave
         Hooks.SaveDetours.TryInstall(); // native detours: SaveSystem.SaveGame/GetSlotPath/..., MainMenu.OnContinue (save sync)
         Sync.SaveSync.Tick();       // co-op save mirroring + coordinated load state machine
+        UI.MainMenuButton.Tick();
+        UI.LobbyMenu.Tick();
         Sync.GunHandler_TryShoot_Sync.LocalShotTick();  // detect local shots by polling shotCount (was a TryShoot postfix)
         Sync.ImpactSync.Tick();                         // capture game-spawned bullet impacts right after LocalShotTick
         Sync.CutsceneSync.Tick();         // finish a deferred cutscene PLAY on a just-activated manager
@@ -238,12 +271,14 @@ public class ModEntry : MelonMod
         Debugging.DebugHotkeys.Tick(); // dev hotkeys (IBMP_DEBUG=1)
         Debugging.DebugMenu.Tick();    // F1 in-game debug menu
         Debugging.AiTest.Tick();       // IBMP_AITEST_PORT: dev-only TCP test command server
+        UI.UiProbe.Tick();             // IBMP_UI_PROBE=1: canvas hierarchy dump
         TryAutoLoad();
     }
 
     private void TryAutoLoad()
     {
         if (!_autoLoad || _autoLoadDone) return;
+        if (CoopSession.Active && !Sync.SaveSync.RedirectVerified) return; // wait until co-op save redirect is verified
         if (!Hooks.SaveDetours.Ready && !Sync.SaveSync.Disabled) return; // wait for the OnContinue detour (save sync)
         try
         {
@@ -301,6 +336,9 @@ public class ModEntry : MelonMod
         Sync.RangedFallback.Clear();   // forget per-enemy ranged stall timers
         Sync.SaveSync.OnSceneInitialized(sceneName); // coordinated load: scene is up, start the settle timer
         Sync.SceneSync.NotifyLocalScene(sceneName); // tell the peer which scene we're now in
+        UI.UiProbe.OnScene(sceneName);
+        UI.MainMenuButton.OnScene(sceneName);
+        UI.LobbyMenu.OnScene(sceneName);
         LoggerInstance.Msg($"Scene initialized: '{sceneName}' (build {buildIndex})");
 
         for (int i = 0; i < 32; i++)

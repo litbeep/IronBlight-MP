@@ -80,44 +80,185 @@ namespace IronBlightMP.Sync
         private static bool IsSaving() { try { return SaveSystem.isSaving; } catch { return false; } }
         private static bool InGameplay() => !string.IsNullOrEmpty(SceneSync.LocalScene) && SceneSync.LocalScene != "MainMenu";
 
-        // ================= client save redirect =================
+        // ================= save redirect (host & client) =================
         private static string _origDir;
         private static bool _handshaken;        // client: Welcome received
-        private static bool _redirectOk;        // verified: slot + index paths resolve under RedirectDir
+        private static bool _redirectOk;        // verified: all save paths resolve under RedirectDir
+        private static bool _verifyPending;
+        private static string _lastRedirectDir;
         private static int _redirectLogs;
+        private static Dictionary<string, (long Len, DateTime Mtime)> _vanillaSnap;
 
-        public static bool RedirectActive =>
-            !Disabled && _handshaken && CoopNet.IsClient && CoopNet.HasPeer && CoopNet.RemoteKey != null;
+        public static bool RedirectActive => !Disabled && CoopSession.Active;
+        public static bool RedirectVerified => _redirectOk;
+        public static string CoopFolder => RedirectDir;
+
+        private static string EnsureOrigDir()
+        {
+            if (_origDir != null) return _origDir;
+            try
+            {
+                string d = SaveDetours.OriginalSaveDirectory();
+                if (string.IsNullOrEmpty(d) && !RedirectActive)
+                    d = SaveSystem.saveDirectory;
+                if (!string.IsNullOrEmpty(d))
+                    _origDir = Path.GetFullPath(d).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            }
+            catch { }
+            return _origDir;
+        }
+
+        private static string CoopRoot
+        {
+            get
+            {
+                string orig = EnsureOrigDir();
+                return orig == null ? null : Path.Combine(orig, "IBMP_Coop");
+            }
+        }
+
+        private static bool IsUnderCoopRoot(string path)
+        {
+            string root = CoopRoot;
+            if (string.IsNullOrEmpty(root) || string.IsNullOrEmpty(path)) return false;
+            try
+            {
+                string full = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                string rootFull = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                return full.StartsWith(rootFull + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+            }
+            catch { return false; }
+        }
 
         public static string RedirectDir
         {
             get
             {
-                if (_origDir == null) { try { _origDir = Path.GetFullPath(SaveSystem.saveDirectory); } catch { return null; } }
-                string key = CoopNet.RemoteKey ?? "unknown";
-                foreach (char c in Path.GetInvalidFileNameChars()) key = key.Replace(c, '_');
-                return Path.Combine(_origDir, "IBMP_Coop", key);
+                string orig = EnsureOrigDir();
+                if (orig == null) return null;
+                string sub;
+                if (CoopNet.IsClient)
+                {
+                    if (CoopNet.RemoteKey != null)
+                    {
+                        string key = CoopNet.RemoteKey;
+                        foreach (char c in Path.GetInvalidFileNameChars()) key = key.Replace(c, '_');
+                        sub = key;
+                    }
+                    else
+                    {
+                        sub = "pending";
+                    }
+                }
+                else
+                {
+                    sub = "host";
+                }
+                return Path.Combine(orig, "IBMP_Coop", sub);
             }
         }
 
-        /// <summary>Called from the path-getter detours: move slot/index files of the real save folder into the
-        /// per-host mod folder. Anything outside the real save folder (or not directly inside it) is untouched.</summary>
+        /// <summary>Called from the path-getter detours: move save directory and save files of the real save folder
+        /// into the co-op mod folder. Anything outside the real save folder is untouched.</summary>
         public static string Redirect(string path)
         {
             if (string.IsNullOrEmpty(path) || !RedirectActive) return path;
             try
             {
+                string orig = EnsureOrigDir();
                 string rd = RedirectDir;
-                if (rd == null) return path;
-                string full = Path.GetFullPath(path);
-                string dir = Path.GetDirectoryName(full);
-                if (!string.Equals(dir, _origDir, StringComparison.OrdinalIgnoreCase)) return path;
+                if (orig == null || rd == null) return path;
+                string full = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                if (string.Equals(full, orig, StringComparison.OrdinalIgnoreCase))
+                {
+                    Directory.CreateDirectory(rd);
+                    if (_redirectLogs++ < 10) Log($"redirect dir '{path}' -> '{rd}'");
+                    return rd;
+                }
+                string dir = Path.GetDirectoryName(full)?.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                if (!string.Equals(dir, orig, StringComparison.OrdinalIgnoreCase)) return path;
                 Directory.CreateDirectory(rd);
                 string res = Path.Combine(rd, Path.GetFileName(full));
-                if (_redirectLogs++ < 6) Log($"redirect '{path}' -> '{res}'");
+                if (_redirectLogs++ < 10) Log($"redirect '{path}' -> '{res}'");
                 return res;
             }
             catch { return path; }
+        }
+
+        private static void EnsureCoopFolder(string dir)
+        {
+            if (string.IsNullOrEmpty(dir) || !IsUnderCoopRoot(dir)) return;
+            try
+            {
+                Directory.CreateDirectory(dir);
+                string orig = EnsureOrigDir();
+                if (string.IsNullOrEmpty(orig) || !Directory.Exists(orig)) return;
+
+                string[] existing = Directory.GetFiles(dir);
+                if (existing.Length == 0)
+                {
+                    foreach (string src in Directory.GetFiles(orig))
+                    {
+                        string name = Path.GetFileName(src);
+                        if (name.IndexOf("tutorial", StringComparison.OrdinalIgnoreCase) >= 0
+                            || name.Equals("settings.json", StringComparison.OrdinalIgnoreCase))   // keep the player's options
+                        {
+                            string dst = Path.Combine(dir, name);
+                            if (IsUnderCoopRoot(dst) && !File.Exists(dst))
+                                File.Copy(src, dst, overwrite: false);
+                        }
+                    }
+                }
+
+                if (CoopSession.DevMode && !CoopNet.IsClient && Directory.GetFiles(dir, "savegame_*.json").Length == 0)
+                {
+                    int copied = 0;
+                    foreach (string src in Directory.GetFiles(orig))
+                    {
+                        string name = Path.GetFileName(src);
+                        if (name.EndsWith(".log", StringComparison.OrdinalIgnoreCase)) continue;   // Unity's Player.log
+                        string dst = Path.Combine(dir, name);
+                        if (IsUnderCoopRoot(dst) && !File.Exists(dst))
+                        {
+                            File.Copy(src, dst, overwrite: false);
+                            copied++;
+                        }
+                    }
+                    Log($"dev seed: copied {copied} files");
+                }
+            }
+            catch (Exception e) { Warn("EnsureCoopFolder threw: " + e.Message); }
+        }
+
+        private static Dictionary<string, (long Len, DateTime Mtime)> SnapshotVanilla()
+        {
+            var snap = new Dictionary<string, (long, DateTime)>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                string orig = EnsureOrigDir();
+                if (string.IsNullOrEmpty(orig) || !Directory.Exists(orig)) return snap;
+                foreach (string f in Directory.GetFiles(orig))
+                {
+                    if (f.EndsWith(".log", StringComparison.OrdinalIgnoreCase)) continue;   // Unity's Player.log, rewritten every run
+                    var fi = new FileInfo(f);
+                    snap[fi.Name] = (fi.Length, fi.LastWriteTimeUtc);
+                }
+            }
+            catch (Exception e) { Warn("vanilla snapshot threw: " + e.Message); }
+            return snap;
+        }
+
+        private static bool IsUnder(string path, string dir)
+        {
+            if (string.IsNullOrEmpty(path) || string.IsNullOrEmpty(dir)) return false;
+            try
+            {
+                string full = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                string root = Path.GetFullPath(dir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                return string.Equals(full, root, StringComparison.OrdinalIgnoreCase)
+                    || full.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+            }
+            catch { return false; }
         }
 
         private static void VerifyRedirect()
@@ -126,27 +267,113 @@ namespace IronBlightMP.Sync
             try
             {
                 string rd = RedirectDir;
+                if (string.IsNullOrEmpty(rd)) { Warn("redirect verify: RedirectDir is null"); return; }
                 Directory.CreateDirectory(rd);
-                string idx = SaveSystem.saveIndexPath;
-                bool ok = idx != null && Path.GetFullPath(idx).StartsWith(rd, StringComparison.OrdinalIgnoreCase);
-                Log($"redirect verify: saveIndexPath='{idx}' ({(ok ? "ok" : "NOT redirected")})");
+                _lastRedirectDir = rd;
+
+                bool Check(string label, string value)
+                {
+                    bool o = IsUnder(value, rd);
+                    Log($"redirect verify: {label}='{value}' ({(o ? "ok" : "NOT redirected")})");
+                    return o;
+                }
+
+                bool ok = true;
+                ok &= Check("saveDirectory", SaveSystem.saveDirectory);
+                ok &= Check("saveIndexPath", SaveSystem.saveIndexPath);
+                ok &= Check("modifiersSavePath", SaveSystem.modifiersSavePath);
+                ok &= Check("gameModeSavePath", SaveSystem.gameModeSavePath);
+                ok &= Check("tutorialSavePath", SaveSystem.tutorialSavePath);
+                ok &= Check("FogOfWarManager.DefaultSavePath", FogOfWarManager.DefaultSavePath);   // map fog files ('FOW<scene>')
+
                 var infos = SaveSystem.GetAllSaveSlotInfos();
                 for (int i = 0; infos != null && i < infos.Count; i++)
                 {
                     string fp = infos[i]?.filePath;
-                    bool o = fp != null && Path.GetFullPath(fp).StartsWith(rd, StringComparison.OrdinalIgnoreCase);
-                    Log($"redirect verify: slot {infos[i]?.slotIndex} path='{fp}' ({(o ? "ok" : "NOT redirected")})");
-                    ok &= o;
+                    ok &= Check($"slot {infos[i]?.slotIndex}", fp);
                 }
                 string latest = SaveSystem.GetLatestValidSavePath();
                 Log($"redirect verify: GetLatestValidSavePath='{latest}'");
                 _redirectOk = ok;
-                if (!ok) Warn("save redirect NOT verified - client saves will NOT be captured/merged (real slots must not be touched)");
+                if (!ok) Warn("save redirect NOT verified - co-op saves blocked (real slots must not be touched)");
             }
             catch (Exception e) { Warn("redirect verify threw: " + e.Message); }
         }
 
+        public static int DeleteCoopSaves()
+        {
+            if (!RedirectActive) return 0;
+            string rd = RedirectDir;
+            if (string.IsNullOrEmpty(rd) || !IsUnderCoopRoot(rd) || !Directory.Exists(rd)) return 0;
+            int count = 0;
+            try
+            {
+                var targets = new List<string>(Directory.GetFiles(rd, "savegame_*.json"));
+                targets.AddRange(Directory.GetFiles(rd, "FOW*"));   // map fog belongs to the campaign too
+                string idx = Path.Combine(rd, "saveindex.json");
+                if (File.Exists(idx)) targets.Add(idx);
+                foreach (string f in targets)
+                {
+                    if (!IsUnderCoopRoot(f)) continue;
+                    File.Delete(f);
+                    count++;
+                    Log($"deleted co-op save file '{f}'");
+                }
+            }
+            catch (Exception e) { Warn("DeleteCoopSaves threw: " + e.Message); }
+            return count;
+        }
+
         // ================= lifecycle hooks =================
+        public static void OnSessionStart()
+        {
+            if (Disabled) return;
+            _redirectOk = false;
+            _verifyPending = true;
+            _redirectLogs = 0;
+            // The vanilla folder is only known once the saveDirectory trampoline exists; in dev modes the session
+            // starts before the hooks, so the snapshot is then taken right before the first verification.
+            _vanillaSnap = EnsureOrigDir() != null ? SnapshotVanilla() : null;
+            string rd = RedirectDir;
+            _lastRedirectDir = rd;
+            Log($"co-op session started — co-op folder '{rd}'");
+            if (rd != null && SaveDetours.Ready)
+            {
+                EnsureCoopFolder(rd);
+                VerifyRedirect();
+                _verifyPending = false;
+            }
+        }
+
+        public static void OnSessionEnd()
+        {
+            if (Disabled) return;
+            try
+            {
+                if (_vanillaSnap != null)
+                {
+                    var cur = SnapshotVanilla();
+                    var diffs = new List<string>();
+                    foreach (var kv in _vanillaSnap)
+                    {
+                        if (!cur.TryGetValue(kv.Key, out var c)) diffs.Add($"removed:{kv.Key}");
+                        else if (c.Len != kv.Value.Len || c.Mtime != kv.Value.Mtime) diffs.Add($"modified:{kv.Key}");
+                    }
+                    foreach (var kv in cur)
+                        if (!_vanillaSnap.ContainsKey(kv.Key)) diffs.Add($"added:{kv.Key}");
+                    if (diffs.Count > 0)
+                        MelonLogger.Error("[save-sync] VANILLA SAVE FOLDER CHANGED during co-op: " + string.Join(", ", diffs));
+                    else
+                        Log("vanilla save folder untouched");
+                    _vanillaSnap = null;
+                }
+            }
+            catch (Exception e) { Warn("vanilla snapshot compare threw: " + e.Message); }
+            _redirectOk = false;
+            _verifyPending = false;
+            _lastRedirectDir = null;
+        }
+
         /// <summary>Client got the host's Welcome: redirect saves, load our profile for this host.</summary>
         public static void OnWelcome()
         {
@@ -154,15 +381,16 @@ namespace IronBlightMP.Sync
             _handshaken = true;
             Log($"linked to host '{CoopNet.RemoteKey}' - save folder redirected to '{RedirectDir}'");
             LoadProfileFromDisk();
-            VerifyRedirect();
+            _verifyPending = true;
         }
 
         public static void OnNetStopped()
         {
             if (Disabled) return;
-            if (_handshaken) Log("disconnected - save folder back to the real location");
-            _handshaken = false; _redirectOk = false;
-            _hActive = false; _joinPending = false; _mirrorPending = false;
+            if (_handshaken) Log("disconnected - clearing client link state");
+            _handshaken = false;
+            if (CoopNet.IsClient) { _redirectOk = false; _verifyPending = true; }
+            _hActive = false; _joinPending = false; _pullAfterNewGame = false; _mirrorPending = false;
             _cStage = CStage.Idle; _capStage = 0; _capWantSha = null; _swallowed = false; _deferred = false;
             if (_localLoading) EndLoading("net stopped");
         }
@@ -234,6 +462,7 @@ namespace IronBlightMP.Sync
         private static int _hId;
         private static bool _hActive, _hLocalLoading, _hAwaitScene, _hHostReady, _hClientReady, _hExpectClient;
         private static float _hSince, _hSceneAt;
+        private static bool _pullAfterNewGame;   // lobby New Campaign: JoinTick must not drop the pull while still at the menu
         private static bool _joinPending, _joinSavedOnce; private static float _joinSince, _pulledAt = -999f;
 
         /// <summary>MainMenu.OnContinue detour. Returns false to swallow the call (client in co-op).</summary>
@@ -304,6 +533,13 @@ namespace IronBlightMP.Sync
             Log("client joined - will push the host save once the host is in a game");
         }
 
+        /// <summary>Host started a New Campaign from the lobby with a peer connected: save once in game and pull peer.</summary>
+        public static void HostPullPeerWhenInGame()
+        {
+            _joinPending = true; _joinSince = Now; _joinSavedOnce = false; _pullAfterNewGame = true;
+            Log("host starting new campaign with peer — will pull peer once in game");
+        }
+
         private static void JoinTick()
         {
             if (!CoopNet.HasPeer) return;
@@ -312,6 +548,8 @@ namespace IronBlightMP.Sync
             if (string.IsNullOrEmpty(ls)) { if (Now - _joinSince > 90f) _joinPending = false; return; }
             if (ls == "MainMenu")
             {
+                if (_pullAfterNewGame && Now - _joinSince < 300f) return;   // New Campaign from the lobby: wait for gameplay
+                _pullAfterNewGame = false;
                 Log("host is at the main menu - the client will be pulled in when the host loads a game");
                 _joinPending = false; return;
             }
@@ -325,7 +563,7 @@ namespace IronBlightMP.Sync
             }
             if (_hostBlob == null) { Log("no host save available - client keeps its own world"); _joinPending = false; return; }
             if (_hostScene != ls) Warn($"scene mismatch (host '{ls}', save '{_hostScene}') - pushing the save anyway");
-            _joinPending = false; _joinSavedOnce = false;
+            _joinPending = false; _joinSavedOnce = false; _pullAfterNewGame = false;
             HostStartCatchUp();
         }
 
@@ -862,6 +1100,19 @@ namespace IronBlightMP.Sync
             else if (_overlay > 0f) _overlay = Mathf.Max(0f, _overlay - dt / 0.7f);
             if (_frozen) ApplyFreeze();
             GameOverTick();
+            if (RedirectActive)
+            {
+                string curRd = RedirectDir;
+                if (curRd != null && !string.Equals(curRd, _lastRedirectDir, StringComparison.OrdinalIgnoreCase))
+                    _verifyPending = true;
+                if (_verifyPending && SaveDetours.Ready)
+                {
+                    if (_vanillaSnap == null && EnsureOrigDir() != null) _vanillaSnap = SnapshotVanilla();
+                    if (curRd != null) EnsureCoopFolder(curRd);
+                    VerifyRedirect();
+                    _verifyPending = false;
+                }
+            }
             if (!CoopNet.IsRunning) return;
 
             if (CoopNet.IsHost) HostTick();

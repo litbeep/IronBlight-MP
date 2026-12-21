@@ -422,6 +422,30 @@ at their doll. Kill-switch `IBMP_NO_INVENTORY_SYNC=1`.
   post-save position after a reload); a post-load capture only creates the very first profile. Captures retry for 90 s if
   the client can't save yet (downed, loading, saving).
 
+- **Co-op save isolation (whole session, host AND client).** While `CoopSession.Active` every save path getter is
+  redirected: `SaveSystem.saveDirectory`, `saveIndexPath`, `modifiersSavePath`, `gameModeSavePath`, `tutorialSavePath`,
+  `GetSlotPath`, `ResolveSavePath`, and `FogOfWarManager.DefaultSavePath` (map fog, `FOW<scene>`, 1 MB per scene; it is
+  NOT under SaveSystem and leaked into the vanilla folder until hooked). Host folder `IBMP_Coop\host`, client
+  `IBMP_Coop\<hostKey>` (`pending` before the link). `_origDir` comes from the saveDirectory TRAMPOLINE. A new folder is
+  seeded with `settings.json` + tutorial files; dev modes (explicit `IBMP_MODE`) also copy the vanilla slots into an empty
+  host folder so the launcher's autoload still has a save. Start/New Campaign/Continue stay disabled until every path
+  verifies under the co-op folder. Session end compares a snapshot of the vanilla folder (`*.log` ignored: Unity's
+  Player.log lives there) and logs `[ERROR] VANILLA SAVE FOLDER CHANGED` on any difference.
+- Any new game file written next to the saves must be checked the same way: run a co-op save and diff the vanilla folder.
+
+## Main menu / lobby UI - `UI/MainMenuButton.cs`, `UI/LobbyMenu.cs`, `UI/MenuClone.cs`
+- Main buttons: `3d GUI/MainMenu/Button Grid` (WorldSpace canvas, scene object, rebuilt each MainMenu load). Panels live
+  on the DontDestroyOnLoad `Canvas` (`LoadGameMenu/Content`, `NewGameMenu/Content` + `Modifiers`). Our lobby is a clone
+  of `LoadGameMenu/Content` created once and reused; it must be hidden on any non-menu scene and during a coordinated load.
+- Clones: destroy `Il2CppLocalization.TextObject` (it re-applies the localised text) and replace every
+  `Button.onClick` with a new `ButtonClickedEvent` (persistent vanilla targets survive Instantiate). Row `Highlight` is
+  hover-only in vanilla: hide it.
+- `MainMenuCaller.ActivateButtonGrid(bool)` / `ActivateButtonGridESC(bool)` are value-type: never call them; toggle the
+  grid GameObject. `MainMenu.DisplaySaveSlotsToTexts()` OPENS the Load Game panel - don't use it as a refresh.
+- Vanilla New Game X buttons get an extra runtime listener so a cancelled New Campaign returns to the lobby.
+- `IBMP_UI_PROBE=1` dumps every canvas (paths, TMP fonts, persistent onClick targets) to `UserData\ibmp_ui_<scene>.txt`.
+  Bench: `coopmenu op=open|close|save|back|start|newgame|click name=<GameObject>|state`.
+
 ## Difficulty / modifiers (not implemented)
 
 - Difficulty is a bag of `Player.is*Mode` booleans (`isHardcoreMode`, `isRealisticReloadMode`,

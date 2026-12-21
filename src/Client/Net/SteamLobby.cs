@@ -23,6 +23,26 @@ namespace IronBlightMP.Net
         private static Lobby _lobby;
         private static bool _haveLobby;
 
+        public static bool HaveLobby => _haveLobby;
+
+        public static void LeaveLobby()
+        {
+            if (_haveLobby)
+            {
+                try { _lobby.Leave(); } catch { }
+            }
+            _haveLobby = false;
+        }
+
+        public static int MemberCount
+        {
+            get
+            {
+                if (!_haveLobby) return 0;
+                try { return _lobby.MemberCount; } catch { return 0; }
+            }
+        }
+
         /// <summary>Register invite hooks + handle cold-start joins. Safe to call in any mode; enables
         /// receiving a "Join Game" invite even when this process didn't start as a Steam client.</summary>
         public static void Init()
