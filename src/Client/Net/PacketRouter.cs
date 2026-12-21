@@ -33,7 +33,7 @@ namespace IronBlightMP.Net
                     w.Put("hello from client");
                     reply(w, true);
                     SendMyName(reply);            // tell the host our display name
-                    Sync.SceneSync.OnConnected();
+                    Sync.SceneSync.OnConnected(peerId);
                     Sync.SaveSync.OnWelcome();    // client: redirect saves into the per-host mod folder
                     break;
                 }
@@ -42,7 +42,7 @@ namespace IronBlightMP.Net
                     string msg = reader.GetString();
                     log($"got HandshakeAck ('{msg}') — HANDSHAKE COMPLETE");
                     SendMyName(reply);            // tell the client our display name
-                    Sync.SceneSync.OnConnected();
+                    Sync.SceneSync.OnConnected(peerId);
                     Sync.DifficultySync.HostSend();   // host: push difficulty/modifiers before catch-up LoadBegin
                     Sync.SaveSync.HostOnPeerJoined(); // host: push our save + pull the client into our world
                     break;
@@ -405,13 +405,16 @@ namespace IronBlightMP.Net
                 case PacketType.LevelLoadBegin:
                 {
                     string scene = reader.GetString();
-                    Sync.SceneSync.ApplyRemoteLevelLoad(scene);
+                    string from = reader.GetString();
+                    int seq = reader.GetInt();
+                    Sync.SceneSync.ApplyRemoteLevelLoad(scene, from, seq, peerId);
                     break;
                 }
                 case PacketType.PlayerScene:
                 {
                     string scene = reader.GetString();
-                    Sync.SceneSync.ApplyRemoteScene(scene);
+                    int ack = reader.GetInt();
+                    Sync.SceneSync.ApplyRemoteScene(scene, ack);
                     break;
                 }
                 case PacketType.Cutscene:

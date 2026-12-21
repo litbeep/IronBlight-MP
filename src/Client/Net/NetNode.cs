@@ -149,6 +149,19 @@ namespace IronBlightMP.Net
                 if (p.Id != exceptPeerId) p.Send(writer, dm);
         }
 
+        /// <summary>Host side: send to ONE connected client (by LiteNetLib peer id).</summary>
+        public void SendTo(int peerId, NetDataWriter writer, DeliveryMethod dm = DeliveryMethod.ReliableOrdered)
+        {
+            foreach (var p in _mgr)
+                if (p.Id == peerId) { p.Send(writer, dm); return; }
+        }
+
+        /// <summary>Host side: ids of the connected clients.</summary>
+        public void GetPeerIds(System.Collections.Generic.List<int> into)
+        {
+            foreach (var p in _mgr) into.Add(p.Id);
+        }
+
         /// <summary>Force queued reliable packets onto the wire NOW (LiteNetLib otherwise defers them to
         /// its next update tick). Used before Stop() so a PlayerLeave actually gets sent.</summary>
         public void Flush()

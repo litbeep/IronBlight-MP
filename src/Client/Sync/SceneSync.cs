@@ -36,9 +36,59 @@ namespace IronBlightMP.Sync
 
         /// <summary>Connection established — (re)send our scene, since the on-load broadcast may have
         /// happened before the peer was connected (client joins with a delay).</summary>
-        public static void OnConnected()
+        public static void OnConnected(int peerId = -1)
         {
+            if (Net.CoopNet.IsHost)
+            {
+                if (peerId >= 0) { _ackedSeq[peerId] = 0; HostSendSceneTo(peerId); }   // fresh connection: its LevelLoadBegin counter restarts
+                return;
+            }
+            _ownLoadSeq = 0;                              // client: new connection, our counter restarts (host reset its record)
             if (!string.IsNullOrEmpty(LocalScene)) Net.CoopNet.SendScene(LocalScene);
+        }
+
+        // ---- Host authority (docs/sync-gotchas.md "Scenes & cutscenes") ------------------------------
+        // The host's scene is the truth. A client only moves the host through an in-game transition: its own
+        // level load that starts FROM the host's current scene. Everything else is refused and the client is
+        // pulled back with the host's authoritative PlayerScene (also sent as a 3 s heartbeat).
+        // seq/ack: the client numbers each LevelLoadBegin it sends; the host acks the last one it processed
+        // per peer in every PlayerScene to that peer. A client ignores host reports with ack < its own seq
+        // (the host had not seen its latest transition yet -> that report is stale).
+        private static int _ownLoadSeq; private static string _ownLoadScene;                  // client
+        private static readonly System.Collections.Generic.Dictionary<int, int> _ackedSeq = new(); // host: peerId -> last seq
+        private static readonly System.Collections.Generic.List<int> _peerScratch = new();
+        private static int _acceptedPeer = -1; private static string _acceptedScene; private static float _acceptedAt;
+        private static float _nextBeat;
+        private const float HeartbeatSeconds = 3f;
+
+        // The scene the host wants everybody in: the one it is loading into, else the one it is in.
+        private static string HostTarget => LoadingLocally ? _loadingInto : LocalScene;
+
+        private static void HostSendSceneTo(int peerId)
+        {
+            string t = HostTarget;
+            if (string.IsNullOrEmpty(t)) return;
+            _ackedSeq.TryGetValue(peerId, out int ack);
+            Net.CoopNet.SendSceneTo(peerId, t, ack);
+        }
+
+        private static void HostSendSceneAll()
+        {
+            Net.CoopNet.GetClientPeerIds(_peerScratch);
+            foreach (int id in _peerScratch) HostSendSceneTo(id);
+        }
+
+        /// <summary>Per-frame tick: the host re-announces its authoritative scene every 3 s so a client that
+        /// missed a packet, sat out the follow breaker, or wandered off is pulled back.</summary>
+        public static void Tick()
+        {
+            if (!Net.CoopNet.IsHost || !Net.CoopNet.HasPeer) return;
+            float now = UnityEngine.Time.realtimeSinceStartup;
+            if (now < _nextBeat) return;
+            _nextBeat = now + HeartbeatSeconds;
+            if (SaveSync.Loading) return;                       // a coordinated save-load decides where everybody is
+            if (!IsGameplayScene(HostTarget)) return;           // lobby / menu: the lobby-return logic owns that
+            HostSendSceneAll();
         }
 
         // True while a follow-load is in flight (prevents re-triggering until we arrive).
@@ -50,7 +100,7 @@ namespace IronBlightMP.Sync
             LocalScene = sceneName;
             _following = false; // we've arrived somewhere; clear any in-flight follow
             _loadingInto = null;
-            Net.CoopNet.SendScene(sceneName);
+            if (Net.CoopNet.IsHost) HostSendSceneAll(); else Net.CoopNet.SendScene(sceneName);
             MaybeFollow(); // teammate may have moved on while we were loading
         }
 
@@ -84,16 +134,25 @@ namespace IronBlightMP.Sync
             float now = UnityEngine.Time.realtimeSinceStartup;
             if (scene == _lastAnnounced && now - _lastAnnouncedAt < 3f) return; // OnLoadLevel → LoadSceneAsync dedupe
             _lastAnnounced = scene; _lastAnnouncedAt = now;
-            MelonLogger.Msg($"[scene] local level load START '{scene}' (via {via}) → telling teammate");
-            Net.CoopNet.SendLevelLoadBegin(scene);
+            bool host = Net.CoopNet.IsHost;
+            // Host following a client's accepted transition: the origin is already loading it, skip it.
+            int except = host && _acceptedPeer >= 0 && _acceptedScene == scene && now - _acceptedAt < 10f ? _acceptedPeer : -1;
+            int seq = 0;
+            if (!host) { seq = ++_ownLoadSeq; _ownLoadScene = scene; }
+            MelonLogger.Msg($"[scene] local level load START '{scene}' from '{LocalScene}' (via {via}, seq {seq}) -> telling teammate");
+            Net.CoopNet.SendLevelLoadBegin(scene, LocalScene, seq, except);
         }
 
-        /// <summary>Teammate just STARTED loading a level — start the same load now.</summary>
-        public static void ApplyRemoteLevelLoad(string scene)
+        /// <summary>Teammate just STARTED loading a level. Host: a client's load = a transition request (accept
+        /// only from the host's own scene). Client: the host's load = start the same load now.</summary>
+        public static void ApplyRemoteLevelLoad(string scene, string from, int seq, int peerId)
         {
+            if (Net.CoopNet.IsHost) { HostHandleClientLoad(scene, from, seq, peerId); return; }
             MelonLogger.Msg($"[scene] teammate STARTED loading '{scene}' (we're in '{LocalScene}')");
             if (_following || SaveSync.Loading) return;
             if (scene == LocalScene || !IsGameplayScene(scene) || !IsGameplayScene(LocalScene)) return;
+            // Already loading this very scene (own load, or the host re-announcing our accepted transition).
+            if (LoadingLocally && _loadingInto == scene) return;
             // Our own load into the same scene may already be under way (e.g. both reached a cutscene's
             // end-of-cutscene level load): then there's nothing to do.
             if (scene == _lastAnnounced && UnityEngine.Time.realtimeSinceStartup - _lastAnnouncedAt < 10f) return;
@@ -102,13 +161,50 @@ namespace IronBlightMP.Sync
             MaybeFollow();
         }
 
-        /// <summary>Peer reported the scene they're in.</summary>
-        public static void ApplyRemoteScene(string sceneName)
+        private static void HostHandleClientLoad(string scene, string from, int seq, int peerId)
         {
+            _ackedSeq[peerId] = seq;
+            string reason = null;
+            if (DebugNoFollow) reason = "host has follow disabled (bench nofollow)";
+            else if (!IsGameplayScene(LocalScene)) reason = $"host is not in a gameplay scene ('{LocalScene}')";
+            else if (LoadingLocally) reason = $"host is loading '{_loadingInto}'";
+            else if (SaveSync.Loading || SaveSync.LoadInFlight) reason = "host is in a coordinated save-load";
+            else if (from != LocalScene) reason = $"client started from '{from}', host is in '{LocalScene}'";
+            else if (!IsGameplayScene(scene)) reason = "target is not a gameplay scene";
+            else if (scene == LocalScene) reason = "target is the host's own scene";
+            if (reason != null)
+            {
+                MelonLogger.Msg($"[scene] client load '{from}' -> '{scene}' REFUSED ({reason}); pulling client back to '{HostTarget}'");
+                HostSendSceneTo(peerId);
+                return;
+            }
+            MelonLogger.Msg($"[scene] client transition '{from}' -> '{scene}' accepted; host follows");
+            _acceptedPeer = peerId; _acceptedScene = scene; _acceptedAt = UnityEngine.Time.realtimeSinceStartup;
+            DoFollow(scene, LocalScene);
+            if (_loadingInto == scene) HostSendSceneTo(peerId);   // ack it now; otherwise the next heartbeat does
+        }
+
+        /// <summary>Peer reported the scene they're in. Client: this is the HOST's authoritative scene.</summary>
+        public static void ApplyRemoteScene(string sceneName, int ack)
+        {
+            bool changed = sceneName != RemoteScene;
+            if (Net.CoopNet.IsHost)
+            {
+                RemoteScene = sceneName;
+                _remoteAt = UnityEngine.Time.realtimeSinceStartup;
+                if (changed) MelonLogger.Msg($"[scene] teammate is in '{sceneName}' (we're in '{LocalScene}') - " + (SameScene ? "TOGETHER" : "apart"));
+                return;   // the host never follows a client's report
+            }
+            if (ack < _ownLoadSeq)
+            {
+                MelonLogger.Msg($"[scene] ignoring host report '{sceneName}' (ack {ack} < our load seq {_ownLoadSeq}: sent before the host saw our transition)");
+                return;
+            }
+            if (_ownLoadSeq > 0 && ack == _ownLoadSeq && _ownLoadScene != null && sceneName != _ownLoadScene && sceneName != LocalScene)
+                MelonLogger.Msg($"[scene] host did not accept our load of '{_ownLoadScene}'; returning to host scene '{sceneName}'");
             RemoteScene = sceneName;
             _remoteAt = UnityEngine.Time.realtimeSinceStartup;
-            MelonLogger.Msg($"[scene] teammate is in '{sceneName}' (we're in '{LocalScene}') — " +
-                            (SameScene ? "TOGETHER" : "apart"));
+            if (changed) MelonLogger.Msg($"[scene] host is in '{sceneName}' (we're in '{LocalScene}') - " + (SameScene ? "TOGETHER" : "apart"));
             MaybeFollow();
         }
 
@@ -123,6 +219,7 @@ namespace IronBlightMP.Sync
 
         private static void MaybeFollow()
         {
+            if (Net.CoopNet.IsHost) return;               // the host's scene is the truth: only clients follow
             if (DebugNoFollow) return;
             if (_following) return;
             if (LoadingLocally) return;                   // already loading a level; re-check once we arrive
@@ -167,7 +264,7 @@ namespace IronBlightMP.Sync
 
         private static void DoFollow(string RemoteScene, string LocalScene)
         {
-            MelonLogger.Msg($"[scene] following teammate into '{RemoteScene}' (from '{LocalScene}')");
+            MelonLogger.Msg($"[scene] {(Net.CoopNet.IsHost ? "host following client transition" : "following host")} into '{RemoteScene}' (from '{LocalScene}')");
             try
             {
                 var mm = MainMenu.instance;

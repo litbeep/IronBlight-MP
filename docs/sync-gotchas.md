@@ -339,8 +339,30 @@ at their doll. Kill-switch `IBMP_NO_INVENTORY_SYNC=1`.
 
 ## Scenes & cutscenes — `Sync/SceneSync.cs`, `Sync/CutsceneSync.cs`
 
-- Each instance broadcasts its scene on load; a teammate in a different gameplay level is **followed** via
-  `MainMenu.instance.OnLoadLevel(scene)` (guards: `_following`, skip `MainMenu`).
+- **Host-authoritative scenes (protocol 18).** The host's scene is the truth; a client is never allowed to stay in a
+  different gameplay scene. The host never follows a client report: `MaybeFollow` returns on the host, and its
+  `PlayerScene` handler just records `RemoteScene`. The one exception is a client's **in-game transition**: its own
+  level load that starts FROM the host's current scene (`LevelLoadBegin.from == host LocalScene`; fixing the car and
+  driving away, a cutscene's end-of-level load). The host accepts it (`[scene] client transition ... accepted`),
+  follows via `OnLoadLevel`, and re-announces it to the other clients (not back to the origin). Otherwise it is
+  refused (`[scene] client load ... REFUSED (<reason>)`: host loading, in a coordinated save-load, not in gameplay,
+  `nofollow`, or `from` differs) and the host sends the client its authoritative PlayerScene so it is **pulled back**.
+- **Heartbeat.** `SceneSync.Tick()` (ModEntry `OnUpdate`) makes the host send `PlayerScene` to every client every 3 s
+  while it is in/loading into a gameplay scene (skipped during `SaveSync.Loading`). It names `HostTarget` =
+  the scene the host is loading into, else the scene it is in, so a client that arrived first is not sent back
+  while the host is still loading the same level. It re-converges after a missed packet or a follow-breaker pause.
+  Follows driven by it log `[scene] following host into ...`; the heartbeat send itself is not logged.
+- **seq/ack stale guard.** A host report sent BEFORE the host received the client's `LevelLoadBegin` could arrive
+  after the client started loading (fresh receive time) and send it back (ping-pong). The client numbers each
+  `LevelLoadBegin` (`seq`, reset on connect); the host keeps the last seq per peer and sends `PlayerScene` PER PEER
+  with `ack = lastSeq(peer)` (`CoopNet.SendSceneTo`, peer ids from `CoopNet.GetClientPeerIds`; Steam, single
+  client today, sends to the one connection). The client ignores host reports with `ack < ownSeq`. A refusal
+  carries `ack == seq`, so it counts. The origin of an accepted transition also ignores a host `LevelLoadBegin`
+  for the scene it is already loading.
+- Verified 2026-12-20 on the bench: host `scene name=Prasnova` -> client follows; client `scene name=Dormitory`
+  (stands in for an in-game transition) -> host accepts and follows; host `nofollow on=1` + client load -> REFUSED,
+  the client arrives and is pulled straight back (~10 s round trip); 0 errors, no follow loop. Not tested: the real car
+  ending, two loads started at once, Steam, 3+ peers. The bench `scene` command on a client counts as an in-game load.
 - **Follow at load START, not load end.** `PlayerScene` is sent only once a load finishes, so following on it
   starts the teammate a whole load-time late. Harmony prefixes on `MainMenu.OnLoadLevel(string)` /
   `LoadSceneAsync(string)` (`Hooks/LevelLoadHooks.cs`) send `LevelLoadBegin` (35) the moment a load starts;
@@ -351,7 +373,7 @@ at their doll. Kill-switch `IBMP_NO_INVENTORY_SYNC=1`.
 - **Stale scene reports cause ping-pong.** On arrival the teammate's last `PlayerScene` still names the level
   they were in BEFORE the transition; following it sent the first arriver straight back, forever. Reports
   received before our own latest level-load start are ignored (`_remoteAt < _lastLocalLoadAt`), and a
-  circuit breaker pauses auto-follow after 3 follows in 30 s. Test both arrival orders
+  circuit breaker pauses auto-follow after 3 follows in 30 s (clients only; the heartbeat retries afterwards). Test both arrival orders
   (`IBMP_DEBUG_CLIENT_LOAD_DELAY` makes the host arrive first). Follower lands at the
   level's default entry and skips the leader's cutscene.
 - Cutscene sync: native detours on `CutsceneManager.PlayCutscene(bool)` / `StopCurrentCutscene(bool)`

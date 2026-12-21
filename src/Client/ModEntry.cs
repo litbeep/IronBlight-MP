@@ -255,6 +255,7 @@ public class ModEntry : MelonMod
         Sync.GunHandler_TryShoot_Sync.LocalShotTick();  // detect local shots by polling shotCount (was a TryShoot postfix)
         Sync.ImpactSync.Tick();                         // capture game-spawned bullet impacts right after LocalShotTick
         Sync.CutsceneSync.Tick();         // finish a deferred cutscene PLAY on a just-activated manager
+        Sync.SceneSync.Tick();            // host: 3 s authoritative-scene heartbeat
         Sync.WorldSync.Tick();            // broadcast puzzle-lock unlocks (was a TryUnlock postfix)
         Sync.KeyItemSync.Tick();          // key/tool pickups -> hide for peers + notice
         Hooks.FacingDetours.TryInstall();

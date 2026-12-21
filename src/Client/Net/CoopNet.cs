@@ -499,20 +499,43 @@ namespace IronBlightMP.Net
             Either(w, false);
         }
 
-        public static void SendLevelLoadBegin(string sceneName)
+        // seq: the sender's per-connection counter of LevelLoadBegins (clients number theirs; the host acks the
+        // latest one it processed in PlayerScene, see SceneSync). from: the scene the sender was in.
+        public static void SendLevelLoadBegin(string sceneName, string from, int seq, int exceptPeerId = -1)
         {
             if (!_running || string.IsNullOrEmpty(sceneName)) return;
             var w = new NetDataWriter();
-            w.Put((byte)PacketType.LevelLoadBegin); w.Put(sceneName);
+            w.Put((byte)PacketType.LevelLoadBegin); w.Put(sceneName); w.Put(from ?? ""); w.Put(seq);
+            Deliver(w, true, exceptPeerId);
+        }
+
+        // ack: host to client = the last LevelLoadBegin seq of THAT client the host has processed (0 from a client).
+        public static void SendScene(string sceneName, int ack = 0)
+        {
+            if (!_running || string.IsNullOrEmpty(sceneName)) return;
+            var w = new NetDataWriter();
+            w.Put((byte)PacketType.PlayerScene); w.Put(sceneName); w.Put(ack);
             Either(w, true);
         }
 
-        public static void SendScene(string sceneName)
+        /// <summary>Host: reliable PlayerScene to ONE peer (peerId = the router's transport peer id) with its own ack.</summary>
+        public static void SendSceneTo(int peerId, string sceneName, int ack)
         {
-            if (!_running || string.IsNullOrEmpty(sceneName)) return;
+            if (!_running || !IsHost || string.IsNullOrEmpty(sceneName)) return;
             var w = new NetDataWriter();
-            w.Put((byte)PacketType.PlayerScene); w.Put(sceneName);
-            Either(w, true);
+            w.Put((byte)PacketType.PlayerScene); w.Put(sceneName); w.Put(ack);
+            MessagesSent++;
+            if (_steam) SteamTransport.SendToAll(w.CopyData(), true);   // Steam is single-client today: the one client is every peer
+            else _host?.SendTo(peerId, w, DeliveryMethod.ReliableOrdered);
+        }
+
+        /// <summary>Host: transport peer ids of the connected clients (same ids the PacketRouter passes as peerId).</summary>
+        public static void GetClientPeerIds(System.Collections.Generic.List<int> into)
+        {
+            into.Clear();
+            if (!_running || !IsHost) return;
+            if (_steam) { if (SteamTransport.ClientCount > 0) into.Add(0); }
+            else _host?.GetPeerIds(into);
         }
 
         // sourceKey/exceptPeerId: same relay semantics as SendCasingEjection.

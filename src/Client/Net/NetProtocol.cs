@@ -5,7 +5,7 @@ namespace IronBlightMP.Net
     {
         /// <summary>Connection key — clients must present this to be accepted (also a coarse
         /// version gate: bump it on breaking protocol changes so mismatched builds bounce).</summary>
-        public const string Key = "ironblight-mp/17";
+        public const string Key = "ironblight-mp/18";
 
         /// <summary>Default listen/connect port for direct LiteNetLib connections.</summary>
         public const int DefaultPort = 47600;
@@ -34,7 +34,7 @@ namespace IronBlightMP.Net
         PlayerDowned = 13,      // either → other: local player entered/left the downed state (bool)
         PlayerRevive = 14,      // reviver → downed: "you are revived"
         ItemPickup = 15,        // either → other: a world loot item was taken (ObjectStateSave GUID, sourceKey; host relays except origin)
-        PlayerScene = 16,       // either → other: which scene I'm now in (co-location gating)
+        PlayerScene = 16,       // either → other: scene (string) + ack (int). Host → client: the HOST's authoritative scene (load end, 3 s heartbeat, refusal), sent per peer, ack = last LevelLoadBegin seq of that client the host processed. Client → host: my scene, ack 0
         Cutscene = 17,          // either → other: cutscene play(0)/stop(1) — shared story beats
         PlayerName = 18,        // either → other: sender's display name (Steam name), exchanged at handshake
         PlayerLeave = 19,       // either → other: "I'm leaving" — instant clean-disconnect notice
@@ -52,7 +52,7 @@ namespace IronBlightMP.Net
         LoadRelease = 31,       // host → client: both ready, unfreeze (loadId)
         GameOver = 32,          // host → client: both down in Iron Man mode — no reload
         LoadDeny = 33,          // host → client: can't honour a LoadRequest (reason text)
-        LevelLoadBegin = 35,    // either → other: I just STARTED loading level <scene> — follow now, don't wait for PlayerScene
+        LevelLoadBegin = 35,    // either → other: I just STARTED loading level <scene> (string) from <scene> (string), seq (int, the client's per-connection counter). Host: follow now. Client → host: honoured only when from == the host's scene (in-game transition), else refused and the client is pulled back
         WeaponState = 36,       // either → other: equipped weapon (id, flags, attachment bits, sourceKey); host relays
         FpAnim = 37,            // either → other: FP weapon animator sample (weapon id, sourceKey, per-animator/layer state hash + time); host relays
         InventoryState = 38,    // either → other: 3D inventory state (open/closed, root poses, node diffs, sourceKey); host relays
