@@ -282,6 +282,31 @@ Consolidated 2026-12-18 from older per-subsystem notes.
   ate an unpunched Punch Card without unlocking (host-run = untouched original; it has `punchCardObject` /
   `failurePasswordLines`, so the card likely has to be punched at the "Punch Card Puzzle" machine first). Pressure Control
   was not reachable by `tp`+`lookat` from 1.5 m offsets.
+- **Cassette tapes (Cassette Saves) share the pool as kind 3** (value 0, count = `Player.cassetteCount`, a plain int at
+  +64; field writes + `Player.UpdateCassettes()` for the visuals, never `AddCassette`/`UseCassette`). IDA of
+  `InteractionObject.InteractObject`: case `casette` -> `AddCassette()` (count++), case `tapeRecorder` ->
+  `if (!UseCassette()) "no cassette" message; else ... SaveSystem.SaveGame(false)`; no cassette-mode check in either.
+  A tape aimed when the count grows is a world pickup (`KeyItemPickup`, peers hide it).
+- **Tape-recorder use = a host save.** `Hooks/CassetteDetours.cs` native-detours `Player.UseCassette()` (no params,
+  byte return; its only caller is the recorder branch). Aim tracking did NOT work: `interactGO` is not the recorder by the
+  next tick. A success bumps `KeyItemSync._tapeUses`; the next 10 Hz tick pairs it with the cassette-count drop. Client:
+  sends `KeyPoolDelta(kind 4 "tape save", 0, -1)` instead of a plain -1 (same token/seq/ack path). Host: spends one pool
+  tape; on success queues `SaveDetours.CallSaveGame(false)` (via the detour, so it mirrors) until `SaveSync.CanHostSave()`
+  (30 s cap) and shows "Your teammate saved the game at a tape recorder"; pool empty -> `[tapesave] refused`, no save.
+  The client's own vanilla save still runs into its redirected folder (harmless). The host's own use is plain vanilla.
+  Log tag `[tapesave]`. Bench: `keypool give=3:0`, `take id=<recorder guid>`.
+- **Vanilla v1.08 does not persist held tapes** (game bug): `cassetteCount` is not a `SaveData` field, SaveGame never
+  reads Player+64, and only AddCassette/UseCassette write it. Confirmed 2026-12-21 in plain singleplayer
+  (`IBMP_MODE=off`, recorder save as the only slot): picked-up tapes stay gone, held count loads as 0.
+  Note: vanilla Continue picked an OLDER slot (`savegame_0`) over newer ones there; make the test save the only slot.
+- **Co-op fix: the host save carries the held count.** `SaveSync.HostOnSaveGame` captures `cassetteCount`; the mirror
+  step stamps a top-level `"ibmpCassetteCount": N` into the written file (text insert after `{`, game formatting kept,
+  atomic rewrite) before hashing/mirroring. The game loads it fine (unknown key ignored). `HostBeginLoad` reads it ->
+  `KeyItemSync.SetPendingTapes`; `EndLoading` (host) -> `OnHostLoadEnded` restores it (retries 10 s for the Player)
+  and the pool reconciles clients. Co-op folder only; older saves without the key leave the count alone.
+- Verified on the bench 2026-12-20/21: pickups pool 2/2; client recorder -> host SaveGame + mirror, pool 1/1; host
+  recorder -> 0/0; recorder with 0 tapes -> no save; 3 tapes -> client recorder save (stamped 2) -> reload -> 2/2 on
+  both -> host recorder -> 1/1 (stamped 1); 0 errors, vanilla folder untouched.
 
 ### Pickup absorb (`Sync/PickupAbsorb.cs`)
 - Vanilla: a picked-up world item flies to the player over a fixed ~0.35 s, ease-in-out, ending at a point ~1.2-1.4 m

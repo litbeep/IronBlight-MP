@@ -1237,6 +1237,8 @@ namespace IronBlightMP.Debugging
             Add(typeof(PuzzleKeyHandler.__c__DisplayClass18_0), "_TryUnlockForward_b__0");
             Add(typeof(PuzzleLock), "TryUnlock"); Add(typeof(PuzzleLock), "CanUnlock"); Add(typeof(PuzzleLock), "InteractObject");
             Add(typeof(InventorySlotSelector), "UseCurrentKey");
+            Add(typeof(Player), "AddCassette"); Add(typeof(Player), "UseCassette"); Add(typeof(Player), "UpdateCassettes");
+            Add(typeof(InteractionObject), "InteractObject"); Add(typeof(SaveSystem), "SaveGame");
             return res;
         }
 

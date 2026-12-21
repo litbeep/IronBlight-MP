@@ -409,7 +409,43 @@ namespace IronBlightMP.Sync
         {
             if (Disabled || !CoopNet.IsHost) return;
             _mirrorPending = true; _mirrorSince = Now;
+            _tapesAtSave = -1;
+            try { if (!KeyItemSync.IsDisabled && Player.instance != null) _tapesAtSave = Player.instance.cassetteCount; } catch { }
             Log($"host SaveGame(trigger={isTrigger}) -> will mirror the file once written");
+        }
+
+        private static int _tapesAtSave = -1;
+        private static readonly System.Text.RegularExpressions.Regex TapeKeyRx =
+            new System.Text.RegularExpressions.Regex("\"ibmpCassetteCount\"\\s*:\\s*-?\\d+");
+
+        /// <summary>Stamp the held-tape count into the save text (top-level key), keeping the game's formatting.</summary>
+        private static byte[] StampTapes(byte[] data, int n)
+        {
+            try
+            {
+                string text = System.Text.Encoding.UTF8.GetString(data);
+                string key = "\"ibmpCassetteCount\": " + n;
+                if (TapeKeyRx.IsMatch(text))
+                    text = TapeKeyRx.Replace(text, key, 1);
+                else
+                {
+                    int i = text.IndexOf('{');
+                    if (i < 0) { Warn("stamp tapes: no '{' in the save"); return null; }
+                    text = text.Insert(i + 1, "\n    " + key + ",");
+                }
+                return new System.Text.UTF8Encoding(false).GetBytes(text);
+            }
+            catch (Exception e) { Warn("stamp tapes threw: " + e.Message); return null; }
+        }
+
+        private static int ReadTapes(byte[] data)
+        {
+            try
+            {
+                int v = JsonNode.Parse(data)?["ibmpCassetteCount"]?.GetValue<int>() ?? -1;
+                return v < 0 ? -1 : Math.Min(v, 99);
+            }
+            catch { return -1; }
         }
 
         private static byte[] ReadLatestSave(out string path)
@@ -502,6 +538,7 @@ namespace IronBlightMP.Sync
             var data = ReadLatestSave(out string path);
             if (data == null) { Log("host OnContinue: no valid save file - plain load, nothing to sync"); return; }
             SetHostBlob(data, "load");
+            if (RedirectActive) KeyItemSync.SetPendingTapes(ReadTapes(data));
             bool peer = CoopNet.HasPeer;
             _hId++; _hSince = Now; _hActive = true; _hLocalLoading = true; _hAwaitScene = true; _hSceneAt = 0f;
             _hHostReady = false; _hExpectClient = peer; _hClientReady = !peer;
@@ -919,6 +956,10 @@ namespace IronBlightMP.Sync
         private static bool CanCapture() =>
             RedirectActive && _redirectOk && Player.instance != null && !DownedState.IsDowned && InGameplay() && !IsSaving();
 
+        /// <summary>Host can run SaveGame(false) right now (tape-recorder save for a teammate).</summary>
+        public static bool CanHostSave() =>
+            !Disabled && CoopNet.IsHost && Player.instance != null && !DownedState.IsDowned && InGameplay() && !IsSaving() && !Loading;
+
         private static void BeginCapture(string why, string sha)
         {
             _capStage = 1; _capStart = Now; _capStartUtc = DateTime.UtcNow; _capSha = sha;
@@ -1008,6 +1049,7 @@ namespace IronBlightMP.Sync
             SceneSync.Recheck();
             if (CoopNet.IsClient && !HasAnyProfile()) _capAt = Now + 3f;   // only to create the very first profile
             CutsceneSync.OnLoadEnded(CoopNet.IsHost);   // play the level intro(s) held back during the load
+            if (CoopNet.IsHost) KeyItemSync.OnHostLoadEnded();
         }
 
         private static void ApplyFreeze()
@@ -1130,7 +1172,24 @@ namespace IronBlightMP.Sync
             if (_mirrorPending && now - _mirrorSince > 0.3f && (!IsSaving() || now - _mirrorSince > 10f))
             {
                 _mirrorPending = false;
-                var data = ReadLatestSave(out _);
+                var data = ReadLatestSave(out string savePath);
+                if (RedirectActive && _tapesAtSave >= 0 && data != null)
+                {
+                    var stamped = StampTapes(data, _tapesAtSave);
+                    if (stamped != null)
+                    {
+                        try
+                        {
+                            string tmp = savePath + ".tmp";
+                            File.WriteAllBytes(tmp, stamped);
+                            File.Move(tmp, savePath, true);
+                            data = stamped;
+                            Log($"stamped ibmpCassetteCount={_tapesAtSave} into '{Path.GetFileName(savePath)}'");
+                        }
+                        catch (Exception e) { Warn("write stamped save threw: " + e.Message); }
+                    }
+                }
+                _tapesAtSave = -1;
                 if (data != null && SetHostBlob(data, "autosave") && CoopNet.HasPeer) SendBlobIfNeeded();
             }
             if (_joinPending) JoinTick();

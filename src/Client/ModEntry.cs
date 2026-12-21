@@ -248,6 +248,7 @@ public class ModEntry : MelonMod
         Sync.DownedState.Tick();    // both-down: fade + reload last autosave
         Hooks.SaveDetours.TryInstall(); // native detours: SaveSystem.SaveGame/GetSlotPath/..., MainMenu.OnContinue (save sync)
         Hooks.MenuDetours.TryInstall(); // native detour: MainMenu.OnMainMenu (quit-to-menu -> lobby return)
+        Hooks.CassetteDetours.TryInstall(); // native detour: Player.UseCassette (tape-recorder save -> host save)
         Sync.SaveSync.Tick();       // co-op save mirroring + coordinated load state machine
         Sync.DifficultySync.Tick(); // host: 1 Hz diff/mod broadcast; client: mirror files + enforce Player flags
         UI.MainMenuButton.Tick();

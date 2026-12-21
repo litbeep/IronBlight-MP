@@ -17,15 +17,23 @@ namespace IronBlightMP.Sync
     /// PuzzleKeyHandler.ownedKeyTypes) grows for that kind+value, broadcast the object's GUID. The peer
     /// hides the world object (and its map icon) and shows a notice. Every owned-set change also feeds a
     /// shared pool: the host's own inventory IS the pool (clients send deltas, the host broadcasts
-    /// KeyPoolState, clients reconcile to it).
+    /// KeyPoolState, clients reconcile to it). Cassette tapes (kind 3, Player.cassetteCount) join the pool
+    /// too; a native detour on Player.UseCassette (CassetteDetours) flags a tape spent at a recorder; the matching
+    /// cassette-count drop then makes a client send a kind-4 "tape save" delta, and the host spends a pool
+    /// tape and runs SaveGame(false) for them (deferred until the host can save).
     /// Kill switch: IBMP_NO_KEYITEM_SYNC=1.
     /// </summary>
     internal static class KeyItemSync
     {
         private static readonly bool Disabled =
             Environment.GetEnvironmentVariable("IBMP_NO_KEYITEM_SYNC") == "1";
+        internal static bool IsDisabled => Disabled;
 
         private const float CandidateWindow = 5f;
+
+        private const byte KindDoorKey = 1, KindTool = 2, KindCassette = 3;
+        /// <summary>Delta-only marker (never in Snapshot/state): a tape spent at a recorder -> host saves.</summary>
+        private const byte KindTapeSave = 4;
         private const float WarnInterval = 5f;
 
         // True while we're removing an object because a peer took it.
@@ -41,6 +49,9 @@ namespace IronBlightMP.Sync
 
         private static Dictionary<(byte, int), int> _owned = new Dictionary<(byte, int), int>();
         private static bool _haveBaseline;
+        private static int _tapeUses;   // Player.UseCassette successes not yet matched to a cassette-count drop
+        private static bool _savePending;
+        private static float _saveSince;
         private static IntPtr _lastPlayer, _lastHandler;
         private static string _lastScene;
         private static float _lastWarn = -100f;
@@ -50,7 +61,7 @@ namespace IronBlightMP.Sync
         private static readonly HashSet<string> _removed = new HashSet<string>();
 
         // ---- shared pool state (the host's own owned set is the pool) ----
-        private const int MaxCount = 16;
+        private const int MaxCount = 99;
         private const float BroadcastInterval = 10f;
         private const float AnnounceWindow = 10f;
         private const int MaxPendingDeltas = 256;
@@ -80,6 +91,47 @@ namespace IronBlightMP.Sync
         // gives back what they had is not news, so the "Shared from your team" notice skips it.
         private static readonly HashSet<(byte, int)> _everHeld = new HashSet<(byte, int)>();
 
+        // Held-tape count stamped into the host's save (vanilla never saves it); restored after a host load.
+        private static int _pendingTapes = -1;
+        private static float _pendingTapesUntil;
+
+        internal static void SetPendingTapes(int n)
+        {
+            if (Disabled) return;
+            _pendingTapes = n; _pendingTapesUntil = 0f;
+            MelonLogger.Msg(n >= 0
+                ? $"[keypool] save holds {n} held tape(s); restoring after the load"
+                : "[keypool] no held-tape count in this save");
+        }
+
+        internal static void OnHostLoadEnded()
+        {
+            if (Disabled || _pendingTapes < 0) return;
+            _pendingTapesUntil = UnityEngine.Time.unscaledTime + 10f;
+            TryRestoreTapes();
+        }
+
+        private static void TryRestoreTapes()
+        {
+            if (_pendingTapes < 0 || _pendingTapesUntil == 0f) return;
+            var player = Player.instance;
+            if (player == null)
+            {
+                if (UnityEngine.Time.unscaledTime > _pendingTapesUntil)
+                {
+                    MelonLogger.Warning("[keypool] no Player after the load; giving up restoring held tapes");
+                    _pendingTapes = -1; _pendingTapesUntil = 0f;
+                }
+                return;
+            }
+            int n = _pendingTapes;
+            player.cassetteCount = n;
+            RefreshCassettes(player);
+            MelonLogger.Msg($"[keypool] restored {n} held tape(s) from the save");
+            _pendingTapes = -1; _pendingTapesUntil = 0f;
+            _dirty = true;
+        }
+
         private static int MakeToken()
         {
             int v;
@@ -96,6 +148,7 @@ namespace IronBlightMP.Sync
             _acks.Clear(); _pending.Clear();
             _snapEntries = null; _snapAcks = null; _snapFresh = false;
             _dirty = false; _needReq = false; _lastSentSeq = 0;
+            _savePending = false; _tapeUses = 0;
             _announced.Clear();
         }
 
@@ -126,6 +179,7 @@ namespace IronBlightMP.Sync
                     }
                 }
 
+                if (CoopNet.IsHost) TryRestoreTapes();
                 var player = Player.instance;
                 var handler = PuzzleKeyHandler.instance;
                 if (player == null || handler == null) return;
@@ -147,6 +201,7 @@ namespace IronBlightMP.Sync
                     _owned = snap;
                     _haveBaseline = true;
                     _hasCand = false;
+                    _tapeUses = 0;
                     if (CoopNet.IsHost) _dirty = true;
                     else { _needReq = true; _snapFresh = _snapEntries != null; }
                 }
@@ -162,6 +217,7 @@ namespace IronBlightMP.Sync
                         OnLocalChange(key.Item1, key.Item2, now - before);
                     }
                     _owned = snap;
+                    _tapeUses = 0;   // the detour and the count drop land in the same frame: nothing carries over
                 }
 
                 if (CoopNet.IsHost) HostTick(t, player, handler);
@@ -189,6 +245,7 @@ namespace IronBlightMP.Sync
             byte kind; int value;
             if (io.objectType == InteractionObject.ObjectType.Key) { kind = 1; value = (int)io.doorKey; }
             else if (io.objectType == InteractionObject.ObjectType.puzzleKey) { kind = 2; value = (int)io.puzzleKeyType; }
+            else if (io.objectType == InteractionObject.ObjectType.casette) { kind = KindCassette; value = 0; }
             else return;
 
             string guid = LootSync.GuidOf(io.gameObject);
@@ -224,7 +281,17 @@ namespace IronBlightMP.Sync
                     d.TryGetValue(key, out int c); d[key] = c + 1;
                 }
             }
+            int tapes = player.cassetteCount;
+            if (tapes > 0) d[(KindCassette, 0)] = tapes;
             return d;
+        }
+
+        /// <summary>Player.UseCassette detour: a tape was spent at a tape recorder (main thread).</summary>
+        internal static void OnTapeUsed()
+        {
+            if (Disabled) return;
+            _tapeUses++;
+            MelonLogger.Msg("[tapesave] local tape used at a tape recorder");
         }
 
         /// <summary>The local owned multiset changed by <paramref name="delta"/> (not caused by the pool).</summary>
@@ -235,8 +302,32 @@ namespace IronBlightMP.Sync
             else if (delta < 0)
                 MelonLogger.Msg($"[keypool] local loss {HumanizeKey(kind, value)} x{-delta} -> pool");
 
+            int saves = 0;
+            if (kind == KindCassette && delta < 0)
+            {
+                saves = Math.Min(_tapeUses, -delta);
+                _tapeUses -= saves;
+            }
+            bool recorder = saves > 0;
             if (CoopNet.IsHost) { _dirty = true; return; }
             if (!CoopNet.HasPeer) return;
+            if (recorder)
+            {
+                for (int i = 0; i < saves; i++)
+                {
+                    _seq++;
+                    _lastSentSeq = _seq;
+                    CoopNet.SendKeyPoolDelta(_token, _seq, KindTapeSave, 0, -1);
+                }
+                int rest = -delta - saves;
+                if (rest > 0)
+                {
+                    _seq++;
+                    _lastSentSeq = _seq;
+                    CoopNet.SendKeyPoolDelta(_token, _seq, KindCassette, 0, -rest);
+                }
+                return;
+            }
             _seq++;
             _lastSentSeq = _seq;
             CoopNet.SendKeyPoolDelta(_token, _seq, kind, value, delta);
@@ -267,6 +358,7 @@ namespace IronBlightMP.Sync
             {
                 if (kind == 1) return Enum.IsDefined(typeof(InteractionObject.DoorKey), value);
                 if (kind == 2) return Enum.IsDefined(typeof(PuzzleKey.KeyType), value);
+                if (kind == KindCassette) return value == 0;
             }
             catch { }
             return false;
@@ -276,6 +368,13 @@ namespace IronBlightMP.Sync
         /// no baseline update: callers do both. Returns true if the inventory changed.</summary>
         private static bool ApplyOne(Player player, PuzzleKeyHandler handler, byte kind, int value, bool add)
         {
+            if (kind == KindCassette)
+            {
+                if (add) { player.cassetteCount += 1; return true; }
+                if (player.cassetteCount <= 0) return false;
+                player.cassetteCount -= 1;
+                return true;
+            }
             if (kind == 1)
             {
                 var set = player.collectedKeys;
@@ -301,6 +400,12 @@ namespace IronBlightMP.Sync
             catch (Exception e) { MelonLogger.Warning("[keypool] SetKeyStates threw: " + e.Message); }
         }
 
+        private static void RefreshCassettes(Player player)
+        {
+            try { player.UpdateCassettes(); }
+            catch (Exception e) { MelonLogger.Warning("[keypool] UpdateCassettes threw: " + e.Message); }
+        }
+
         // ---- host side ----
 
         /// <summary>Host: a client's owned set changed.</summary>
@@ -320,14 +425,41 @@ namespace IronBlightMP.Sync
 
         private static void HostTick(float t, Player player, PuzzleKeyHandler handler)
         {
-            bool toolsChanged = false, changed = false;
+            bool toolsChanged = false, changed = false, cassettesChanged = false;
             PurgeOutstanding(t);
+            if (_savePending)
+            {
+                if (SaveSync.CanHostSave())
+                {
+                    _savePending = false;
+                    MelonLogger.Msg("[tapesave] host SaveGame(false) for a teammate's tape");
+                    SaveDetours.CallSaveGame(false);
+                }
+                else if (t - _saveSince > 30f)
+                {
+                    _savePending = false;
+                    MelonLogger.Warning("[tapesave] host could not save within 30 s; dropped");
+                }
+            }
             while (_pending.Count > 0)
             {
                 var d = _pending.Dequeue();
                 _acks.TryGetValue(d.token, out int last);
                 if (d.seq <= last) continue;   // duplicate
                 _acks[d.token] = d.seq;
+                if (d.kind == KindTapeSave)
+                {
+                    if (d.value != 0 || d.delta != -1) continue;
+                    if (ApplyOne(player, handler, KindCassette, 0, false))
+                    {
+                        changed = true; cassettesChanged = true;
+                        RequestHostSave(t);
+                        CoopMessages.Push("Your teammate saved the game at a tape recorder");
+                    }
+                    else MelonLogger.Msg("[tapesave] refused: pool has no tape");
+                    _dirty = true;
+                    continue;
+                }
                 if (!ValidEntry(d.kind, d.value) || d.delta == 0) continue;
                 if (d.kind == 2 && d.delta < 0) ReleaseOutstanding(d.token, d.value, "used");
                 int n = Math.Min(Math.Abs(d.delta), MaxCount);
@@ -337,6 +469,7 @@ namespace IronBlightMP.Sync
                     {
                         changed = true;
                         if (d.kind == 2) toolsChanged = true;
+                        if (d.kind == KindCassette) cassettesChanged = true;
                     }
                     else if (d.kind == 1 || d.delta < 0) break;
                 }
@@ -346,6 +479,7 @@ namespace IronBlightMP.Sync
             if (changed)
             {
                 if (toolsChanged) RefreshTools(handler);
+                if (cassettesChanged) RefreshCassettes(player);
                 _owned = Snapshot(player, handler);   // don't echo what the clients just told us
             }
 
@@ -354,6 +488,12 @@ namespace IronBlightMP.Sync
             _dirty = false;
             _nextBroadcast = t + BroadcastInterval;
             BroadcastState();
+        }
+
+        private static void RequestHostSave(float t)
+        {
+            if (!_savePending) _saveSince = t;
+            _savePending = true;
         }
 
         private static void BroadcastState()
@@ -422,7 +562,7 @@ namespace IronBlightMP.Sync
             var keys = new HashSet<(byte, int)>(have.Keys);
             foreach (var k in _snapEntries.Keys) keys.Add(k);
             var added = new List<(byte, int)>();
-            bool toolsChanged = false;
+            bool toolsChanged = false, cassettesChanged = false;
             foreach (var key in keys)
             {
                 have.TryGetValue(key, out int h);
@@ -434,11 +574,13 @@ namespace IronBlightMP.Sync
                 {
                     if (!ApplyOne(player, handler, key.Item1, key.Item2, add)) break;
                     if (key.Item1 == 2) toolsChanged = true;
+                    if (key.Item1 == KindCassette) cassettesChanged = true;
                 }
                 MelonLogger.Msg($"[keypool] reconcile {(add ? "+" : "-")}{n} {HumanizeKey(key.Item1, key.Item2)}");
                 if (add) added.Add(key);
             }
             if (toolsChanged) RefreshTools(handler);
+            if (cassettesChanged) RefreshCassettes(player);
             _owned = Snapshot(player, handler);   // baseline now includes pool changes: no echo
             if (added.Count > 0) NoticeShared(added);
         }
@@ -682,8 +824,12 @@ namespace IronBlightMP.Sync
                 if (string.IsNullOrEmpty(spec)) continue;
                 var parts = spec.Split(':');
                 if (parts.Length != 2 || !byte.TryParse(parts[0], out byte kind) || !int.TryParse(parts[1], out int value) || !ValidEntry(kind, value))
-                    throw new ArgumentException("expected kind:value (kind 1 door key | 2 tool, value a defined enum value): " + spec);
-                if (ApplyOne(player, handler, kind, value, add) && kind == 2) RefreshTools(handler);
+                    throw new ArgumentException("expected kind:value (kind 1 door key | 2 tool, value a defined enum value | 3 cassette tape, value 0): " + spec);
+                if (ApplyOne(player, handler, kind, value, add))
+                {
+                    if (kind == 2) RefreshTools(handler);
+                    else if (kind == KindCassette) RefreshCassettes(player);
+                }
             }
             var list = new List<Dictionary<string, object>>();
             foreach (var e in Snapshot(player, handler))
@@ -698,6 +844,7 @@ namespace IronBlightMP.Sync
 
         private static string HumanizeKey(byte kind, int value)
         {
+            if (kind == KindCassette || kind == KindTapeSave) return "cassette tape";
             if (kind == 1) return Humanize(((InteractionObject.DoorKey)value).ToString());
             string e = ((PuzzleKey.KeyType)value).ToString();
             // The game's tool names follow PUZZLE_ITEM_<UPPER_SNAKE>_NAME (seen: PUZZLE_ITEM_LOCKPICK_NAME).
