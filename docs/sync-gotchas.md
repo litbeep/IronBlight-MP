@@ -274,7 +274,14 @@ Consolidated 2026-12-18 from older per-subsystem notes.
   (`KeyValPair` fields misread by Il2CppInterop: read key int at +24, flag byte at +28); `lookat at=x,y,z`;
   `IBMP_KEYUSE_ALL_SINGLE=1` arbitrates every key (Dormitory has no single-use lock). Verified 2026-12-20: contested press
   (client granted in ~35 ms and unlocked, host refused), release on use, loud-key renew. Not exercised: client-side deny
-  (needs 3+ players or a stale pool), a real single-use lock.
+  (needs 3+ players or a stale pool).
+- Real single-use locks are all in **Prasnova** (bench `scene name=Prasnova`, then `locks`): Locked Door (MidtownKey),
+  Electric Door (PunchCard), Board Socket (CircuitBoard), Pressure Control (PumpGauge), Workshop Alley Door, Connector
+  Door. Verified 2026-12-20 with real locks: contested press on the Locked Door (client granted, host refused, unlocked on
+  both, pool 0 both), host alone on the Board Socket, client alone on the Workshop Alley Door; 0 errors. The Electric Door
+  ate an unpunched Punch Card without unlocking (host-run = untouched original; it has `punchCardObject` /
+  `failurePasswordLines`, so the card likely has to be punched at the "Punch Card Puzzle" machine first). Pressure Control
+  was not reachable by `tp`+`lookat` from 1.5 m offsets.
 
 ## 3D inventory on the doll — `Sync/InventorySync.cs`, `Sync/DollInventory.cs`
 Visual only: inventories stay per player. While a player has the pack or journal open, peers see a live copy of it
