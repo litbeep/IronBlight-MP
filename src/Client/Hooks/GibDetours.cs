@@ -109,7 +109,7 @@ namespace IronBlightMP.Hooks
         {
             try
             {
-                if (_swapped != null || !CoopNet.IsClient || EnemySync.Alone || Player.instance == null) return;
+                if (DifficultySync.Enforcing || _swapped != null || !CoopNet.IsClient || EnemySync.Alone || Player.instance == null) return;
                 var p = Player.instance;
                 _easy = p.isEasyMode; _hard = p.isHardcoreMode; _swapped = p;
                 p.isEasyMode = (GibSync.HostDifficulty & 1) != 0; p.isHardcoreMode = (GibSync.HostDifficulty & 2) != 0;

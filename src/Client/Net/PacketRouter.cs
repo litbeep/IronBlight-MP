@@ -43,6 +43,7 @@ namespace IronBlightMP.Net
                     log($"got HandshakeAck ('{msg}') — HANDSHAKE COMPLETE");
                     SendMyName(reply);            // tell the client our display name
                     Sync.SceneSync.OnConnected();
+                    Sync.DifficultySync.HostSend();   // host: push difficulty/modifiers before catch-up LoadBegin
                     Sync.SaveSync.HostOnPeerJoined(); // host: push our save + pull the client into our world
                     break;
                 }
@@ -151,6 +152,7 @@ namespace IronBlightMP.Net
                 case PacketType.NpcSettled: Sync.EnemySync.OnSettled(reader); break;
                 case PacketType.NpcStagger: Sync.EnemySync.OnStaggerRequest(reader); break;
                 case PacketType.Gib: Sync.GibSync.OnPacket(reader, peerId, isHost); break;
+                case PacketType.Difficulty: Sync.DifficultySync.OnPacket(reader, isHost); break;
                 case PacketType.DebugSpawnRequest:
                 {
                     float x = reader.GetFloat(), y = reader.GetFloat(), z = reader.GetFloat();

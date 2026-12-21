@@ -446,13 +446,36 @@ at their doll. Kill-switch `IBMP_NO_INVENTORY_SYNC=1`.
 - `IBMP_UI_PROBE=1` dumps every canvas (paths, TMP fonts, persistent onClick targets) to `UserData\ibmp_ui_<scene>.txt`.
   Bench: `coopmenu op=open|close|save|back|start|newgame|click name=<GameObject>|state`.
 
-## Difficulty / modifiers (not implemented)
+## Difficulty / modifiers — `Sync/DifficultySync.cs`
 
-- Difficulty is a bag of `Player.is*Mode` booleans (`isHardcoreMode`, `isRealisticReloadMode`,
-  `isNoRunningWhileReloadingMode`, `isIronManMode`, `isSicknessMode`, `isCassetteMode`, …) + `GameModeSaveData`
-  via `SaveSystem.SaveModifiers`. Enemy scaling needs no sync (host-run), but reload/movement/death rules are
-  client-enforced → push the host's flags one-shot at join, before the world spawns (SkyCoop:
-  `m_ExperienceMode` in `DataStr.SaveSlotSync`, applied in `ForcedCreateSave`).
+- Host-authoritative difficulty and modifier sync (`PacketType.Difficulty = 47`, reliable, protocol `ironblight-mp/14`).
+- **Files:** the host reads `SaveSystem.gameModeSavePath` (`{"gameMode": N}`) and `SaveSystem.modifiersSavePath`
+  (6 bools: `isCassetteMode`, `isRealisticReloadMode`, `isNoRunningWhileReloadingMode`, `isSicknessMode`,
+  `isIronManMode`, `isIronSights`) from its redirected co-op folder with tolerant `System.Text.Json`. Clients write
+  vanilla 4-space indented JSON into their redirected paths only when `SaveSync.RedirectActive && SaveSync.RedirectVerified`,
+  comparing parsed values on disk (not a cache). `gameModifiers.json` is skipped when `hasMods` is false; an unknown
+  `gameMode` (`-1`) is derived from the host's player bits (`easy -> 0`, `hardcore -> 3`, `standart -> 1`, else `2`).
+- **Payload:** `byte ver = 1`, `sbyte gameMode`, `byte modBits`, `bool hasMods`, `bool hasPlayer`, `ushort playerBits`
+  (9 `Player` fields in order: `isEasyMode`, `isStandartMode`, `isHardcoreMode`, `isRealisticReloadMode`,
+  `isNoRunningWhileReloadingMode`, `isIronManMode`, `isSicknessMode`, `isCassetteMode`, `isIronSights`).
+- **When sent:** host calls `DifficultySync.HostSend()` on `HandshakeAck` (before `SaveSync.HostOnPeerJoined()`), at the
+  start of every `SaveSync.SendLoadBegin`, and from a 1 Hz poll in `Tick()` when the snapshot changes (while `HasPeer`).
+- **Enforcement:** client calls `EnsureFiles()` when the redirect verifies (and at 1 Hz in `Tick()`, plus right before
+  coordinated `CallOnContinue` in `SaveSync`). Every frame while `Enforcing` (client, connected, host player bits held),
+  any differing `Player.instance` flag is corrected via plain field writes — never call value-arg game setters
+  (`ApplyGameModeToPlayer`, `SetModifier`, `SetCasetteMode`, `SetDifficulty`). The first sync per `Player` instance
+  pointer logs only; later corrections on the same instance push `CoopMessages.Push("Difficulty is set by the host")`
+  (rate-limited 10 s). Cleared in `CoopNet.ResetMyPlayerId()`.
+- **Gib swap interplay:** `GibDetours.SwapDifficulty` returns early while `DifficultySync.Enforcing` is true; it stays
+  as a fallback before the first host packet or under the kill switch. `DifficultySync.OnPacket` also feeds
+  `GibSync.HostDifficulty` from the host's player bits.
+- **Kill switch:** `IBMP_NO_DIFFICULTY_SYNC=1`.
+- Observed: the game sets `isStandartMode` ~20 s after the scene starts (`0x1F8` -> `0x1FA` with Standard + all
+  modifiers), so the host re-sends once after every load. A changed host packet re-arms the "first apply" state, so a
+  host-side change never shows the client toast. Before this sync the client folder had no `gameMode.json` /
+  `gameModifiers.json` at all and played on game defaults.
+- Bench: `difficulty` reports `flags` (9 bits), `ironManFile` (`SaveSystem.GetIronManMode()`, proves the game parsed our
+  file) and `sync`; `difficulty bits=N` writes all 9 fields (enforcement test), `v=N` easy/hardcore only.
 
 ## Enemy sight of the stand-in body — `PlayerSync.CreateDoll`
 - Enemies' `obstacleMask` (0x0101004B = Default, TransparentFX, Ground, NPC, Door, SoundGoThrough) contains NPC (6), so a doll collider on 6 blocks its own sight line: enemies never saw the client.

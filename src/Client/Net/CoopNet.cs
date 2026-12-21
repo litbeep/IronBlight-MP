@@ -39,7 +39,11 @@ namespace IronBlightMP.Net
         /// <summary>Client: the host said goodbye. Steam gives no other prompt notice, so stop counting it as a peer.</summary>
         internal static void HostLeft() { if (_steam && !_steamHost) SteamTransport.HostLeft(); }
 
-        internal static void ResetMyPlayerId() => MyPlayerId = -1;
+        internal static void ResetMyPlayerId()
+        {
+            MyPlayerId = -1;
+            Sync.DifficultySync.Clear();
+        }
         /// <summary>Host: assigned player id for the peer key PlayerSync uses (LiteNetLib peer.Id; Steam: 0 = the one client, id 1).</summary>
         public static int AssignedPlayerId(int peerKey) => _steam ? 1 : (_host != null ? _host.AssignedIdFor(peerKey) : -1);
 

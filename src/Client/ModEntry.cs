@@ -247,6 +247,7 @@ public class ModEntry : MelonMod
         Sync.DownedState.Tick();    // both-down: fade + reload last autosave
         Hooks.SaveDetours.TryInstall(); // native detours: SaveSystem.SaveGame/GetSlotPath/..., MainMenu.OnContinue (save sync)
         Sync.SaveSync.Tick();       // co-op save mirroring + coordinated load state machine
+        Sync.DifficultySync.Tick(); // host: 1 Hz diff/mod broadcast; client: mirror files + enforce Player flags
         UI.MainMenuButton.Tick();
         UI.LobbyMenu.Tick();
         Sync.GunHandler_TryShoot_Sync.LocalShotTick();  // detect local shots by polling shotCount (was a TryShoot postfix)

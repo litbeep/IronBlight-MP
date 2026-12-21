@@ -770,6 +770,7 @@ namespace IronBlightMP.Sync
                         _cStage = CStage.WaitScene; _cAwaitScene = true; _cSceneAt = 0f;
                         _frozen = true;
                         Log($"calling OnContinue(false) on the merged co-op save");
+                        DifficultySync.EnsureFiles();
                         if (!SaveDetours.CallOnContinue(false, viaDetour: false)) ClientAbort("OnContinue failed", true);
                     }
                     else if (Now - _cBlobSince > BlobWaitSeconds)
@@ -972,6 +973,7 @@ namespace IronBlightMP.Sync
         // ================= packets out =================
         private static void SendLoadBegin(int id, string hash, string scene, bool catchUp)
         {
+            DifficultySync.HostSend();
             var w = new NetDataWriter(); w.Put((byte)PacketType.LoadBegin); w.Put(id); w.Put(hash); w.Put(scene); w.Put(catchUp);
             CoopNet.SendReliable(w);
         }

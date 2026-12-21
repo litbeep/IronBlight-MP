@@ -122,8 +122,16 @@ namespace IronBlightMP.Debugging
         private static Dictionary<string, object> CmdDifficulty(Args args)
         {
             var p = Player.instance;
-            if (args.Has("v")) { int v = (int)args.Float("v", 0f); p.isEasyMode = (v & 1) != 0; p.isHardcoreMode = (v & 2) != 0; }
-            return new Dictionary<string, object> { ["local"] = (int)Sync.GibSync.LocalDifficulty(), ["host"] = (int)Sync.GibSync.HostDifficulty };
+            if (args.Has("v") && p != null) { int v = (int)args.Float("v", 0f); p.isEasyMode = (v & 1) != 0; p.isHardcoreMode = (v & 2) != 0; }
+            if (args.Has("bits") && p != null) Sync.DifficultySync.WritePlayerBits(p, (ushort)(int)args.Float("bits", 0f));
+            return new Dictionary<string, object>
+            {
+                ["local"] = (int)Sync.GibSync.LocalDifficulty(),
+                ["host"] = (int)Sync.GibSync.HostDifficulty,
+                ["flags"] = (int)Sync.DifficultySync.ReadPlayerBits(p),
+                ["ironManFile"] = Sync.SaveSync.IsIronMan(),
+                ["sync"] = Sync.DifficultySync.Describe(),
+            };
         }
 
         private static Dictionary<string, object> CmdHp(Args args)
