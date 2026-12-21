@@ -5,7 +5,7 @@ namespace IronBlightMP.Net
     {
         /// <summary>Connection key — clients must present this to be accepted (also a coarse
         /// version gate: bump it on breaking protocol changes so mismatched builds bounce).</summary>
-        public const string Key = "ironblight-mp/26";
+        public const string Key = "ironblight-mp/27";
 
         /// <summary>Default listen/connect port for direct LiteNetLib connections.</summary>
         public const int DefaultPort = 47600;
@@ -81,5 +81,7 @@ namespace IronBlightMP.Net
         DebrisSnapshot = 62,    // host → one client, reliable, after a catch-up load: settled casings/magazines (chunkIndex, chunkCount, count, then kind, pos, rot each) (Sync/DebrisSnapshot.cs)
         CampaignInfo = 63,      // either -> other: campaign id ("?" = no campaign world)
         CutsceneTime = 34,    // host → client: ~1 Hz cutscene timeline heartbeat (name, idx, elapsed, timeScale) for catch-up/drift correction
+        ElevatorRequest = 64, // client → host: carKey, fromFloorKey, toFloorKey (strings); a departure the host validates (Sync/ElevatorSync.cs)
+        ElevatorState = 65,   // host → client: epoch(int), rev(int), phase(byte 0 departing/1 settled), flags(byte 1 snapshot|2 correction), carKey, floorKey (strings)
     }
 }

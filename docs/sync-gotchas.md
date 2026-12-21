@@ -240,7 +240,7 @@ Consolidated 2026-12-18 from older per-subsystem notes.
 - **`ToggleDoor` on a locked/sealed door only unlocks or rattles** (never opens), and `isOnlyOpen` + open skips the
   toggle. The shim reads the pre-state, runs the original, and broadcasts only if `isAnimating` is set after the call
   (target from the pre-call `isDoorOpen`). Applying `Door` open on a still-locked door calls `UnlockDoor(false)` first.
-- **`PressButton(bool)`** (gate/elevator buttons) is a native detour -> `Kind.Button` (9), no `StateChanged` dedupe
+- **`PressButton(bool)`** (gate buttons; NOT elevator buttons, see Elevators) is a native detour -> `Kind.Button` (9), no `StateChanged` dedupe
   (presses repeat; the game guards the target move itself). Protocol /21.
 - **Identity**: gates, barricades, elevator doors have no `ObjectStateSave`, and many buttons share a PARENT's guid.
   `KeyOf(io)` uses the guid only if that `ObjectStateSave` maps back to this object, else a path key
@@ -551,6 +551,28 @@ at their doll. Kill-switch `IBMP_NO_INVENTORY_SYNC=1`.
   disable local `PlayerCamera` + `PlayerMovement`, free the cursor, and swallow the 24 gameplay
   `CallbackContext` handlers (native-detoured). Vanilla pause logic lives on `MainMenu` (`PauseMenu` is a stub).
 - Opening the pause menu must not hard-skip the peer's cutscene.
+
+## Elevators — `Sync/ElevatorSync.cs`, `Hooks/ElevatorDetours.cs` (key /27, kill-switch `IBMP_NO_ELEVATOR_SYNC=1`)
+- Own channel, not WorldSync: `ElevatorRequest` (64, client->host) / `ElevatorState` (65, host->clients: epoch, rev,
+  phase 0 departing / 1 settled, car key, floor key, flags 1 snapshot / 2 correction). Cars keyed by the car
+  transform's path key, floors by floor transform path key (never button-local indexes).
+- Detect at `StartElevator` (native detour; a departure only if `isElevatorInUse` went false->true and the car
+  tweens). Host press: vanilla move + broadcast. Client press: optimistic vanilla move + request; host validates
+  (`CanDepart`: idle, at `from`, `to` = next stop, powered, doors not animating), moves EXPLICITLY, or sends a
+  correction. Peers never call `StartElevator`; moves are main-thread interpolation with the vanilla ease/duration.
+  No `LeanTween.cancel`; a client vanilla move toward another floor defers the host state until it ends.
+- Riding = parented to the car AND inside its footprint (the car has no colliders of its own -> 1.2 m radius
+  fallback). The game never unparents a player who left the car: before/while any move, a non-rider still parented
+  to the car is re-parented to its home parent (else a far player gets dragged up the shaft, seen after a cutscene
+  teleport). Rider effects (`isElevatorInUse`, `isNoScan`, native `ElevatorShake`) are undone only by their owner.
+- **Exit rule (requirement):** a player never stays inside a car across a disconnect, rejoin or reload. Session
+  end / peer lost: settle (our move snaps, a vanilla move is waited out) then place outside at the game's
+  `Player Top/Bottom Floor` point. Profile capture while inside writes that exit point + `isInElevator=false`.
+  After a load the client waits for the host snapshot (8 s), then steps an occupant out (an in-flight move keeps
+  running). `isInElevator` is a player/position save key (was world: the host's flag reached the client).
+- Snapshots per car go to a client after LoadRelease, on SameScene, and on connect. Prasnova power is a puzzle;
+  bench: `elevator power=1`, `elevator press=1`, `elevators [offsets=1]`. The level-intro cutscene teleports both
+  players ~60-90 s after a bench load: wait it out before staging rides.
 
 ## Saves & loads - `Sync/SaveSync.cs`, `Hooks/SaveDetours.cs`
 - `SaveSystem.saveDirectory`, `saveIndexPath`, `modifiersSavePath`, ... are computed **get-only properties**, not static

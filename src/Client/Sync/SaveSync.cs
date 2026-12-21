@@ -31,14 +31,14 @@ namespace IronBlightMP.Sync
         public static readonly HashSet<string> PlayerExact = new HashSet<string>
         {
             "health", "damageTaken", "damageDealt", "deathCount", "allowSmgAmmo", "intoxicationAmount",
-            "currentSicknessPercent", "collectedKeys", "position", "rotation", "itemNames", "playerAttachments",
+            "currentSicknessPercent", "collectedKeys", "position", "rotation", "isInElevator", "itemNames", "playerAttachments",
             "playerActiveAttachments", "backpackType", "quickSlotGunNames", "ownedPuzzleKeys", "ownedReadables",
             "obtainedCureNames",
         };
         // every *AmmoCountInGun / *AmmoCount field
         public static readonly string[] PlayerSuffixes = { "AmmoCountInGun", "AmmoCount" };
         // Only laid over the host's save when the client's profile was taken in the SAME scene.
-        public static readonly HashSet<string> PositionKeys = new HashSet<string> { "position", "rotation" };
+        public static readonly HashSet<string> PositionKeys = new HashSet<string> { "position", "rotation", "isInElevator" };
 
         public static bool IsPlayerKey(string k)
         {
@@ -783,6 +783,7 @@ namespace IronBlightMP.Sync
                 CoopNet.SendReliable(w);
             }
             Log($"LoadRelease #{_hId} sent");
+            ElevatorSync.OnLoadReleased();
             if (_hLocalLoading) { _hLocalLoading = false; EndLoading("release"); }
             else { WorldSync.NotifySceneLoaded(); SceneSync.Recheck(); }
         }
@@ -869,6 +870,7 @@ namespace IronBlightMP.Sync
             if (Disabled || !CoopNet.IsClient) return;
             if (id != _cId || _cStage == CStage.Idle) { Log($"LoadRelease #{id} (no matching local round) ignored"); return; }
             Log($"LoadRelease #{id} - unfreezing");
+            ElevatorSync.OnLoadReleased();
             ForgetWorldIfMidLoad("released before our scene was committed");
             _cStage = CStage.Idle;
             EndLoading("release");
@@ -1155,6 +1157,8 @@ namespace IronBlightMP.Sync
                         host[kv.Key] = Clone(kv.Value);
                         applied++;
                     }
+                    // isInElevator travels with the position; an older profile without it must not inherit the host's flag
+                    if (ownPos && !profile.ContainsKey("isInElevator")) host["isInElevator"] = false;
                 }
                 Log($"merge: host world '{hostScene}' + own profile ({(profile == null ? "none" : applied + " player keys")}), position from {(ownPos ? "client's own" : "host")}");
                 byte[] merged = System.Text.Encoding.UTF8.GetBytes(host.ToJsonString());
@@ -1191,8 +1195,11 @@ namespace IronBlightMP.Sync
         public static bool CanHostSave() =>
             !Disabled && CoopNet.IsHost && Player.instance != null && !DownedState.IsDowned && InGameplay() && !IsSaving() && !Loading;
 
+        private static ElevatorSync.ProfileFix _capFix;
+
         private static void BeginCapture(string why, string sha)
         {
+            _capFix = ElevatorSync.BeginProfileCapture();   // a rider is saved outside the car
             _capStage = 1; _capStart = Now; _capStartUtc = DateTime.UtcNow; _capSha = sha; _capCampaign = _clientCampaign;
             Log($"capturing own-player profile ({why}) for host save {Short(sha)} (campaign {CShort(_capCampaign)}): SaveGame(false) into the redirected folder");
             if (!SaveDetours.CallSaveGame(false, viaDetour: false)) { _capStage = 0; _capRetryAt = Now + 3f; }
@@ -1233,6 +1240,7 @@ namespace IronBlightMP.Sync
                 var src = JsonNode.Parse(File.ReadAllBytes(path)).AsObject();
                 var prof = new JsonObject();
                 foreach (var kv in src) if (SaveKeys.IsPlayerKey(kv.Key)) prof[kv.Key] = Clone(kv.Value);
+                ElevatorSync.ApplyProfileFix(prof, _capFix); _capFix = default;
                 string scene = src["sceneName"]?.GetValue<string>();
                 prof["_scene"] = scene;
                 prof["_at"] = DateTime.Now.ToString("s");

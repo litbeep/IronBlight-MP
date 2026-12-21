@@ -71,7 +71,7 @@ namespace IronBlightMP.Sync
         // ObjectStateSave found maps back to this very object; otherwise a scene path key
         // "p:scene|name#k/name#k" (k = ordinal among same-NAME siblings, inactive included, so a destroyed
         // unrelated sibling can't shift it). Both peers load the same scene asset, so static objects match.
-        private static string KeyOf(InteractionObject io)
+        internal static string KeyOf(InteractionObject io)
         {
             if (io == null) return null;
             var oss = io.GetComponent<ObjectStateSave>()
@@ -91,7 +91,7 @@ namespace IronBlightMP.Sync
             return PathKeyOf(io.transform);
         }
 
-        private static string PathKeyOf(Transform t)
+        internal static string PathKeyOf(Transform t)
         {
             var scene = t.gameObject.scene;
             var segs = new List<string>();

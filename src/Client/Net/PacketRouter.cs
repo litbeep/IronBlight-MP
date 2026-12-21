@@ -34,7 +34,8 @@ namespace IronBlightMP.Net
         private static bool IsCampaignGated(PacketType t) =>
             t == PacketType.JournalPickup || t == PacketType.JournalSet || t == PacketType.KeyItemPickup || t == PacketType.KeyPoolDelta
             || t == PacketType.KeyPoolReq || t == PacketType.KeyPoolState || t == PacketType.KeyHoldings || t == PacketType.KeyHolders
-            || t == PacketType.KeyDrop || t == PacketType.ItemPickup;   // ItemPickup hides by guid with no scene check
+            || t == PacketType.KeyDrop || t == PacketType.ItemPickup
+            || t == PacketType.ElevatorRequest || t == PacketType.ElevatorState;   // ItemPickup hides by guid with no scene check
 
         private static void Dispatch(PacketType type, int peerId, bool isHost, NetDataReader reader,
                                      Action<NetDataWriter, bool> reply, Action<string> log)
@@ -544,6 +545,8 @@ namespace IronBlightMP.Net
                     if (!isHost) Sync.SaveSync.OnGameOver(why);
                     break;
                 }
+                case PacketType.ElevatorRequest: if (isHost) Sync.ElevatorSync.OnRequest(reader, peerId); break;
+                case PacketType.ElevatorState: if (!isHost) Sync.ElevatorSync.OnState(reader); break;
                 case PacketType.LoadDeny:
                 {
                     string why = reader.GetString();

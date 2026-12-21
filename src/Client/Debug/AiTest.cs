@@ -176,6 +176,8 @@ namespace IronBlightMP.Debugging
             ("objs", "objs [kind=door|item|key|all] [radius=15]  (InteractionObjects near the player: guid, state, item)", CmdObjs),
             ("lookat", "lookat id=<guid> | at=x,y,z  (aim the camera at that InteractionObject)", CmdLookAt),
             ("rva", "rva  (GameAssembly RVAs of the key-use methods, for IDA)", CmdRva),
+            ("elevators", "elevators [offsets=1]  (elevator buttons, cars, floors, doors, ElevatorChildTriggers, player elevator flags)", CmdElevators),
+            ("elevator", "elevator [power=0|1] [press=1]  (elevator sync bench: lights on/off, press the first button natively; returns ElevatorSync state)", CmdElevator),
             ("savegame", "savegame [trigger=0|1]  (SaveSystem.SaveGame through the detour, as the game would)", a => new Dictionary<string, object> { ["called"] = SaveDetours.CallSaveGame(a.Bool("trigger", false)) }),
             ("lastinv", "lastinv [call=1] [slot=N]  (MainMenu.lastLevelName / slotToLoad (slot= sets it); call=1 runs Player.LoadLastSceneInventory())", a => { var r = new Dictionary<string, object>(); try { r["lastLevelName"] = MainMenu.instance?.lastLevelName; if (a.Has("slot")) MainMenu.instance.slotToLoad = a.Int("slot", -1); r["slotToLoad"] = MainMenu.instance?.slotToLoad; r["latestPath"] = SaveSystem.GetLatestValidSavePath(); } catch (Exception e) { r["lastLevelName"] = "err " + e.Message; } if (a.Bool("call", false)) { Player.instance.LoadLastSceneInventory(); r["called"] = true; } return r; }),
             ("keyvis", "keyvis  (Player.collectedKeys and which backpack key objects are shown; refresh=1 calls Player.SetKeys first)", CmdKeyVis),

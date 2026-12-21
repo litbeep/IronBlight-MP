@@ -74,6 +74,14 @@ Harmony patch targets; confirm signatures in ILSpy before patching.
   interaction entry point; most world actions flow through here.
 - `InteractionObject`, `DoorKey`, `PasscodePuzzleLock` (puzzle!), `ItemPlaceTool`.
 - `LevelTransition`, `MapManager` — scene/area transitions (keep players in sync).
+- Elevators (only Prasnova, v1.08): `InteractionObject` with `objectType == elevatorButton` (the button rides inside
+  the car). `InteractObject` -> `UseElevator` (RVA 0x6891D0; waits 4 s via `WaitForDoorsAndUseElevator` if a landing
+  door `isDoorOpen`) -> `StartElevator` (0x686BC0): no-op unless `elevatorLight` enabled (power puzzle) and
+  `!Player.isElevatorInUse`; next floor = (`GetCurrentFloorIndex` nearest + 1) % n; `LeanTween.move(car, floor,
+  max(dist/2.5, 0.75)).setEase(easeInOutSine)`, `Player.ElevatorShake(true)`, `Interaction.isNoScan = true`; the
+  onComplete clears them. Riding = the game parents `Player.instance.transform` to the car and never unparents.
+  `Player.LoadElevatorPosition()` (on load, save `isInElevator` + Prasnova) puts the player at the nearer of
+  `elevatorTopPositionForPlayer`/`elevatorBottomPositionForPlayer` (outside landing points). Not via `PressButton`.
 
 ### Scripted story / pacing (co-op design decisions)
 - `Cutscene`, `CutsceneManager`, `CutsceneAnimSfxPlayer`, `PlayerTalk(Event)` — decide how

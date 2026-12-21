@@ -169,6 +169,9 @@ public class ModEntry : MelonMod
     /// <summary>IBMP_CUTSCENE_GATHER (default on): before replaying a teammate's story cutscene, teleport to them.</summary>
     internal static bool CutsceneGather => Cfg("CUTSCENE_GATHER", "1") != "0";
 
+    /// <summary>IBMP_NO_ELEVATOR_SYNC=1: no elevator detour, no elevator packets, no exit rule.</summary>
+    internal static bool NoElevatorSync => Cfg("NO_ELEVATOR_SYNC", "0") == "1";
+
     /// <summary>IBMP_DOLL_MODEL: `player` (default; clone of the first-person body) | `soldier` (enemy prefab).</summary>
     internal static string DollModel => Cfg("DOLL_MODEL", "player").Trim().ToLowerInvariant();
 
@@ -258,6 +261,7 @@ public class ModEntry : MelonMod
         Sync.CutsceneSync.Tick();         // finish a deferred cutscene PLAY on a just-activated manager
         Sync.SceneSync.Tick();            // host: 3 s authoritative-scene heartbeat
         Sync.WorldSync.Tick();            // broadcast puzzle-lock unlocks (was a TryUnlock postfix)
+        Sync.ElevatorSync.Tick();         // elevator moves, state sync, exit rule
         Sync.JournalSync.Tick();          // journal pages -> shared + notice
         Sync.ChangeLog.Tick();            // host change log: replay to a rejoined client
         Sync.DebrisSnapshot.Tick();       // host casing/mag snapshot: spawn for a rejoined client
@@ -271,6 +275,7 @@ public class ModEntry : MelonMod
         Hooks.GibDetours.TryInstall();
         Hooks.CombatDamageDetours.TryInstall(); // native detours on NPC.TakeDamage + DamageableObject.TakeDamage (ditto)
         Hooks.EnemyAiDetours.TryInstall(); // native detours on NPC.UpdateHeadlessTarget/ZombieRanged/CanSeeTarget (ditto)
+        Hooks.ElevatorDetours.TryInstall(); // native detour on InteractionObject.StartElevator (elevator sync)
         Hooks.WorldStateDetours.TryInstall(); // native detours on InteractionObject.ToggleDoor/UnlockDoor/SetState (ditto)
         Hooks.CutsceneDetours.TryInstall(); // native detours on CutsceneManager.PlayCutscene/StopCurrentCutscene (bool args)
         Hooks.CoopPauseInputBlock.TryInstall(); // native detours on the CallbackContext input handlers (ditto)
@@ -347,6 +352,7 @@ public class ModEntry : MelonMod
         Sync.RangedFallback.Clear();   // forget per-enemy ranged stall timers
         Sync.SaveSync.OnSceneInitialized(sceneName); // coordinated load: scene is up, start the settle timer
         Sync.SceneSync.NotifyLocalScene(sceneName); // tell the peer which scene we're now in
+        Sync.ElevatorSync.OnSceneInit();            // rebuild the elevator index, arm the exit check
         UI.UiProbe.OnScene(sceneName);
         UI.MainMenuButton.OnScene(sceneName);
         UI.LobbyMenu.OnScene(sceneName);

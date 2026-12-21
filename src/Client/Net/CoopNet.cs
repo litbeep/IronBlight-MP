@@ -275,6 +275,7 @@ namespace IronBlightMP.Net
         public static void Stop()
         {
             if (!_running) return;
+            IronBlightMP.Sync.ElevatorSync.OnSessionEnding();   // a rider must end up outside before the session goes
             SendLeave();                 // notify peers before we close…
             _host?.Flush();              // …and force the reliable leave out before the socket tears down
             _client?.Flush();            // (Steam side flushes via CloseConnection linger=true in Stop)
@@ -284,6 +285,7 @@ namespace IronBlightMP.Net
             IronBlightMP.Sync.EnemySync.Shutdown();      // while IsClient still says who we were
             IronBlightMP.Sync.VisualHistory.Clear();
             _running = false; _rejectedSelf = false; _rejectedPeers.Clear(); ClearVerified();
+            _watchHost = false;          // else a same-process rejoin is dropped at once on the previous session's last-packet time
             ResetMyPlayerId();
             IronBlightMP.Sync.NpcRangeTrigger.ClearCaches();
             IronBlightMP.Sync.SaveSync.OnNetStopped();   // restore the real save folder before RemoteKey clears
@@ -711,6 +713,16 @@ namespace IronBlightMP.Net
             foreach (var e in entries) { w.Put(e.Type); w.Put(e.Key ?? ""); w.Put(e.Kind); w.Put(e.State); }
             if (_steam) SteamTransport.SendToAll(w.CopyData(), true);   // Steam is single-client today
             else _host?.SendTo(peerId, w, DeliveryMethod.ReliableOrdered);
+        }
+
+        /// <summary>Client: reliable ElevatorRequest to the host.</summary>
+        internal static void SendElevatorRequest(NetDataWriter w) { if (ClientConnected) ToServer(w, true); }
+
+        /// <summary>Host: reliable ElevatorState to one peer (peerId >= 0) or every client (-1).</summary>
+        internal static void SendElevatorState(NetDataWriter w, int peerId)
+        {
+            if (!_running || !IsHost) return;
+            if (peerId >= 0) SendToPeer(peerId, w); else ToAll(w, true);
         }
 
         /// <summary>Host: reliable pre-built packet to ONE peer (Steam is single-client today).</summary>
