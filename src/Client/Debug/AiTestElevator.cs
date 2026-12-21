@@ -90,6 +90,7 @@ namespace IronBlightMP.Debugging
         {
             if (args.Has("power")) IronBlightMP.Sync.ElevatorSync.BenchPower(args.Bool("power", true));
             if (args.Bool("press", false)) IronBlightMP.Sync.ElevatorSync.BenchPress();
+            if (args.Has("call")) IronBlightMP.Sync.ElevatorSync.BenchCall((int)args.Float("call", 0f));
             return IronBlightMP.Sync.ElevatorSync.Bench();
         }
 

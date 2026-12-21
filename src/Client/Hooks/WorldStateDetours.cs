@@ -127,6 +127,7 @@ namespace IronBlightMP.Hooks
             try
             {
                 io = new InteractionObject(self);
+                if (ElevatorSync.InterceptLandingDoor(io, isNPC != 0, forceClose != 0)) return;
                 locked = io.isLocked; sealedB = io.isSealed; onlyOpen = io.isOnlyOpen; open = io.isDoorOpen;
                 pre = true;
             }

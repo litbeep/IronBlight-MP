@@ -552,26 +552,50 @@ at their doll. Kill-switch `IBMP_NO_INVENTORY_SYNC=1`.
   `CallbackContext` handlers (native-detoured). Vanilla pause logic lives on `MainMenu` (`PauseMenu` is a stub).
 - Opening the pause menu must not hard-skip the peer's cutscene.
 
-## Elevators — `Sync/ElevatorSync.cs`, `Hooks/ElevatorDetours.cs` (key /27, kill-switch `IBMP_NO_ELEVATOR_SYNC=1`)
+## Elevators — `Sync/ElevatorSync.cs`, `Hooks/ElevatorDetours.cs`, `Hooks/WorldStateDetours.cs` (key /28, kill-switch `IBMP_NO_ELEVATOR_SYNC=1`)
 - Own channel, not WorldSync: `ElevatorRequest` (64, client->host) / `ElevatorState` (65, host->clients: epoch, rev,
-  phase 0 departing / 1 settled, car key, floor key, flags 1 snapshot / 2 correction). Cars keyed by the car
+  phase 0 departing / 1 settled, flags 1 snapshot / 2 correction, car key, floor key, from-floor key, elapsed s).
+  **One shared car:** only the host ever starts a ride on its own; a connected client never moves a car locally
+  unless the peers are CONFIRMED apart (`ClientDefers` = running && HasPeer && !SceneSync.Apart; SameScene is still
+  false before the host's scene report, so it must not be the gate). Cars keyed by the car
   transform's path key, floors by floor transform path key (never button-local indexes).
+- **Landing call (requirement):** vanilla has NO landing call panel; the landing `Elevator_Door` (objectType Door,
+  `isElevatorDoor`) opens whatever the car position (onto an 88 m shaft) and auto-closes. In co-op the door's button
+  is the call: `ElevatorSync.InterceptLandingDoor` runs first in the ToggleDoor shim; car settled at that floor ->
+  vanilla open; otherwise the original (and the WorldSync broadcast) is skipped and a player press calls the car
+  (host: `HostDepart`; client: `ElevatorRequest`; car moving / no power -> ignored). The interlock also blocks
+  WorldSync replays and NPC opens while the car is away. Landing doors have no `elevator` reference (only buttons
+  do): find the car by `Doors` membership; door floor = nearest floor by y. Singleplayer stays vanilla.
+- Departures are refused while any landing door is open or animating (host in-car presses too); requests/calls
+  refused only for "doors busy" are queued per car (latest wins) and retried for 5 s.
 - Detect at `StartElevator` (native detour; a departure only if `isElevatorInUse` went false->true and the car
-  tweens). Host press: vanilla move + broadcast. Client press: optimistic vanilla move + request; host validates
-  (`CanDepart`: idle, at `from`, `to` = next stop, powered, doors not animating), moves EXPLICITLY, or sends a
+  tweens). Host press: vanilla move + broadcast. Client press: waits for host state and requests without local
+  movement. Host validates (`CanDepart`: idle, at `from`, any distinct target, powered, doors not busy), moves EXPLICITLY, or sends a
   correction. Peers never call `StartElevator`; moves are main-thread interpolation with the vanilla ease/duration.
   No `LeanTween.cancel`; a client vanilla move toward another floor defers the host state until it ends.
-- Riding = parented to the car AND inside its footprint (the car has no colliders of its own -> 1.2 m radius
-  fallback). The game never unparents a player who left the car: before/while any move, a non-rider still parented
+- Riding = parented to the car AND inside its footprint. **The Prasnova car transform is scaled ~100x (FBX)**:
+  footprint and offsets use car space in METRES (`CarSpace`: rotation only), never `InverseTransformPoint` (that
+  made the 1.2 m fallback radius cover the whole level: a client 7 m away was "boarded" and dragged up the shaft,
+  and every load logged "inside after a load"). Real footprint from colliders ~5 x 5 x 3.8 m. A player standing in
+  the footprint but not parented is boarded (parented) when a move starts. The game never unparents a player who left the car: before/while any move, a non-rider still parented
   to the car is re-parented to its home parent (else a far player gets dragged up the shaft, seen after a cutscene
   teleport). Rider effects (`isElevatorInUse`, `isNoScan`, native `ElevatorShake`) are undone only by their owner.
+- `StanceRiding` (stance bit 3) sends feet in car-relative METRES (`ElevatorSync.ToCar/FromCar`, rotation only). The receiver uses the sole indexed car, or the nearest
+  indexed car to an existing doll if there are several. It interpolates the feet and measures movement in car-local
+  space, then reapplies the position in `LateUpdate` after the car moves.
 - **Exit rule (requirement):** a player never stays inside a car across a disconnect, rejoin or reload. Session
   end / peer lost: settle (our move snaps, a vanilla move is waited out) then place outside at the game's
   `Player Top/Bottom Floor` point. Profile capture while inside writes that exit point + `isInElevator=false`.
   After a load the client waits for the host snapshot (8 s), then steps an occupant out (an in-flight move keeps
   running). `isInElevator` is a player/position save key (was world: the host's flag reached the client).
-- Snapshots per car go to a client after LoadRelease, on SameScene, and on connect. Prasnova power is a puzzle;
-  bench: `elevator power=1`, `elevator press=1`, `elevators [offsets=1]`. The level-intro cutscene teleports both
+- Snapshots per car go to a client after LoadRelease, on SameScene, and on connect. Mid-ride state carries departure
+  floor and elapsed time: the client replays the remainder from the host's origin (even when its freshly loaded car
+  already stands at the destination floor), and a same-destination local move is re-timed to the host (>0.5 s off).
+  Known gap (defended in review): a client rider whose local apart-time ride is still running when the first host
+  state is already "settled" at that floor finishes the physical ride (riders are never teleported).
+  Prasnova power is a puzzle; bench: `elevator power=1`, `elevator press=1`, `elevator call=<floor>` (press that
+  landing door natively), `elevators [offsets=1]` (doorFloors, doorsOpen, queued, dollOffsets, myFeetOffset). Bench
+  `tp` snaps to the navmesh (the car is not on it): stage riders with `tp at=... snap=0`. The level-intro cutscene teleports both
   players ~60-90 s after a bench load: wait it out before staging rides.
 
 ## Saves & loads - `Sync/SaveSync.cs`, `Hooks/SaveDetours.cs`

@@ -19,6 +19,10 @@ namespace IronBlightMP.Sync
         {
             public GameObject Go;
             public Vector3 TargetPos;
+            public Transform RideCar;
+            public Vector3 RideLocal;
+            public Vector3 DollLocal;
+            public bool Riding;
             public float TargetYaw;
             public float TargetPitch;   // look pitch (deg) for aiming the flashlight beam
             public float Pitch;         // smoothed current pitch
@@ -157,6 +161,7 @@ namespace IronBlightMP.Sync
         public const byte StanceCrouch = 1 << 0;
         public const byte StanceSprint = 1 << 1;
         public const byte StanceMoving = 1 << 2;
+        public const byte StanceRiding = 1 << 3;
 
         // Dev only. IBMP_DEMO_WALK=1: broadcast a 3 m circle around our feet (doll walks forward).
         // IBMP_DEMO_WALK=stances: scripted phases (walk, strafes, back, diagonal, crouch, sprint, idle, turn)
@@ -282,6 +287,12 @@ namespace IronBlightMP.Sync
                 if (pm.isMoving) stance |= StanceMoving;
             }
 
+            if (!DemoWalk && ElevatorSync.LocalRideCar(out Transform car))
+            {
+                pos = ElevatorSync.ToCar(car, pos);
+                stance |= StanceRiding;
+            }
+
             if (DemoWalkMode == "stances")
             {
                 DemoStances(pos, ref pos, ref yaw, ref stance);
@@ -305,8 +316,19 @@ namespace IronBlightMP.Sync
             if (SceneSync.Apart) { ClearAvatars(); return; }
 
             var pos = new Vector3(x, y, z);
-            Avatar a;
-            if (!_avatars.TryGetValue(key, out a))
+            _avatars.TryGetValue(key, out var a);
+            bool riding = (stance & StanceRiding) != 0;
+            bool haveNear = a != null && a.Go != null;
+            Transform car = null;
+            Vector3 world = pos;
+            if (riding)
+            {
+                car = ElevatorSync.CarForDoll(haveNear ? a.Go.transform.position : default, haveNear);
+                if (car != null) world = ElevatorSync.FromCar(car, pos);
+                else if (a == null) return;
+            }
+
+            if (a == null)
             {
                 a = new Avatar();
                 a.Go = CreateDoll(key, out a.Animator, out a.IsPlayerModel);
@@ -323,16 +345,32 @@ namespace IronBlightMP.Sync
                     if (c.gameObject.name == "Body") a.BodyCol = c; else if (c.gameObject.name == "Head") a.HeadCol = c;
                 }
                 ReapplyPlayerIgnore(a);
-                a.Go.transform.position = pos;
+                a.Go.transform.position = world;
+                if (riding) a.DollLocal = pos;
                 a.Go.transform.rotation = Quaternion.Euler(0f, yaw, 0f);
                 MelonLogger.Msg($"[sync] spawned remote avatar for peer {key} (hasAnimator={a.Animator != null}, model={(a.IsPlayerModel ? "player" : "soldier")})");
                 MarkSeen(key);   // starts the deferred, name-aware join announcement
             }
             a.LastSeen = Time.time;
-            a.TargetPos = pos;
             a.TargetYaw = yaw;
             a.TargetPitch = pitch;
             a.Stance = stance;
+            if (riding && car == null) return;
+
+            if (riding)
+            {
+                if (haveNear && (!a.Riding || a.RideCar != car))
+                {
+                    Vector3 rendered = a.Go.transform.position;
+                    a.DollLocal = ElevatorSync.InCarFootprint(car, rendered)
+                        ? ElevatorSync.ToCar(car, rendered)
+                        : pos;
+                }
+                a.RideLocal = pos;
+            }
+            a.Riding = riding;
+            a.RideCar = car;
+            a.TargetPos = world;
         }
 
         /// <summary>Detect peers that have gone silent (disconnect or crash) and remove their avatars.
@@ -482,15 +520,37 @@ namespace IronBlightMP.Sync
                 var tr = a.Go.transform;
 
                 if ((WeaponSync.DemoActive || Debugging.DemoInput.NearRx) && DemoNear) DemoPlaceNear(a);
-                Vector3 prevPos = tr.position;
-                tr.position = Vector3.Lerp(tr.position, a.TargetPos, dt * 12f);
+                if (a.Riding && a.RideCar == null)
+                {
+                    a.Riding = false;
+                    a.RideCar = null;
+                    a.TargetPos = tr.position;
+                }
+
+                float moveDist;
+                Vector3 worldDelta;
+                if (a.Riding)
+                {
+                    Vector3 prevLocal = a.DollLocal;
+                    a.DollLocal = Vector3.Lerp(prevLocal, a.RideLocal, dt * 12f);
+                    tr.position = ElevatorSync.FromCar(a.RideCar, a.DollLocal);
+                    Vector3 localDelta = a.DollLocal - prevLocal;
+                    moveDist = localDelta.magnitude;
+                    worldDelta = a.RideCar.rotation * localDelta;
+                }
+                else
+                {
+                    Vector3 prevPos = tr.position;
+                    tr.position = Vector3.Lerp(prevPos, a.TargetPos, dt * 12f);
+                    worldDelta = tr.position - prevPos;
+                    moveDist = worldDelta.magnitude;
+                }
                 tr.rotation = Quaternion.Slerp(tr.rotation, Quaternion.Euler(0f, a.TargetYaw, 0f), dt * 12f);
 
                 // Smooth look pitch and aim the flashlight beam (the body stays upright).
                 a.Pitch = Mathf.LerpAngle(a.Pitch, a.TargetPitch, dt * 12f);
                 FlashlightSync.OrientBeam(a.Go, a.Pitch);
 
-                float moveDist = (tr.position - prevPos).magnitude;
                 float curSpeed = moveDist / dt;
                 a.SmoothSpeed = Mathf.Lerp(a.SmoothSpeed, curSpeed, dt * 8f);
 
@@ -501,7 +561,7 @@ namespace IronBlightMP.Sync
 
                 if (a.Driver != null)
                 {
-                    Vector3 wv = (tr.position - prevPos) / dt;
+                    Vector3 wv = worldDelta / dt;
                     if (DemoStancesRx) DemoStanceRx(tr.eulerAngles.y, ref wv, ref isMovingExplicit, ref isSprinting, ref isCrouch);
                     a.Driver.Update(dt, wv, tr.eulerAngles.y, isMovingExplicit, isSprinting, isCrouch);
                     if (DollStateLog && Time.time - _lastStateLog >= 0.5f)
@@ -575,6 +635,8 @@ namespace IronBlightMP.Sync
             Vector3 pos = cam.transform.position + f * dist; pos.y = feet.y;
             if (float.TryParse(Environment.GetEnvironmentVariable("IBMP_DEMO_RAISE"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float rv)) pos.y += rv;
             float yawFace = cam.transform.eulerAngles.y + 180f;       // facing the camera
+            a.Riding = false;
+            a.RideCar = null;
             a.TargetPos = pos; a.Go.transform.position = pos;
             a.TargetYaw = yawFace + WeaponSync.DemoYaw() - 0f;
         }
@@ -643,6 +705,16 @@ namespace IronBlightMP.Sync
                 // per-avatar try/catch in UpdateAvatars. Mark done so we don't retry/spam every spawn.
                 _eventsNeutralized = true;
                 MelonLogger.Msg("[sync] animation-event neutralize unavailable on this build (harmless; UpdateAvatars guard covers it)");
+            }
+        }
+
+        /// <summary>Reposition riders after the elevator car has moved this frame.</summary>
+        public static void LateGlueRiders()
+        {
+            foreach (var a in _avatars.Values)
+            {
+                if (!a.Riding || a.RideCar == null || a.Go == null) continue;
+                a.Go.transform.position = ElevatorSync.FromCar(a.RideCar, a.DollLocal);
             }
         }
 

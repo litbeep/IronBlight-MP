@@ -74,7 +74,11 @@ Harmony patch targets; confirm signatures in ILSpy before patching.
   interaction entry point; most world actions flow through here.
 - `InteractionObject`, `DoorKey`, `PasscodePuzzleLock` (puzzle!), `ItemPlaceTool`.
 - `LevelTransition`, `MapManager` — scene/area transitions (keep players in sync).
-- Elevators (only Prasnova, v1.08): `InteractionObject` with `objectType == elevatorButton` (the button rides inside
+- Elevators (only Prasnova, v1.08): one car (transform scaled ~100x), 2 floors 88.5 m apart, ONE `elevatorButton`
+  inside the car, 2 landing `Elevator_Door`s (objectType Door, `isElevatorDoor` @473, no `elevator` reference). No
+  landing call panel: a landing door opens regardless of the car position, and 0x6886D0 (door tween end) re-toggles
+  an elevator door that finished opening (auto-close). Co-op turns the landing door into the call + shaft interlock.
+  `InteractionObject` with `objectType == elevatorButton` (the button rides inside
   the car). `InteractObject` -> `UseElevator` (RVA 0x6891D0; waits 4 s via `WaitForDoorsAndUseElevator` if a landing
   door `isDoorOpen`) -> `StartElevator` (0x686BC0): no-op unless `elevatorLight` enabled (power puzzle) and
   `!Player.isElevatorInUse`; next floor = (`GetCurrentFloorIndex` nearest + 1) % n; `LeanTween.move(car, floor,

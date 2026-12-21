@@ -215,6 +215,11 @@ public class ModEntry : MelonMod
     // packet handlers) fire from here, so game interop from handlers is main-thread-safe.
     public override void OnLateUpdate()
     {
+        if (CoopNet.IsRunning)
+        {
+            try { PlayerSync.LateGlueRiders(); }
+            catch (System.Exception e) { MelonLogger.Warning("[sync] LateGlueRiders: " + e.Message); }
+        }
         // After Animator evaluation: player-body dolls re-show the head/arms their clips scale to 0.
         PlayerSync.LateUpdateAvatars();
         Sync.LocalShadowSync.LateTick();
