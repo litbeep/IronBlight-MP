@@ -22,6 +22,11 @@ namespace IronBlightMP.Net
         private static Connection _clientConn;
         private static readonly List<Connection> _connectedClients = new List<Connection>();
         private static readonly HashSet<uint> _acceptedConns = new HashSet<uint>();
+        private struct StatusEvent { public uint Handle, ListenSocket; public ulong SteamId; public int State, RawType, RawSize, RawState; public ulong RawId; public bool Decoded, ListenMatch; }
+        private static readonly List<StatusEvent> _statusEvents = new List<StatusEvent>();
+        private static Connection _activeConn;
+        private static uint _activeHandle, _kickConn;
+        private static ulong _activeSteamId;
         private static bool _running;
 
         private const int MaxMessages = 32;
@@ -56,41 +61,24 @@ namespace IronBlightMP.Net
 
         // Native entry point — invoked by Steam during callback dispatch (see RunCallbacks in Poll).
         // The native SteamNetConnectionStatusChangedCallback_t begins with m_hConn (uint32) at offset 0;
-        // we read that, then query the clean GetConnectionInfo for the current state rather than decoding
-        // the large nested SteamNetConnectionInfo_t by hand.
+        // The callback is decoded from fixed native offsets and queued for main-thread processing.
         private static void NativeOnConnectionStatusChanged(IntPtr pCallback)
         {
             try
             {
                 if (pCallback == IntPtr.Zero) return;
-                uint connId = unchecked((uint)Marshal.ReadInt32(pCallback, 0));
-                Connection conn = connId;   // implicit uint->Connection operator; no il2cpp instance call
-
-                // We deliberately do NOT read ConnectionInfo here: Il2CppInterop cannot marshal the
-                // ref-struct (GetConnectionInfo throws NRE, the managed event throws on the non-blittable
-                // struct). The connection HANDLE at offset 0 is all we need. The first callback for a new
-                // inbound peer is the Connecting transition, so on the host we accept on first sight.
-                if (_isHost)
-                {
-                    if (_acceptedConns.Add(connId))   // Add returns false if we've already seen it
-                    {
-                        var r = SteamNetworkingSockets.Internal.AcceptConnection(conn);
-                        _connectedClients.Add(conn);
-                        MelonLogger.Msg($"[steam] HOST: inbound conn={connId} — AcceptConnection => {r}");
-                        // Welcome: Steam buffers reliable messages sent during connection setup and
-                        // delivers them once the connection reaches Connected.
-                        HostOnConnected(conn);
-                    }
-                }
-                else
-                {
-                    MelonLogger.Msg($"[steam] CLIENT: connection status changed (conn={connId})");
-                }
+                // SteamNetConnectionStatusChangedCallback_t: m_hConn @0; SteamNetConnectionInfo_t m_info @8.
+                // SteamNetworkingIdentity fields inside m_info: m_eType @8, m_cbSize @12, m_steamID64 @16.
+                uint handle = unchecked((uint)Marshal.ReadInt32(pCallback, 0));
+                int type = Marshal.ReadInt32(pCallback, 8), size = Marshal.ReadInt32(pCallback, 12);
+                ulong id = unchecked((ulong)Marshal.ReadInt64(pCallback, 16));
+                uint listen = unchecked((uint)Marshal.ReadInt32(pCallback, 152));
+                int state = Marshal.ReadInt32(pCallback, 184);
+                bool validId = type == 16 && size == 8 && (id >> 56) == 1 && ((id >> 52) & 15) == 1 && (uint)id != 0 && ((id >> 32) & 0xfffff) <= 4;
+                bool validState = state >= -3 && state <= 5;
+                _statusEvents.Add(new StatusEvent { Handle = handle, ListenSocket = listen, SteamId = validId ? id : 0, State = validState ? state : int.MinValue, Decoded = validState && validId, ListenMatch = listen == (uint)_hostSocket, RawType = type, RawSize = size, RawState = state, RawId = id });
             }
-            catch (Exception e)
-            {
-                MelonLogger.Warning("[steam] status cb (conn read from " + pCallback + "): " + e);
-            }
+            catch (Exception e) { MelonLogger.Warning("[steam] status cb (conn read from " + pCallback + "): " + e); }
         }
 
         public static void StartHost()
@@ -98,6 +86,7 @@ namespace IronBlightMP.Net
             EnsureCallbackRegistered();
             _isHost = true;
             _connectedClients.Clear();
+            _activeConn = default; _activeHandle = 0; _activeSteamId = 0; _kickConn = 0; _kickPending = false; _statusEvents.Clear();
 
             // Needs two-account test: Confirm if an empty struct array (size 0) works instead of null
             var emptyOpts = new Il2CppStructArray<NetKeyValue>(0);
@@ -111,6 +100,7 @@ namespace IronBlightMP.Net
         {
             EnsureCallbackRegistered();
             _isHost = false;
+            ClientLost = false;
 
             NetIdentity hostId = default;
             NetIdentity.InternalSetSteamID64(ref hostId, hostSteamId);
@@ -120,37 +110,36 @@ namespace IronBlightMP.Net
             _clientConn = SteamNetworkingSockets.Internal.ConnectP2P(ref hostId, 0, 0, emptyOpts);
             _running = true;
 
-            MelonLogger.Msg($"[steam] CLIENT connecting to host steamId={hostSteamId} via relay…");
+            MelonLogger.Msg($"[steam] CLIENT connecting to host steamId={hostSteamId} via relay… (conn={(uint)_clientConn})");
         }
 
 
         private static bool _kickPending;
         /// <summary>Host: drop the connected client(s) on the next poll (single-client today). Never from inside the receive loop.</summary>
-        public static void KickClients() { if (_isHost) _kickPending = true; }
+        public static void KickClients() { if (_isHost && _activeHandle != 0) { _kickConn = _activeHandle; _kickPending = true; } }
 
         public static void Poll()
         {
             if (!_running) return;
-            if (_kickPending)
-            {
-                _kickPending = false;
-                foreach (var c in _connectedClients)
-                {
-                    uint kid = c;
-                    MelonLogger.Msg($"[steam] kicking connection {kid} (handshake rejected)");
-                    try { SteamNetworkingSockets.Internal.CloseConnection(c, 0, "version mismatch", true); } catch { }
-                }
-                CoopNet.ClearRejectedPeer(0);   // the connection is closed: the single Steam peer id is free again
-                _connectedClients.Clear();   // _acceptedConns keeps the ids so a late status callback does not re-accept
-                IronBlightMP.Sync.KeyItemSync.HostOnPeerLeft(0);
-                IronBlightMP.Sync.PlayerSync.RemovePeer(0);
-            }
-
             // Dispatch queued connection-status changes to our native callback. This is the raw
             // ISteamNetworkingSockets pump — distinct from Facepunch's SteamClient.RunCallbacks (which
             // the game already pumps and which throws on re-entrancy), so calling this ourselves is safe
             // and guarantees our accept/connect callback fires regardless of what the game pumps.
             try { SteamNetworkingSockets.Internal.RunCallbacks(); } catch (Exception e) { MelonLogger.Warning("[steam] RunCallbacks: " + e.Message); }
+            ProcessStatusEvents();
+            if (!_running) return;
+            if (_kickPending)
+            {
+                uint target = _kickConn; _kickPending = false; _kickConn = 0;
+                if (target != 0 && target == _activeHandle)
+                {
+                    Connection c = target;
+                    MelonLogger.Msg($"[steam] kicking connection {target} (handshake rejected)");
+                    try { SteamNetworkingSockets.Internal.CloseConnection(c, 0, "version mismatch", true); } catch { }
+                    RemoveConn(target); _activeHandle = 0; _activeConn = default; _activeSteamId = 0;
+                    DropPeerZeroState("kick");
+                }
+            }
 
             if (_isHost)
             {
@@ -165,10 +154,7 @@ namespace IronBlightMP.Net
                         MelonLogger.Msg($"[steam] connection {cid} dropped — pruning");
                         try { SteamNetworkingSockets.Internal.CloseConnection(c, 0, "dropped", false); } catch { }
                         _connectedClients.RemoveAt(i);
-                        _acceptedConns.Remove(cid);
-                        CoopNet.ClearVerifiedPeer(0);
-                        IronBlightMP.Sync.KeyItemSync.HostOnPeerLeft(0);
-                        IronBlightMP.Sync.PlayerSync.RemovePeer(0); // single remote peer → avatar key 0
+                        if (cid == _activeHandle) { _activeHandle = 0; _activeConn = default; _activeSteamId = 0; DropPeerZeroState("prune"); }
                     }
                 }
             }
@@ -176,12 +162,98 @@ namespace IronBlightMP.Net
             {
                 if (!PumpConnection(_clientConn))
                 {
-                    MelonLogger.Msg("[steam] host connection lost");
-                    IronBlightMP.Sync.PlayerSync.RemovePeer(0);
-                    CoopNet.ResetMyPlayerId(); IronBlightMP.Sync.EnemySync.OnDisconnected();
-                    _running = false;
+                    try { SteamNetworkingSockets.Internal.CloseConnection(_clientConn, 0, "host connection lost", false); } catch { }
+                    _clientConn = default;
+                    ClientConnectionLost();
                 }
             }
+        }
+
+        private static void RemoveConn(uint handle) => _connectedClients.RemoveAll(x => (uint)x == handle);
+
+        private static void DropPeerZeroState(string reason)
+        {
+            CoopNet.ClearRejectedPeer(0);
+            IronBlightMP.Sync.KeyItemSync.HostOnPeerLeft(0);
+            IronBlightMP.Sync.PlayerSync.RemovePeer(0);
+            MelonLogger.Msg($"[steam] peer 0 state cleared ({reason})");
+        }
+
+        private static void ProcessStatusEvents()
+        {
+            if (_statusEvents.Count == 0) return;
+            var events = _statusEvents.ToArray(); _statusEvents.Clear();
+            foreach (var ev in events)
+            {
+                Connection conn = ev.Handle;
+                if (ev.Decoded) MelonLogger.Msg($"[steam] status conn={ev.Handle} state={ev.State} listen-match={ev.ListenMatch} steamId={ev.SteamId}");
+                else MelonLogger.Warning($"[steam] status conn={ev.Handle} NOT decoded (raw: idType={ev.RawType} cb={ev.RawSize} id={ev.RawId} listen={ev.ListenSocket} state={ev.RawState}) - check the callback layout");
+                if (_isHost)
+                {
+                    // Trusted = identity + state decoded AND the listen socket matches ours (proves the layout).
+                    bool trusted = ev.Decoded && ev.ListenMatch;
+                    if (ev.Handle == _activeHandle)
+                    {
+                        if (trusted && _activeSteamId == 0 && ev.SteamId != 0) _activeSteamId = ev.SteamId;
+                        if (trusted && (ev.State == 4 || ev.State == 5))   // untrusted: the negative-receive prune is the fallback
+                        {
+                            MelonLogger.Msg($"[steam] connection {ev.Handle} ended (state {ev.State}) — pruning");
+                            try { SteamNetworkingSockets.Internal.CloseConnection(conn, 0, "closed", false); } catch { }   // Steam keeps the handle until we close it
+                            RemoveConn(ev.Handle); _activeHandle = 0; _activeConn = default; _activeSteamId = 0;
+                            DropPeerZeroState("prune");
+                        }
+                        continue;
+                    }
+                    if (!_acceptedConns.Add(ev.Handle)) continue;
+                    bool stateKnown = ev.State != int.MinValue;
+                    bool layoutValidated = stateKnown && ev.ListenMatch;
+                    if (stateKnown && !ev.ListenMatch && ev.SteamId != 0)
+                    {
+                        MelonLogger.Msg($"[steam] ignoring status for conn={ev.Handle} from an old listen socket");
+                        try { SteamNetworkingSockets.Internal.CloseConnection(conn, 0, "session full", false); } catch { }
+                        continue;
+                    }
+                    if (layoutValidated && ev.State != 1)
+                    {
+                        try { SteamNetworkingSockets.Internal.CloseConnection(conn, 0, "not connecting", false); } catch { }
+                        continue;
+                    }
+                    if (_activeHandle != 0 && !(trusted && ev.State == 1 && ev.SteamId != 0 && ev.SteamId == _activeSteamId))
+                    {
+                        MelonLogger.Msg($"[steam] HOST: refusing conn={ev.Handle} (steamId={ev.SteamId}): a client is already connected");
+                        try { SteamNetworkingSockets.Internal.CloseConnection(conn, 0, "session full", false); } catch { }
+                        continue;
+                    }
+                    if (_activeHandle != 0)
+                    {
+                        var replacement = SteamNetworkingSockets.Internal.AcceptConnection(conn);
+                        if (replacement != Result.OK) { MelonLogger.Msg($"[steam] replacement accept failed: keeping conn={_activeHandle}"); try { SteamNetworkingSockets.Internal.CloseConnection(conn, 0, "replacement accept failed", false); } catch { } continue; }
+                        uint old = _activeHandle; Connection oldConn = _activeConn;
+                        try { SteamNetworkingSockets.Internal.CloseConnection(oldConn, 0, "superseded", false); } catch { }
+                        RemoveConn(old); DropPeerZeroState("supersede");
+                        if (_kickConn == old) { _kickConn = 0; _kickPending = false; }
+                        _activeHandle = ev.Handle; _activeConn = conn; _activeSteamId = ev.SteamId; _connectedClients.Add(conn);   // trusted here
+                        MelonLogger.Msg($"[steam] HOST: conn={ev.Handle} replaces stale conn={old} for the same steamId"); HostOnConnected(conn); continue;
+                    }
+                    if (!layoutValidated) MelonLogger.Warning($"[steam] HOST: status layout not validated for conn={ev.Handle}; admitting first client");
+                    var accepted = SteamNetworkingSockets.Internal.AcceptConnection(conn);
+                    if (accepted != Result.OK) { try { SteamNetworkingSockets.Internal.CloseConnection(conn, 0, "accept failed", false); } catch { } continue; }
+                    _activeHandle = ev.Handle; _activeConn = conn; _activeSteamId = trusted ? ev.SteamId : 0; _connectedClients.Add(conn);
+                    MelonLogger.Msg($"[steam] HOST: inbound conn={ev.Handle} — AcceptConnection => {accepted}"); HostOnConnected(conn);
+                }
+                else if (ev.Decoded && ev.Handle == (uint)_clientConn && (ev.State == 4 || ev.State == 5))   // undecoded: negative-receive fallback
+                {
+                    try { SteamNetworkingSockets.Internal.CloseConnection(_clientConn, 0, "host connection lost", false); } catch { }
+                    _clientConn = default; ClientConnectionLost();
+                }
+            }
+        }
+
+        private static void ClientConnectionLost()
+        {
+            MelonLogger.Msg("[steam] host connection lost");
+            ClientLost = true;   // CoopSession tears the session down even if it never saw the connection up
+            IronBlightMP.Sync.PlayerSync.RemovePeer(0); CoopNet.ResetMyPlayerId(); IronBlightMP.Sync.EnemySync.OnDisconnected(); _running = false;
         }
 
         // Returns false if the connection handle is no longer valid (Steam returns a negative count),
@@ -246,6 +318,7 @@ namespace IronBlightMP.Net
                     }
                     _connectedClients.Clear();
                     _acceptedConns.Clear();
+                    _activeConn = default; _activeHandle = 0; _activeSteamId = 0;
                     try { SteamNetworkingSockets.Internal.CloseListenSocket(_hostSocket); } catch { }
                     _hostSocket = default;
                 }
@@ -261,6 +334,8 @@ namespace IronBlightMP.Net
             }
             finally
             {
+                _statusEvents.Clear(); _kickConn = 0; _kickPending = false;
+                _activeConn = default; _activeHandle = 0; _activeSteamId = 0;
                 _running = false;
             }
         }
@@ -319,6 +394,8 @@ namespace IronBlightMP.Net
             }
         }
 
+        /// <summary>Client: the host connection ended (or never came up) since the last Connect().</summary>
+        public static bool ClientLost { get; private set; }
         public static bool IsRunning => _running;
         public static int ClientCount => _connectedClients.Count;
     }

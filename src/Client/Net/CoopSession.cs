@@ -183,7 +183,7 @@ namespace IronBlightMP.Net
                     _lostPeerAt = -1f;
                     _loggedHostLossInGame = false;
                 }
-                else if (_hadPeer)
+                else if (_hadPeer || CoopNet.ClientTransportLost)   // a Steam connect can fail before any tick saw HasPeer
                 {
                     if (_lostPeerAt < 0f) _lostPeerAt = Now;
                     else if (Now - _lostPeerAt > 5f)

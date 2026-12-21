@@ -74,11 +74,20 @@ Consolidated 2026-12-18 from older per-subsystem notes.
   - Managed events with non-blittable struct params (`OnConnectionStatusChanged`) don't marshal → register
     a raw native fn-pointer via `SteamNetworkingUtils.Internal.SetGlobalConfigValuePtr(201, fnPtr)`; keep
     the delegate in a static field.
-  - In that callback read only the connection handle at offset 0; `GetConnectionInfo` NREs. Build a
+  - In that callback read fields by fixed offset only (see "Single client" below); `GetConnectionInfo` NREs. Build a
     `Connection` via the implicit `uint` operator, not `new Connection()` + setter.
-  - Host accepts on first sight (HashSet-gated `AcceptConnection`); pump
+  - Host admits connections per the single-client rule below (HashSet-gated, so late callbacks are ignored); pump
     `SteamNetworkingSockets.Internal.RunCallbacks()` each frame (not Facepunch `SteamClient.RunCallbacks`,
     which the game pumps and which throws re-entrantly). NetMsg offsets 0/8/184.
+  - **Single client.** Every Steam connection is transport peer 0, so the host admits ONE active connection
+    (the lobby allows 4 members). A 2nd SteamID is refused ("session full"); the SAME SteamID replaces its stale
+    handle (accept new first, then close old + clear peer-0 state, then Welcome). The native callback only enqueues;
+    Poll processes. Fields read by offset from `SteamNetConnectionStatusChangedCallback_t` (Windows pack 8):
+    hConn @0, identity type @8 / cbSize @12 / steamID64 @16, listen socket @152, state @184. Trusted only when the
+    identity is a valid individual SteamID, state is -3..5 and the listen socket equals ours; untrusted events never
+    prune or replace (negative-receive prune is the fallback) and the first client is still admitted (fail open).
+    Undecoded events log a `NOT decoded (raw: …)` warning: if that shows on a live run, the offsets are wrong.
+    Layout is unverified until a two-account test (ConnectP2P to your own SteamID returns handle 0, no callback).
 - **>2 players:** avatars/names are keyed by transport `peerId`, not a global id; `PlayerTransform` isn't
   relayed to third parties. Promote the handshake's `myId` to a host-assigned global id once, shared.
   `EjectionSync`'s `sourceKey` is already forward-compatible.

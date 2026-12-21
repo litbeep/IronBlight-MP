@@ -30,6 +30,8 @@ namespace IronBlightMP.Net
         private static bool _steamHost;    // our Steam role
 
         public static bool IsRunning => _running;
+        /// <summary>Steam client whose host connection ended or failed (HasPeer may never have been true).</summary>
+        public static bool ClientTransportLost => _steam && !_steamHost && SteamTransport.ClientLost;
 
         /// <summary>Player numbering: -1 none, 0 = the host, 1+ = a client's id from Welcome.</summary>
         public const int HostPlayerId = 0;
