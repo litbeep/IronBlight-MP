@@ -194,6 +194,14 @@ namespace IronBlightMP.Net
                     string guid = reader.GetString();
                     byte kind = reader.GetByte();
                     int state = reader.GetInt();
+                    var worldKind = (Sync.WorldSync.Kind)kind;
+                    if (worldKind == Sync.WorldSync.Kind.SwitchReq || worldKind == Sync.WorldSync.Kind.MiscReq)
+                    {
+                        if (isHost) Sync.WorldSync.HandleRequest(peerId, guid, kind);
+                        break;
+                    }
+                    if (isHost && (worldKind == Sync.WorldSync.Kind.PuzzleSwitch || worldKind == Sync.WorldSync.Kind.Misc
+                        || (worldKind >= Sync.WorldSync.Kind.SwitchOwn && worldKind <= Sync.WorldSync.Kind.MiscSet))) break;
                     if (isHost)
                     {   // a client's change: part of the host world now, but not when it comes from another campaign's world
                         if (Sync.SaveSync.CampaignMatch) Sync.ChangeLog.RecordWorld(guid, kind, state, false);

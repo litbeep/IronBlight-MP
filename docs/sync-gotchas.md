@@ -252,6 +252,24 @@ Consolidated 2026-12-18 from older per-subsystem notes.
   and world changes in `Sync/ChangeLog.cs` (recorded in `Broadcast` BEFORE the same-scene gate, so it works with the
   client away; client changes recorded in the router) and replays them after the catch-up load (see Saves & loads).
 
+### Switches and misc toggles (`Kind.PuzzleSwitch`, `Kind.Misc`; key /29)
+- **The host runs every press, in one order.** The prefix on `NextPuzzleSwitchState` / `MiscInteraction` turns a client press into a
+  request (`SwitchReq` / `MiscReq`, original skipped); the host runs it and sends the outcome. The press sound is played before, in
+  `InteractObject`; the switch moves one round trip later. No dedupe and no grace window: only a real press calls these two.
+  Both sides run the same presses in the same order, so puzzle checks and resets match without being sent.
+- The outcome ALIGNS the receiver, then runs one real press: a switch gets the target index (`-1` when `maxStates <= 1`), a misc
+  the mask of its objects before the press (bit 0 misc object, 1..29 others) + bit 30 "this press interrupted the timer".
+- **Asleep switches**: some puzzles are switched off until a story step (Prasnova: elevator, water pump). `Awake` stores
+  `defaultState = currentState`, so never step one before it woke. Steps wait in `WorldSync._presses`, and a waiting step also holds back
+  later steps of the same puzzle. If only the host's copy sleeps, the client gets `SwitchOwn` and runs it unsuppressed, so an
+  `UnlockDoor` it causes still reaches the host.
+- **Saves hold neither switch states nor misc on/off.** `ChangeLog` keeps them in a baseline (one entry per object) that a host save does
+  not trim; switch states are captured when SaveGame runs. Replayed as `SwitchSet` / `MiscSet` WITHOUT events: `UnlockByLoadGame` does not set
+  `SequentialPuzzleLock.hasSolved`, so an event could solve the puzzle twice. Cleared on a real scene load (`OnWorldReset`).
+- A client request forces the host's two power flags (generator/pump changes made while apart are not replayed, so the host's may be stale).
+- Not covered: `Generator` / `Pump` entries are still trimmed by a host save although the save doesn't hold those flags either (code, not
+  tested); the pressure gauge and hold timer run on each side; preset progress from before the last save is lost on a rejoin.
+
 ## Loot — `Sync/LootSync.cs`
 
 - Backpack inventories are per-player (door keys and single-use key items have ONE owner each; reusable tools and tapes are a shared pool, below); only **world loot** syncs (pickup → `ItemPickup` GUID → peer deactivates).

@@ -367,6 +367,14 @@ namespace IronBlightMP.Net
             Either(w, true);
         }
 
+        public static void SendObjectStateTo(int peerId, string guid, byte kind, int state)
+        {
+            if (!_running || !IsHost || string.IsNullOrEmpty(guid)) return;
+            var w = new NetDataWriter();
+            w.Put((byte)PacketType.ObjectState); w.Put(guid); w.Put(kind); w.Put(state);
+            SendToPeer(peerId, w);
+        }
+
         /// <summary>Host: one batched enemy snapshot (unreliable; the transport may reorder it, the receiver drops stale ones).</summary>
         public static void SendNpcSnapshot(NetDataWriter w)
         {

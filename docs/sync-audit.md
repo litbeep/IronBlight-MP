@@ -1,4 +1,4 @@
-# Sync audit (2026-12-21, game v1.08, protocol /28)
+# Sync audit (2026-12-21, game v1.08, protocol /28; gap 2 fixed in /29)
 
 What the game keeps as state, compared with what the mod sends. Evidence: **bench** = seen on two instances,
 **code** = read from the mod and the decompiled game, not yet run. Object counts come from the bench `census` command
@@ -14,7 +14,7 @@ What the game keeps as state, compared with what the mod sends. Evidence: **benc
    - The client's progress is lost on the next host save/load (host world wins).
    - Must stay local: talk lines, look-at, move/teleport player, hand shake. World parts (`objectActivate`, `doorBreakState`,
      `destructible`, `alertAll`) should run on both; `loadLevel` belongs to scene sync.
-2. **Repeated presses of a switch are dropped** - bench. `WorldSync` sends `PuzzleSwitch` and `Misc` with state 0 through the
+2. **FIXED in /29** (sync-gotchas "Switches and misc toggles"). **Repeated presses of a switch are dropped** - bench. `WorldSync` sends `PuzzleSwitch` and `Misc` with state 0 through the
    unchanged-state dedupe, so only the first press per object is sent. Elevator Switches Puzzle, one switch pressed 3 times:
    host 1111, client 1121. `Misc` (214 toggles in Prasnova) has the same path (code). `ChangeLog` gets the same dedupe flag.
    Send the resulting `currentState` / on-off instead of "next".
@@ -31,7 +31,7 @@ What the game keeps as state, compared with what the mod sends. Evidence: **benc
 ## Decide, then maybe sync
 - **Endings**: `MultipleEndingObjectManager` reads the obtained cures from each player's own save, so two players can see
   different endings.
-- **Pressure puzzle**: valve turns are sent (gap 2 applies), but each side runs its own gauge and hold timer (code).
+- **Pressure puzzle**: every valve turn is sent (since /29), but each side runs its own gauge and hold timer (code).
 
 ## Fine as local
 Area streaming (`TriggerObjectActivator`, 1007 in Prasnova), tutorial hints, thunder flicker, rats and crows.

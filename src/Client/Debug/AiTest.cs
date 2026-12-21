@@ -177,6 +177,8 @@ namespace IronBlightMP.Debugging
             ("lookat", "lookat id=<guid> | at=x,y,z  (aim the camera at that InteractionObject)", CmdLookAt),
             ("rva", "rva  (GameAssembly RVAs of the key-use methods, for IDA)", CmdRva),
             ("elevators", "elevators [offsets=1]  (elevator buttons, cars, floors, doors, ElevatorChildTriggers, player elevator flags)", CmdElevators),
+            ("switches", "switches [type=puzzleSwitch|misc] [key=<key>] [radius=N]  (switches and misc toggles: state, objects, timer; sequential puzzle locks)", CmdSwitches),
+            ("press", "press key=<key from switches> [n=1] [wake=1]  (wake: activate its parents first; InteractObject natively, the player's own press path)", CmdPress),
             ("symdump", "symdump path=<file>  (every game method RVA + field offset, for IDA)", CmdSymDump),
             ("census", "census  (stateful objects in this scene that the mod has no hook on: triggers, puzzles, breakables)", CmdCensus),
             ("elevator", "elevator [power=0|1] [press=1]  (elevator sync bench: lights on/off, press the first button natively; returns ElevatorSync state)", CmdElevator),
@@ -1391,6 +1393,12 @@ namespace IronBlightMP.Debugging
         private static Dictionary<string, object> CmdTake(Args args)
         {
             var io = FindIo(args.ReqStr("id"));
+            CallInteractObject(io);
+            return new Dictionary<string, object> { ["name"] = io.name, ["type"] = io.objectType.ToString(), ["activeAfter"] = io.gameObject.activeInHierarchy };
+        }
+
+        private static void CallInteractObject(InteractionObject io)
+        {
             if (_interactObjectFn == null)
             {
                 var p = NativeHooks.ResolveNative(typeof(InteractionObject), nameof(InteractionObject.InteractObject),
@@ -1402,7 +1410,6 @@ namespace IronBlightMP.Debugging
             var it = Interaction.instance;
             if (it != null) it.interactGO = io.gameObject;
             _interactObjectFn(io.Pointer, 0, 0, IntPtr.Zero);
-            return new Dictionary<string, object> { ["name"] = io.name, ["type"] = io.objectType.ToString(), ["activeAfter"] = io.gameObject.activeInHierarchy };
         }
 
         private static Dictionary<string, object> CmdInteract(Args args)

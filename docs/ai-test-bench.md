@@ -76,3 +76,5 @@ each, `-Priority BelowNormal`, `-Prefer slow|fast`. `-FpsCap 0` turns all of it 
 
 ## Extra bench commands (sync/review work)
 `pdmg amount= sick= flags=` (host: send a fake enemy PlayerDamage packet to the client; flags 1 die-check, 2 enemy, 4 clamp), `netstop` / `netconnect` (drop and rejoin), `scenes`, `nofollow on=0|1` (stop SceneSync auto-follow, needed to test Apart), `npc` field `animAttack`, `fpscap` replies with the applied values. `netstats` now counts from node start (LiteNetLib statistics are enabled in the constructor; before, the first call enabled them and read 0). Live host/client diff: `scratchpad` scripts compare `npcs` of both peers (dead, alert, health, target, position).
+
+`switches [type=puzzleSwitch|misc] [key=] [radius=]` lists every switch and misc toggle (state, objects, timer) and the sequential puzzle locks; `press key=<key> [n=1] [wake=1]` presses one through `InteractObject` (`wake=1` first switches its parents on, on that peer only; `n=0 wake=1` only wakes it). Under `netsim`, wait for the last answer before counting. `savegame` keeps solved puzzles in the bench save, so a later run may start with the elevator puzzle solved.

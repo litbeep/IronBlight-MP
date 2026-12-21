@@ -31,16 +31,22 @@ namespace IronBlightMP.Sync
             public string Key;
             public byte Kind;
             public int State;
+            public bool Pending;
         }
 
         private static readonly List<Entry> _log = new List<Entry>();
         private static readonly Dictionary<string, int> _recLast = new Dictionary<string, int>();
+        private static readonly Dictionary<string, Entry> _baseline = new Dictionary<string, Entry>();
+        private static readonly Dictionary<string, Entry> _switchesAtSave = new Dictionary<string, Entry>();
+        private static readonly HashSet<Entry> _coveredSwitches = new HashSet<Entry>();
+        private static float _switchSaveAt = -1f;
         private static bool _capWarned;
 
         // client
         private static List<Entry> _pending;
         private static float _pendingAt;
         private static string _lastResult = "none";
+        internal static bool ReplayPending => _pending != null;
 
         // ---- record (host only, never throws) ----
 
@@ -69,6 +75,68 @@ namespace IronBlightMP.Sync
             catch (Exception e) { MelonLogger.Warning("[replay] record world threw: " + e.Message); }
         }
 
+        internal static Entry RecordSwitch(string key, int target, bool pending)
+        {
+            if (Disabled || !CoopNet.IsRunning || !CoopNet.IsHost || target < 0) return null;
+            var e = new Entry
+            {
+                T = Time.realtimeSinceStartup, Type = TypeWorld, Key = key,
+                Kind = (byte)WorldSync.Kind.PuzzleSwitch, State = target, Pending = pending
+            };
+            Add(e);
+            return e;
+        }
+
+        internal static void FinishSwitch(Entry e)
+        {
+            if (e != null) e.Pending = false;
+        }
+
+        internal static void DropSwitch(Entry e)
+        {
+            if (e != null) _log.Remove(e);
+        }
+
+        internal static void RecordMisc(string key, int restingMask)
+        {
+            if (Disabled || !CoopNet.IsRunning || !CoopNet.IsHost) return;
+            _baseline[key] = new Entry
+            {
+                Type = TypeWorld, Key = key, Kind = (byte)WorldSync.Kind.MiscSet, State = restingMask
+            };
+        }
+
+        internal static void CaptureSwitchesAtSave(float t)
+        {
+            if (Disabled || !CoopNet.IsRunning || !CoopNet.IsHost) return;
+            _switchSaveAt = t;
+            _switchesAtSave.Clear();
+            _coveredSwitches.Clear();
+            var keys = new HashSet<string>();
+            foreach (var e in _baseline.Values)
+                if (e.Kind == (byte)WorldSync.Kind.SwitchSet) keys.Add(e.Key);
+            foreach (var e in _log)
+                if (e.Kind == (byte)WorldSync.Kind.PuzzleSwitch && e.Type == TypeWorld) keys.Add(e.Key);
+
+            foreach (var key in keys)
+            {
+                try
+                {
+                    var io = WorldSync.FindIo(key, includeInactive: true);
+                    if (io == null) continue;
+                    _switchesAtSave[key] = new Entry
+                    {
+                        Type = TypeWorld, Key = key, Kind = (byte)WorldSync.Kind.SwitchSet, State = io.currentState
+                    };
+                }
+                catch (Exception e) { MelonLogger.Warning($"[replay] capture switch on {key} threw: {e.Message}"); }
+            }
+            // A queued step is still needed even if it was sent before SaveGame.
+            foreach (var e in _log)
+                if (e.Type == TypeWorld && e.Kind == (byte)WorldSync.Kind.PuzzleSwitch && !e.Pending
+                    && _switchesAtSave.ContainsKey(e.Key)) _coveredSwitches.Add(e);
+        }
+
         private static void Add(Entry e)
         {
             _log.Add(e);
@@ -82,16 +150,34 @@ namespace IronBlightMP.Sync
         /// <summary>A scene (re)load restores state: forget the record-side dedupe.</summary>
         internal static void OnSceneLoaded() => _recLast.Clear();
 
+        /// <summary>A scene was really loaded (not just a released load round): its switches and toggles are at their defaults
+        /// again, since the save doesn't hold them. Also drops a capture of the scene we just left.</summary>
+        internal static void OnWorldReset()
+        {
+            _baseline.Clear(); _switchesAtSave.Clear(); _coveredSwitches.Clear(); _switchSaveAt = -1f;
+            _log.RemoveAll(e => e.Type == TypeWorld && e.Kind == (byte)WorldSync.Kind.PuzzleSwitch);
+        }
+
         internal static void Clear()
         {
             if (_log.Count > 0) MelonLogger.Msg($"[replay] change log cleared ({_log.Count} entries)");
             _log.Clear(); _recLast.Clear(); _capWarned = false;
+            _baseline.Clear(); _switchesAtSave.Clear(); _coveredSwitches.Clear(); _switchSaveAt = -1f;
         }
 
         /// <summary>The host saved at realtime t: entries before it are in the new blob.</summary>
         internal static void TrimBefore(float t)
         {
-            int n = _log.RemoveAll(e => e.T < t);
+            bool captured = _switchSaveAt == t;
+            if (captured)
+            {
+                foreach (var e in _switchesAtSave) _baseline[e.Key] = e.Value;
+                _switchesAtSave.Clear();
+                _switchSaveAt = -1f;
+            }
+            int n = _log.RemoveAll(e => e.Type == TypeWorld && e.Kind == (byte)WorldSync.Kind.PuzzleSwitch
+                ? captured && _coveredSwitches.Contains(e) : e.T < t);
+            if (captured) _coveredSwitches.Clear();
             if (n > 0) MelonLogger.Msg($"[replay] trimmed {n} entries covered by the host save ({_log.Count} left)");
         }
 
@@ -102,9 +188,11 @@ namespace IronBlightMP.Sync
             if (Disabled) return;
             try
             {
-                if (_log.Count == 0) { MelonLogger.Msg("[replay] nothing to replay"); return; }
-                CoopNet.SendWorldReplay(peerId, new List<Entry>(_log));
-                MelonLogger.Msg($"[replay] sent {_log.Count} changes to peer {peerId}");
+                if (_baseline.Count == 0 && _log.Count == 0) { MelonLogger.Msg("[replay] nothing to replay"); return; }
+                var entries = new List<Entry>(_baseline.Values);
+                entries.AddRange(_log);
+                CoopNet.SendWorldReplay(peerId, entries);
+                MelonLogger.Msg($"[replay] sent {entries.Count} changes to peer {peerId}");
             }
             catch (Exception e) { MelonLogger.Warning("[replay] send threw: " + e.Message); }
         }
@@ -127,6 +215,14 @@ namespace IronBlightMP.Sync
             catch (Exception e) { MelonLogger.Warning("[replay] receive threw: " + e.Message); }
         }
 
+        /// <summary>Client: a new load round starts, so a replay still waiting belongs to the world being replaced.</summary>
+        internal static void DropPendingReplay()
+        {
+            if (_pending == null) return;
+            MelonLogger.Msg($"[replay] dropped {_pending.Count} waiting changes: a new load started");
+            _pending = null;
+        }
+
         /// <summary>The catch-up load is over and the world is ours to modify (also gates VisualHistory's replay).</summary>
         internal static bool WorldSettled =>
             !SaveSync.Loading && !SceneSync.LoadingLocally && SceneSync.SameScene && !WorldSync.InGraceNow;
@@ -135,7 +231,8 @@ namespace IronBlightMP.Sync
         {
             if (!CoopNet.IsRunning)
             {
-                if (_log.Count > 0 || _pending != null || _recLast.Count > 0) { _log.Clear(); _recLast.Clear(); _pending = null; _capWarned = false; }
+                if (_log.Count > 0 || _baseline.Count > 0 || _switchSaveAt >= 0f || _recLast.Count > 0) Clear();
+                _pending = null;
                 return;
             }
             if (_pending == null) return;
@@ -176,7 +273,7 @@ namespace IronBlightMP.Sync
                     }
                     else
                     {
-                        WorldSync.ApplyRemote(e.Key, e.Kind, e.State);
+                        WorldSync.ApplyRemote(e.Key, e.Kind, e.State, replay: true);
                         world++;
                     }
                 }
@@ -221,6 +318,7 @@ namespace IronBlightMP.Sync
             if (CoopNet.IsHost)
             {
                 d["entries"] = _log.Count;
+                d["baseline"] = _baseline.Count;
                 var last = new List<string>();
                 for (int i = Math.Max(0, _log.Count - 10); i < _log.Count; i++)
                 {

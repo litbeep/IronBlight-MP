@@ -22,7 +22,7 @@ namespace IronBlightMP.Sync
 {
     internal static class WorldSync
     {
-        private enum Kind : byte
+        internal enum Kind : byte
         {
             Door = 0,       // state = isDoorOpen (0/1)
             Unlock = 1,     // state unused
@@ -30,14 +30,35 @@ namespace IronBlightMP.Sync
             Generator = 3,  // state = active (0/1)
             Pump = 4,       // state unused
             Seal = 5,       // state unused — the sealed "bar" moved away (SetTargetAsTransform)
-            Misc = 6,       // state unused — MiscInteraction
-            PuzzleSwitch = 7, // state unused — NextPuzzleSwitchState
+            Misc = 6,       // state = pre-press mask + timer bit
+            PuzzleSwitch = 7, // state = target index (-1 for a plain step)
             PuzzleUnlock = 8, // state unused — a PuzzleLock was unlocked with a key (e.g. blowtorch bar)
             Button = 9,     // state unused — PressButton (gate/elevator buttons; presses repeat, so no dedupe)
+            // Switches and misc toggles: the host runs every press, in one order (docs/sync-gotchas.md "Switches")
+            SwitchReq = 10, // client → host: I pressed it, run it (state unused)
+            MiscReq = 11,
+            SwitchOwn = 12, // host → pressing client: my copy is asleep, run it yourself with full effects (state as PuzzleSwitch)
+            MiscOwn = 13,   // same, when the host can't find the object (-1)
+            SwitchSet = 14, // replay only: resting index, applied without events
+            MiscSet = 15,   // replay only: resting mask, applied without events
         }
 
         // True while applying a received change, so our own Postfixes don't rebroadcast it.
         internal static bool Suppress;
+        private static bool _executing;
+        private const int PlainStep = -1, MiscTimer = 1 << 30;
+
+        private sealed class Press
+        {
+            public InteractionObject Io;
+            public Kind Kind;
+            public int State;
+            public string Group;
+            public ChangeLog.Entry Recorded;
+        }
+
+        private static readonly List<Press> _presses = new List<Press>();
+        private static int _replayPresses;
 
         // Grace window after a scene load during which we ignore state changes (they're the game
         // restoring the save, not player interactions).
@@ -168,8 +189,8 @@ namespace IronBlightMP.Sync
             return cur != null ? cur.GetComponent<InteractionObject>() : null;
         }
 
-        private static InteractionObject FindIo(string key) =>
-            key.StartsWith("p:") ? FindByPath(key) : FindByGuid(key);
+        internal static InteractionObject FindIo(string key, bool includeInactive = false) =>
+            key.StartsWith("p:") ? FindByPath(key) : FindByGuid(key, includeInactive);
 
         // Last state we broadcast (or applied) per object+kind. The game re-calls state methods
         // like ToggleDoor periodically (auto-close/obstacle re-checks) with an UNCHANGED state; without
@@ -256,15 +277,168 @@ namespace IronBlightMP.Sync
         [HarmonyPatch(typeof(InteractionObject), nameof(InteractionObject.MiscInteraction))]
         private static class MiscPatch
         {
-            private static void Prefix(InteractionObject __instance) =>
-                Broadcast(__instance, Kind.Misc, 0);
+            private static bool Prefix(InteractionObject __instance)
+            {
+                if (_executing || Suppress || !CoopNet.IsRunning || !InLocalScene(__instance) || SceneSync.LoadingLocally || SaveSync.LoadInFlight)
+                    return true;
+                string key = KeyOf(__instance);
+                if (string.IsNullOrEmpty(key)) return true;
+                if (!CoopNet.IsHost) return RequestPress(key, Kind.MiscReq);
+
+                bool timer = __instance.miscTween != null;
+                if (timer && !__instance.isInterruptable) return true;
+                int mask = MiscMask(__instance), bits = MiscToggleBits(__instance);
+                // A timed start ends where it began, and a pure effect (no objects) leaves nothing to restore.
+                if (bits != 0 && (timer || __instance.isOnOff || __instance.miscInteractionDuration <= 0f))
+                    ChangeLog.RecordMisc(key, timer ? 0 : mask ^ bits);
+                SendOutcome(key, Kind.Misc, timer ? mask | MiscTimer : mask);
+                return true;
+            }
         }
 
         [HarmonyPatch(typeof(InteractionObject), nameof(InteractionObject.NextPuzzleSwitchState))]
         private static class PuzzleSwitchPatch
         {
-            private static void Prefix(InteractionObject __instance) =>
-                Broadcast(__instance, Kind.PuzzleSwitch, 0);
+            private static bool Prefix(InteractionObject __instance)
+            {
+                if (_executing || Suppress || !CoopNet.IsRunning || !InLocalScene(__instance) || SceneSync.LoadingLocally || SaveSync.LoadInFlight)
+                    return true;
+                string key = KeyOf(__instance);
+                if (string.IsNullOrEmpty(key)) return true;
+                if (!__instance.isGeneratorActive || !__instance.isPumpGaugeActive) return true;   // no power: vanilla only says so
+                if (!CoopNet.IsHost) return RequestPress(key, Kind.SwitchReq);
+
+                string group = PuzzleGroup(__instance, key);
+                bool wait = SwitchMustWait(__instance, group);
+                int target = NextTarget(__instance);
+                var recorded = ChangeLog.RecordSwitch(key, target, wait);
+                if (wait)
+                    _presses.Add(new Press { Io = __instance, Kind = Kind.PuzzleSwitch, State = target, Group = group, Recorded = recorded });
+                SendOutcome(key, Kind.PuzzleSwitch, target);
+                return !wait;
+            }
+        }
+
+        private static bool RequestPress(string key, Kind kind)
+        {
+            if (!CoopNet.HasPeer || OutOfScene) return true;
+            CoopNet.SendObjectState(key, (byte)kind, 0);
+            return false;
+        }
+
+        private static void SendOutcome(string key, Kind kind, int state)
+        {
+            if (OutOfScene) return;
+            CoopNet.SendObjectState(key, (byte)kind, state);
+            MelonLogger.Msg($"[world] local {kind} on {key} (state={state}) → broadcast");
+        }
+
+        internal static void HandleRequest(int peerId, string key, byte kindByte)
+        {
+            var kind = (Kind)kindByte;
+            if (OutOfScene || SaveSync.Loading)
+            {
+                MelonLogger.Msg($"[world] dropped {kind} on {key} from peer {peerId}: not in the same scene or loading");
+                return;
+            }
+            if (string.IsNullOrEmpty(key)) return;
+
+            bool isSwitch = kind == Kind.SwitchReq;
+            var own = isSwitch ? Kind.SwitchOwn : Kind.MiscOwn;
+            try
+            {
+                var io = FindIo(key, includeInactive: true);
+                if (!InLocalScene(io))
+                {
+                    CoopNet.SendObjectStateTo(peerId, key, (byte)own, PlainStep);
+                    return;
+                }
+                if (!isSwitch)
+                {
+                    io.MiscInteraction();
+                    return;
+                }
+                if (io.gameObject.activeInHierarchy)
+                {
+                    StepSwitch(io);
+                    return;
+                }
+
+                int target = NextTarget(io);
+                var recorded = ChangeLog.RecordSwitch(key, target, pending: true);
+                _presses.Add(new Press { Io = io, Kind = Kind.PuzzleSwitch, State = target, Group = PuzzleGroup(io, key), Recorded = recorded });
+                CoopNet.SendObjectStateTo(peerId, key, (byte)own, target);
+            }
+            catch (System.Exception e) { MelonLogger.Warning($"[world] request {kind} on {key} threw: {e.Message}"); }
+        }
+
+        private static string PuzzleGroup(InteractionObject io, string key)
+        {
+            var oss = io.GetComponentInParent<ObjectStateSave>(true);
+            string guid = oss != null ? oss.GetGuid() : null;
+            return string.IsNullOrEmpty(guid) ? key : guid;
+        }
+
+        private static bool SwitchMustWait(InteractionObject io, string group) =>
+            !io.gameObject.activeInHierarchy || _presses.Exists(p => p.Io != null && p.Group == group);
+
+        private static int NextTarget(InteractionObject io)
+        {
+            int count = io.maxStates;
+            if (count <= 1) return PlainStep;
+            int prev = io.currentState;
+            for (int i = _presses.Count - 1; i >= 0; i--)
+            {
+                var p = _presses[i];
+                if (p.Io != io) continue;
+                prev = p.State;
+                break;
+            }
+            return (prev + 1) % count;
+        }
+
+        private static void StepSwitch(InteractionObject io)
+        {
+            bool generator = io.isGeneratorActive, pump = io.isPumpGaugeActive;
+            try
+            {
+                io.isGeneratorActive = io.isPumpGaugeActive = true;
+                io.NextPuzzleSwitchState();
+            }
+            finally
+            {
+                io.isGeneratorActive = generator;
+                io.isPumpGaugeActive = pump;
+            }
+        }
+
+        private static int MiscMask(InteractionObject io)
+        {
+            int mask = io.miscObjectToActivate != null && io.miscObjectToActivate.activeSelf ? 1 : 0;
+            var others = io.otherMiscObjectsToActivate;
+            if (others != null)
+                for (int i = 0; i < others.Count && i < 29; i++)
+                    if (others[i] != null && others[i].activeSelf) mask |= 1 << (i + 1);
+            return mask;
+        }
+
+        private static int MiscToggleBits(InteractionObject io)
+        {
+            int bits = io.miscObjectToActivate != null ? 1 : 0;
+            var others = io.otherMiscObjectsToActivate;
+            if (!io.isOnOff && others != null)
+                for (int i = 0; i < others.Count && i < 29; i++)
+                    if (others[i] != null) bits |= 1 << (i + 1);
+            return bits;
+        }
+
+        private static void SetMiscMask(InteractionObject io, int mask, bool allOff = false)
+        {
+            if (io.miscObjectToActivate != null) io.miscObjectToActivate.SetActive((mask & 1) != 0);
+            var others = io.otherMiscObjectsToActivate;
+            if (others == null) return;
+            for (int i = 0; i < others.Count && (allOff || i < 29); i++)
+                if (others[i] != null) others[i].SetActive(!allOff && (mask & (1 << (i + 1))) != 0);
         }
 
         // A tool-gated puzzle lock (e.g. the blowtorch-cut sealed bar) succeeded. Its onUnlock
@@ -286,9 +460,10 @@ namespace IronBlightMP.Sync
             }
         }
 
-        // Per-frame check for puzzle locks that flipped to unlocked (see PuzzleUnlockPatch).
+        // Per-frame check for deferred presses and puzzle locks that flipped to unlocked.
         public static void Tick()
         {
+            DrainPresses();
             for (int i = _pendingUnlock.Count - 1; i >= 0; i--)
             {
                 var pl = _pendingUnlock[i];
@@ -317,12 +492,20 @@ namespace IronBlightMP.Sync
 
         // ---- Receive side ----
 
-        public static void ApplyRemote(string guid, byte kindByte, int state)
+        public static void ApplyRemote(string guid, byte kindByte, int state, bool replay = false)
         {
             var kind = (Kind)kindByte;
-            if (OutOfScene)   // sent from (or arriving in) another scene / mid-load: the object isn't ours to change
+            if (kind == Kind.SwitchReq || kind == Kind.MiscReq) return;
+            bool press = kind == Kind.PuzzleSwitch || kind == Kind.Misc || (kind >= Kind.SwitchOwn && kind <= Kind.MiscSet);
+            bool waitForReplay = press && !replay && ChangeLog.ReplayPending;
+            if (OutOfScene && !(waitForReplay && SceneSync.SameScene))
             {
                 MelonLogger.Msg($"[world] dropped remote {kind} on {guid}: not in the teammate's scene (local '{SceneSync.LocalScene}', teammate '{SceneSync.RemoteScene}', loading={SceneSync.LoadingLocally})");
+                return;
+            }
+            if (press)
+            {
+                ApplyRemotePress(guid, kind, state, replay, waitForReplay);
                 return;
             }
             // Remember what we just applied, so if the local game re-affirms this same state
@@ -336,14 +519,15 @@ namespace IronBlightMP.Sync
                 if (pl == null) { MelonLogger.Warning($"[world] remote PuzzleUnlock for unknown lock {guid}"); return; }
                 if (pl.isUnlocked) return; // already unlocked here
                 if (!InLocalScene(pl)) { MelonLogger.Msg($"[world] dropped remote PuzzleUnlock on {guid}: lock is not in our scene"); return; }
+                bool wasSuppressed = Suppress;
                 Suppress = true;
                 try { pl.UnlockByLoadGame(); MelonLogger.Msg($"[world] applied remote PuzzleUnlock on {guid}"); }
                 catch (System.Exception e) { MelonLogger.Warning($"[world] apply PuzzleUnlock on {guid} threw: {e.Message}"); }
-                finally { Suppress = false; }
+                finally { Suppress = wasSuppressed; }
                 return;
             }
 
-            var io = FindIo(guid);
+            var io = FindIo(guid, includeInactive: kind == Kind.Unlock);
             if (io == null)
             {
                 MelonLogger.Warning($"[world] remote change for unknown object {guid} (kind={kindByte})");
@@ -351,6 +535,7 @@ namespace IronBlightMP.Sync
             }
             if (!InLocalScene(io)) { MelonLogger.Msg($"[world] dropped remote {kind} on {guid}: object is not in our scene"); return; }
 
+            bool wasSuppressedBeforeApply = Suppress;
             Suppress = true;
             try
             {
@@ -367,8 +552,6 @@ namespace IronBlightMP.Sync
                     case Kind.Generator:    if (state != 0) io.ActivateGenerator(); else io.DeactivateGenerator(); break;
                     case Kind.Pump:         io.ActivatePump(); break;
                     case Kind.Seal:         io.SetTargetAsTransform(); break;
-                    case Kind.Misc:         io.MiscInteraction(); break;
-                    case Kind.PuzzleSwitch: io.NextPuzzleSwitchState(); break;
                     case Kind.Button:       io.PressButton(true); break;
                 }
                 MelonLogger.Msg($"[world] applied remote {kind} on {guid} (state={state})");
@@ -377,14 +560,161 @@ namespace IronBlightMP.Sync
             {
                 MelonLogger.Warning($"[world] apply {kind} on {guid} threw: {e.Message}");
             }
-            finally { Suppress = false; }
+            finally { Suppress = wasSuppressedBeforeApply; }
         }
 
-        // Linear scan of active ObjectStateSave components. Interactions are infrequent, so this
-        // is fine; if it ever shows up hot, cache a guid→InteractionObject dictionary per scene.
-        private static InteractionObject FindByGuid(string guid)
+        private static void ApplyRemotePress(string key, Kind kind, int state, bool replay, bool waitForReplay)
         {
-            var all = UnityEngine.Object.FindObjectsOfType<ObjectStateSave>();
+            if (string.IsNullOrEmpty(key)) return;
+            var io = FindIo(key, includeInactive: true);
+            if (!InLocalScene(io))
+            {
+                MelonLogger.Warning($"[world] remote {kind} for unknown local object {key}");
+                return;
+            }
+
+            string group = null;
+            bool wait = waitForReplay;
+            if (kind == Kind.PuzzleSwitch || kind == Kind.SwitchOwn || kind == Kind.SwitchSet)
+            {
+                group = PuzzleGroup(io, key);
+                wait |= !io.gameObject.activeInHierarchy;
+                int limit = replay ? _replayPresses : _presses.Count;
+                for (int i = 0; i < limit && !wait; i++)
+                    wait = _presses[i].Io != null && _presses[i].Group == group;
+            }
+            else if (!replay && !wait)
+                wait = _presses.Exists(p => p.Io == io);
+
+            var p = new Press { Io = io, Kind = kind, State = state, Group = group };
+            if (!wait) ExecutePress(p, suppress: kind != Kind.SwitchOwn && kind != Kind.MiscOwn);
+            // Inactive replay steps must stay ahead of live steps for the same puzzle.
+            else if (replay) _presses.Insert(_replayPresses++, p);
+            else _presses.Add(p);
+        }
+
+        private static void DrainPresses()
+        {
+            if (!CoopNet.IsRunning || (!CoopNet.IsHost && !CoopNet.HasPeer))
+            {
+                foreach (var p in _presses) ChangeLog.DropSwitch(p.Recorded);
+                _presses.Clear();
+                _replayPresses = 0;
+                return;
+            }
+            if (_presses.Count == 0 || SceneSync.LoadingLocally || SaveSync.LoadInFlight) return;   // not Loading: the host keeps playing while a client catches up
+            bool host = CoopNet.IsHost;
+            bool canApply = host || (SceneSync.SameScene && !ChangeLog.ReplayPending);
+            var blocked = new HashSet<string>();
+            for (int i = 0; i < _presses.Count;)
+            {
+                var p = _presses[i];
+                if (!InLocalScene(p.Io))
+                    ChangeLog.DropSwitch(p.Recorded);
+                else
+                {
+                    if (!canApply || (p.Group != null && (!p.Io.gameObject.activeInHierarchy || blocked.Contains(p.Group))))
+                    {
+                        if (p.Group != null) blocked.Add(p.Group);
+                        i++;
+                        continue;
+                    }
+                    bool suppress = !host && p.Kind != Kind.SwitchOwn && p.Kind != Kind.MiscOwn;
+                    if (ExecutePress(p, suppress)) ChangeLog.FinishSwitch(p.Recorded);
+                    else ChangeLog.DropSwitch(p.Recorded);
+                }
+                _presses.RemoveAt(i);
+                if (i < _replayPresses) _replayPresses--;
+            }
+        }
+
+        private static bool ExecutePress(Press p, bool suppress)
+        {
+            var io = p.Io;
+            bool wasExecuting = _executing, wasSuppressed = Suppress;
+            _executing = true;
+            Suppress = suppress;
+            try
+            {
+                switch (p.Kind)
+                {
+                    case Kind.SwitchSet:
+                        AlignSwitch(io, p.State);
+                        io.UpdateVisualInstant();
+                        break;
+                    case Kind.PuzzleSwitch:
+                    case Kind.SwitchOwn:
+                        if (p.State >= 0 && p.State < io.maxStates)
+                            AlignSwitch(io, p.State == 0 ? io.maxStates - 1 : p.State - 1);
+                        StepSwitch(io);
+                        break;
+                    case Kind.MiscSet:
+                        DetachMiscTimer(io, finish: false);
+                        SetMiscMask(io, p.State);
+                        break;
+                    case Kind.Misc:
+                    case Kind.MiscOwn:
+                        if (p.State == PlainStep) io.MiscInteraction();
+                        else if ((p.State & MiscTimer) != 0)
+                        {
+                            DetachMiscTimer(io, finish: false);
+                            SetMiscMask(io, 0, allOff: true);
+                            if (io.miscObjectVFX != null) io.miscObjectVFX.Stop();
+                        }
+                        else
+                        {
+                            DetachMiscTimer(io, finish: true);
+                            SetMiscMask(io, p.State);
+                            io.MiscInteraction();
+                        }
+                        break;
+                }
+                MelonLogger.Msg($"[world] applied {p.Kind} on {io.name} (state={p.State})");
+                return true;
+            }
+            catch (System.Exception e)
+            {
+                MelonLogger.Warning($"[world] apply {p.Kind} threw: {e.Message}");
+                return false;
+            }
+            finally
+            {
+                Suppress = wasSuppressed;
+                _executing = wasExecuting;
+            }
+        }
+
+        private static void AlignSwitch(InteractionObject io, int index)
+        {
+            if (index < 0 || index >= io.maxStates) return;
+            var objects = io.stateObjects;
+            int prev = io.currentState;
+            if (objects != null && prev != index && prev >= 0 && prev < objects.Count && objects[prev] != null)
+                objects[prev].SetActive(false);
+            io.currentState = index;
+            if (objects != null && index < objects.Count && objects[index] != null)
+                objects[index].SetActive(true);
+        }
+
+        private static void DetachMiscTimer(InteractionObject io, bool finish)
+        {
+            var timer = io.miscTween;
+            if (timer == null) return;
+            timer.setOnComplete((Il2CppSystem.Action)null);
+            if (finish) io._MiscInteraction_b__33_0();
+            else io.miscTween = null;
+        }
+
+        // Prefer active mappings. Streaming can leave the ObjectStateSave asleep too.
+        private static InteractionObject FindByGuid(string guid, bool includeInactive)
+        {
+            var io = FindByGuid(guid, UnityEngine.Object.FindObjectsOfType<ObjectStateSave>());
+            if (io != null || !includeInactive) return io;
+            return FindByGuid(guid, UnityEngine.Object.FindObjectsOfType<ObjectStateSave>(true));
+        }
+
+        private static InteractionObject FindByGuid(string guid, Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppArrayBase<ObjectStateSave> all)
+        {
             foreach (var oss in all)
             {
                 if (oss == null) continue;

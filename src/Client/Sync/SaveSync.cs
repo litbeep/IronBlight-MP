@@ -862,6 +862,7 @@ namespace IronBlightMP.Sync
             _cCampaign = _blobCamp.TryGetValue(hash, out var lc) ? lc : null;
             Log($"round #{id}: blob campaign {CShort(_cCampaign)}, we stand in {CShort(_clientCampaign)}");
             CutsceneSync.OnLoadStarted();
+            ChangeLog.DropPendingReplay();
             BeginLocalLoading();
         }
 
@@ -1020,7 +1021,16 @@ namespace IronBlightMP.Sync
 
         // ================= level-exit save =================
         /// <summary>Time (realtimeSinceStartup) of the last SaveGame call, set by SaveDetours.SaveGameDetour.</summary>
-        internal static float LastSaveAt = -100f;
+        internal static float LastSaveAt
+        {
+            get => _lastSaveAt;
+            set
+            {
+                _lastSaveAt = value;
+                ChangeLog.CaptureSwitchesAtSave(value);
+            }
+        }
+        private static float _lastSaveAt = -100f;
 
         /// <summary>MainMenu.OnLoadLevel prefix (main thread): the local player is leaving for <paramref name="target"/>.
         /// Vanilla saves at the exit only on one peer (the other follows via SceneSync), so save here too, otherwise

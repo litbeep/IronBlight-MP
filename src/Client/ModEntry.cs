@@ -352,6 +352,7 @@ public class ModEntry : MelonMod
         Sync.EnemySync.Clear();    // drop stale enemy mirrors; they re-resolve from incoming state
         Sync.DownedState.ResetOnSceneLoad(); // clear downed/game-over state (reloaded save is fresh)
         Sync.WorldSync.NotifySceneLoaded(); // start the "ignore load-restore" grace window
+        Sync.ChangeLog.OnWorldReset();      // switches/toggles are back at their defaults
         Sync.EjectionSync.ClearOnSceneLoad(); // reset casing/magazine object pools
         Sync.ImpactSync.ClearOnSceneLoad();   // reset impact baseline, prefab cache, and object pool
         Sync.RangedFallback.Clear();   // forget per-enemy ranged stall timers
