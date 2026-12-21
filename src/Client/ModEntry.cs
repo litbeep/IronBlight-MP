@@ -246,6 +246,7 @@ public class ModEntry : MelonMod
         Sync.ReviveSystem.Tick();   // hold-to-revive a downed teammate
         Sync.DownedState.Tick();    // both-down: fade + reload last autosave
         Hooks.SaveDetours.TryInstall(); // native detours: SaveSystem.SaveGame/GetSlotPath/..., MainMenu.OnContinue (save sync)
+        Hooks.MenuDetours.TryInstall(); // native detour: MainMenu.OnMainMenu (quit-to-menu -> lobby return)
         Sync.SaveSync.Tick();       // co-op save mirroring + coordinated load state machine
         Sync.DifficultySync.Tick(); // host: 1 Hz diff/mod broadcast; client: mirror files + enforce Player flags
         UI.MainMenuButton.Tick();

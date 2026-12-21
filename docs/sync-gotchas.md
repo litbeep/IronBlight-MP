@@ -445,6 +445,14 @@ at their doll. Kill-switch `IBMP_NO_INVENTORY_SYNC=1`.
 - Vanilla New Game X buttons get an extra runtime listener so a cancelled New Campaign returns to the lobby.
 - `IBMP_UI_PROBE=1` dumps every canvas (paths, TMP fonts, persistent onClick targets) to `UserData\ibmp_ui_<scene>.txt`.
   Bench: `coopmenu op=open|close|save|back|start|newgame|click name=<GameObject>|state`.
+- Quit to menu (`Hooks/MenuDetours.cs`, native detour on `MainMenu.OnMainMenu(bool)`; kill switch `IBMP_NO_LOBBY_RETURN=1`):
+  host quit sends `ReturnToLobby` (48); each client waits 1.5 s (8 s cap; no load/profile capture in flight), then calls
+  OnMainMenu itself and lands in the lobby, still connected. A client quit sets `LeavingAtMenu`; >= 1 s after the menu is
+  up and `!SaveSystem.isSaving` it calls `LeaveLobby()` (vanilla main menu, can rejoin the host's running game). Never leave
+  while still in a gameplay scene. Our own calls (`SaveDetours.CallOnMainMenu`, Iron Man game over) use the trampoline
+  (`asPlayer:false`): everyone stays in the session and lands in the lobby. Bench: `quitmenu [save=0|1]`.
+- `scripts/launch-coop.ps1` defaults to `-Autoload $false`: both instances stop in the connected lobby; `aitest.ps1 up`
+  passes `-Autoload $true`.
 
 ## Difficulty / modifiers — `Sync/DifficultySync.cs`
 

@@ -17,7 +17,7 @@
   Host listen / client connect port (default 9050).
 
 .PARAMETER Autoload
-  Auto-continue into the latest save on both instances (default on). Pass -Autoload:$false to disable.
+  Default off: both instances wait in the co-op lobby, connected. -Autoload $true continues into the latest save.
 
 .PARAMETER Hidden
   Start both instances on a hidden Windows desktop (scripts/hidden-desktop.ps1) so they never take the keyboard focus or
@@ -32,7 +32,7 @@
 #>
 param(
     [int]$Port = 9050,
-    [bool]$Autoload = $true,
+    [bool]$Autoload = $false,
     # Dev overrides: game copies other than the ones in IronBlightMP.local.props, and extra per-role IBMP_* env vars.
     [string]$HostDir = '',
     [string]$ClientDir = '',

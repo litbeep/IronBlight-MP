@@ -153,6 +153,7 @@ namespace IronBlightMP.Net
                 case PacketType.NpcStagger: Sync.EnemySync.OnStaggerRequest(reader); break;
                 case PacketType.Gib: Sync.GibSync.OnPacket(reader, peerId, isHost); break;
                 case PacketType.Difficulty: Sync.DifficultySync.OnPacket(reader, isHost); break;
+                case PacketType.ReturnToLobby: if (!isHost) CoopSession.OnReturnToLobby(); break;
                 case PacketType.DebugSpawnRequest:
                 {
                     float x = reader.GetFloat(), y = reader.GetFloat(), z = reader.GetFloat();

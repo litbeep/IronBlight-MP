@@ -72,6 +72,9 @@ namespace IronBlightMP.Sync
         /// SceneSync does not "follow" the teammate meanwhile.</summary>
         public static bool Loading => _localLoading || _hActive;
 
+        /// <summary>A client profile capture (SaveGame + copy) is in flight.</summary>
+        public static bool CaptureBusy => _capStage != 0;
+
         /// <summary>A coordinated load is between LoadBegin and release on THIS machine (scene may still be loading
         /// or waiting for the teammate). The cutscene detour holds level intros back meanwhile.</summary>
         public static bool LoadInFlight => !Disabled && CoopNet.IsRunning && (_localLoading || (_hActive && _hLocalLoading));

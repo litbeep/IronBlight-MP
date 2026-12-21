@@ -30,7 +30,6 @@ namespace IronBlightMP.Hooks
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate void OnContinueDel(IntPtr self, byte reset, IntPtr mi);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate IntPtr PathIntDel(int slot, IntPtr mi);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate IntPtr PathGetDel(IntPtr mi);
-        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate void OnMainMenuDel(IntPtr self, byte isSave, IntPtr mi);
 
         private static NativeHook<SaveGameDel> _sgHook;      private static SaveGameDel _sgDetour, _sgOrig;
         private static NativeHook<OnContinueDel> _ocHook;    private static OnContinueDel _ocDetour, _ocOrig;
@@ -42,7 +41,7 @@ namespace IronBlightMP.Hooks
         private static NativeHook<PathGetDel> _gmHook;       private static PathGetDel _gmDetour, _gmOrig;
         private static NativeHook<PathGetDel> _tutHook;      private static PathGetDel _tutDetour, _tutOrig;
         private static NativeHook<PathGetDel> _fowHook;      private static PathGetDel _fowDetour, _fowOrig;   // FogOfWarManager.DefaultSavePath (map fog, 'FOW<scene>')
-        private static IntPtr _sgPtr, _ocPtr, _omPtr;
+        private static IntPtr _sgPtr, _ocPtr;
         private static bool _sgDone, _ocDone, _gspDone, _rspDone, _sipDone, _sdDone, _modDone, _gmDone, _tutDone, _fowDone, _disabled;
         private static readonly HashSet<string> _nullLogged = new HashSet<string>();
 
@@ -154,15 +153,10 @@ namespace IronBlightMP.Hooks
             return true;
         }
 
-        /// <summary>MainMenu.OnMainMenu(isSave) via its native pointer (value-type arg).</summary>
+        /// <summary>MainMenu.OnMainMenu(isSave) without co-op session logic (see MenuDetours).</summary>
         public static bool CallOnMainMenu(bool isSave)
         {
-            var mm = MainMenu.instance;
-            if (mm == null) return false;
-            if (_omPtr == IntPtr.Zero) _omPtr = NativeHooks.ResolveNative(typeof(MainMenu), "OnMainMenu", new[] { typeof(bool) }, "MainMenu.OnMainMenu");
-            if (_omPtr == IntPtr.Zero) return false;
-            Marshal.GetDelegateForFunctionPointer<OnMainMenuDel>(_omPtr)(mm.Pointer, (byte)(isSave ? 1 : 0), IntPtr.Zero);
-            return true;
+            return MenuDetours.CallOnMainMenu(isSave, asPlayer: false);
         }
 
         // ---- shims ----

@@ -72,7 +72,7 @@ namespace IronBlightMP.UI
             _inMainMenu = sceneName == "MainMenu";
             if (_inMainMenu)
             {
-                if (CoopSession.Active && !CoopSession.Disabled)
+                if (CoopSession.Active && !CoopSession.Disabled && !CoopSession.LeavingAtMenu)
                     _openPending = true;
             }
             else

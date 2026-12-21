@@ -232,7 +232,7 @@ switch ($Action) {
             }
             $limits['Priority'] = $Priority
         }
-        & (Join-Path $PSScriptRoot 'launch-coop.ps1') -Hidden -Desktop $Desktop -Port $Port -HostDir $HostDir -ClientDir $ClientDir @limits `
+        & (Join-Path $PSScriptRoot 'launch-coop.ps1') -Hidden -Autoload $true -Desktop $Desktop -Port $Port -HostDir $HostDir -ClientDir $ClientDir @limits `
             -HostEnv ($HostEnv + @{ IBMP_AITEST_PORT = $HostCmdPort }) -ClientEnv ($ClientEnv + @{ IBMP_AITEST_PORT = $ClientCmdPort })
 
         $procs = @(Get-Process 'Iron Blight' | Where-Object { $_.Path -in $exes } | ForEach-Object { @{ id = $_.Id; start = $_.StartTime.ToFileTimeUtc() } })

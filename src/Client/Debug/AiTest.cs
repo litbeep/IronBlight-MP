@@ -221,7 +221,8 @@ namespace IronBlightMP.Debugging
             ("enemystats", "enemystats [reset=1]  (enemy sync counters)", CmdEnemyStats),
             ("emdie", "emdie id=<id> mode=damage|die [amount=N]  (kill, record method)", CmdEmDie),
             ("dbgmenu", "dbgmenu op=dump|menu open=0|1|reset|grant_ammo|refill|grant_weapon|equip_weapon|grant_all|catalog|spawn|break_melee|get_ammo|swing|pickup", CmdDbgMenu),
-            ("coopmenu", "coopmenu op=open|close|save|back|start|newgame|vanillaload|click name=<GameObject>|state", CmdCoopMenu),
+            ("quitmenu", "quitmenu [save=0|1]  (pause-menu 'Main Menu' as the player: host -> everyone to the lobby; client -> leaves the session at the menu)", a => new Dictionary<string, object> { ["called"] = Hooks.MenuDetours.CallOnMainMenu(a.Bool("save", true), asPlayer: true) }),
+            ("coopmenu","coopmenu op=open|close|save|back|start|newgame|vanillaload|click name=<GameObject>|state", CmdCoopMenu),
             ("help", "help", CmdHelp),
         };
 
