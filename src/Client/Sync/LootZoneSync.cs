@@ -25,12 +25,13 @@ namespace IronBlightMP.Sync
         private const float ReadyTimeout = 15f, RetrySeconds = 5f, MatchDistanceSq = 0.05f * 0.05f;
         private const string CloneSuffix = "(Clone)";
 
-        private sealed class Item
+        internal sealed class Item
         {
             public string Guid, Prefab;
             public Vector3 Position;
             public Quaternion Rotation;
             public bool Taken;
+            public int Ammo;
         }
 
         private sealed class Roll
@@ -273,7 +274,7 @@ namespace IronBlightMP.Sync
             return null;
         }
 
-        private static void Tag(ObjectStateSave oss, Item item)
+        internal static void Tag(ObjectStateSave oss, Item item)
         {
             oss.guid = item.Guid;
             oss.wasSpawnedAtRuntime = true;
@@ -317,7 +318,7 @@ namespace IronBlightMP.Sync
             roll.AppliedInCampaign |= complete;
         }
 
-        private static Dictionary<string, ObjectStateSave> FindCopies(IEnumerable<Item> items)
+        internal static Dictionary<string, ObjectStateSave> FindCopies(IEnumerable<Item> items)
         {
             var guids = new HashSet<string>(items.Select(i => i.Guid));
             var copies = new Dictionary<string, ObjectStateSave>();
@@ -435,15 +436,25 @@ namespace IronBlightMP.Sync
         {
             w.Put(roll?.Items.Count ?? 0);
             if (roll == null) return;
-            foreach (var item in roll.Items)
-            {
-                w.Put(item.Guid);
-                w.Put(item.Prefab);
-                w.Put(item.Position.x); w.Put(item.Position.y); w.Put(item.Position.z);
-                w.Put(item.Rotation.x); w.Put(item.Rotation.y); w.Put(item.Rotation.z); w.Put(item.Rotation.w);
-                w.Put(item.Taken);
-            }
+            foreach (var item in roll.Items) WriteItem(w, item);
         }
+
+        internal static void WriteItem(NetDataWriter w, Item item)
+        {
+            w.Put(item.Guid);
+            w.Put(item.Prefab);
+            w.Put(item.Position.x); w.Put(item.Position.y); w.Put(item.Position.z);
+            w.Put(item.Rotation.x); w.Put(item.Rotation.y); w.Put(item.Rotation.z); w.Put(item.Rotation.w);
+            w.Put(item.Taken);
+        }
+
+        internal static Item ReadItem(NetDataReader r) => new Item
+        {
+            Guid = r.GetString(), Prefab = r.GetString(),
+            Position = new Vector3(r.GetFloat(), r.GetFloat(), r.GetFloat()),
+            Rotation = new Quaternion(r.GetFloat(), r.GetFloat(), r.GetFloat(), r.GetFloat()),
+            Taken = r.GetBool()
+        };
 
         private static bool ReadCount(NetDataReader r, int max, out int count)
         {
@@ -459,13 +470,7 @@ namespace IronBlightMP.Sync
             var roll = new Roll();
             for (int i = 0; i < count; i++)
             {
-                var item = new Item
-                {
-                    Guid = r.GetString(), Prefab = r.GetString(),
-                    Position = new Vector3(r.GetFloat(), r.GetFloat(), r.GetFloat()),
-                    Rotation = new Quaternion(r.GetFloat(), r.GetFloat(), r.GetFloat(), r.GetFloat()),
-                    Taken = r.GetBool()
-                };
+                var item = ReadItem(r);
                 item.Taken |= _taken.Contains(item.Guid);
                 roll.Items.Add(item);
             }

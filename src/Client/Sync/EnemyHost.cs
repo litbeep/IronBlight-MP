@@ -27,7 +27,7 @@ namespace IronBlightMP.Sync
         internal sealed class Rec
         {
             public ushort Id; public string Guid; public byte Kind; public NPC Npc; public int InstId;
-            public bool Dead, Settled;
+            public bool Dead, Settled, LootDone;
             public bool SeenAlive;                // it was in a snapshot alive, so its death must be announced
             public double DeadAt;                 // HostClock ms
             public uint DeathMs; public byte Clip;
@@ -59,6 +59,7 @@ namespace IronBlightMP.Sync
 
         public static void Clear()
         {
+            EnemyLoot.HostClear();
             _byInst.Clear(); _byGuid.Clear(); _newRecs.Clear(); _all.Clear();
             _next = 1; _fullRosterWanted = false;
             byte e; do { e = (byte)_rng.Next(1, 256); } while (e == _epoch);
@@ -91,6 +92,8 @@ namespace IronBlightMP.Sync
                 // the same spawner produced a new NPC instance (respawn): same id, state starts over
                 _byInst.Remove(r.InstId);
                 GibSync.Forget(guid);
+                EnemyLoot.HostForget(guid);
+                r.LootDone = false;
                 r.Npc = npc; r.InstId = inst; r.Anim = new AnimTrack(); r.SeenAlive = false; r.Dead = false; r.Settled = false; r.DeadAt = 0; r.StillSince = 0;
                 _byInst[inst] = r; _newRecs.Add(r);
                 return r;
@@ -131,7 +134,12 @@ namespace IronBlightMP.Sync
             _w = null; _count = 0;
         }
 
-        public static void EndTick() { SendBatch(); FlushRosterIfNeeded(); }
+        public static void EndTick()
+        {
+            SendBatch();
+            FlushRosterIfNeeded();
+            EnemyLoot.HostFlush(_epoch, false);
+        }
 
         /// <summary>Every frame, not just send frames: an animator state change is timed to the frame it happened.</summary>
         public static void SampleAnims()
@@ -159,6 +167,7 @@ namespace IronBlightMP.Sync
             if (StreamSettled && r.Settled) dead = false;
             if (dead)
             {
+                if (!r.LootDone) { r.LootDone = true; EnemyLoot.HostCapture(guid, npc); }
                 // A kill that never reached the AnimateDeath hook as a real death (an enemy killed while faking death):
                 // announce it here, one send tick late at most.
                 if (!r.Dead && r.SeenAlive) Announce(r, npc, true, false, false);
@@ -290,7 +299,8 @@ namespace IronBlightMP.Sync
             double now = HostClock.NowD;
             if (!_fullRosterWanted && now - _lastFullRoster > 10000.0 && _all.Count > 0) _fullRosterWanted = true;
             List<Rec> list;
-            if (_fullRosterWanted) { list = _all; _fullRosterWanted = false; _lastFullRoster = now; _newRecs.Clear(); }
+            bool full = _fullRosterWanted;
+            if (full) { list = _all; _fullRosterWanted = false; _lastFullRoster = now; _newRecs.Clear(); }
             else if (_newRecs.Count > 0) { list = new List<Rec>(_newRecs); _newRecs.Clear(); }
             else return;
             for (int i = 0; i < list.Count; )
@@ -312,6 +322,7 @@ namespace IronBlightMP.Sync
                 RosterPackets++;
                 CoopNet.SendReliable(w);
             }
+            if (full && list.Count > 0) EnemyLoot.HostFlush(_epoch, true);
         }
     }
 }

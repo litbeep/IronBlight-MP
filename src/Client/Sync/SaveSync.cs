@@ -76,7 +76,8 @@ namespace IronBlightMP.Sync
         public static bool Loading => _localLoading || _hActive;
         /// <summary>THIS machine's world is being replaced (false on a host while a client catches up).</summary>
         internal static bool LocalLoading => _localLoading;
-        internal static int WorldRound => CoopNet.IsHost ? _hId : _cId;
+        /// <summary>The load round of the world we stand in. A client can still act in the old one between LoadBegin and the new scene.</summary>
+        internal static int WorldRound => CoopNet.IsHost ? _hId : _cStage is CStage.Capture or CStage.WaitBlob || (_cStage == CStage.WaitScene && _cSceneAt == 0f) ? _cOldId : _cId;
         internal static bool IsStaleClientWorld(int world) => CoopNet.IsHost && world < _hReloadId;
 
         /// <summary>A client profile capture (SaveGame + copy) is in flight.</summary>
@@ -507,6 +508,7 @@ namespace IronBlightMP.Sync
         {
             try { if (CoopNet.IsRunning) LootZoneSync.OnNewCampaign(); }
             catch (Exception e) { Warn("loot zone campaign reset threw: " + e.Message); }
+            if (CoopNet.IsRunning) DropSync.OnNewCampaign();
             if (Disabled || !CoopNet.IsRunning || !CoopNet.IsHost || !RedirectActive) return;
             _hostCampaign = Guid.NewGuid().ToString("N");
             _hostBlob = null; _hostHash = null; _hostScene = null; _lastSentHash = null; _mirrorPending = false;
@@ -740,6 +742,7 @@ namespace IronBlightMP.Sync
             data = StampPendingSave() ?? data;
             SetHostBlob(data, "load");
             LootZoneSync.StageFromSave(ReadLootZones(data));
+            DropSync.StageReset();
             if (RedirectActive) KeyItemSync.SetPendingTapes(ReadTapes(data));
             _hostCampaign = ReadCampaign(data);
             Log($"host loads campaign {CShort(_hostCampaign)} from '{Path.GetFileName(path)}'");
@@ -844,6 +847,7 @@ namespace IronBlightMP.Sync
             if (_hCatchUp)
             {
                 LootZoneSync.SendAll(peerId);
+                DropSync.SendAll(peerId);
                 ChangeLog.SendReplay(peerId);
                 VisualHistory.SendReplay(peerId);
                 DebrisSnapshot.Send(peerId);
@@ -927,7 +931,7 @@ namespace IronBlightMP.Sync
         // ================= client: coordinated load =================
         private enum CStage { Idle, Capture, WaitBlob, WaitScene, WaitRelease }
         private static CStage _cStage;
-        private static int _cId; private static string _cHash, _cScene; private static float _cSince, _cBlobSince, _cSceneAt;
+        private static int _cId, _cOldId; private static string _cHash, _cScene; private static float _cSince, _cBlobSince, _cSceneAt;
         private static bool _cCapStarted, _cAwaitScene; private static float _cCapWaitSince;
         private static bool _swallowed; private static float _swallowAt;
         private static bool _deferred; private static float _deferAt;
@@ -936,6 +940,7 @@ namespace IronBlightMP.Sync
         {
             if (Disabled || !CoopNet.IsClient) return;
             LootZoneSync.DropStaged();
+            DropSync.DropStaged();
             Log($"LoadBegin #{id}: scene='{scene}' sha={hash.Substring(0, Math.Min(12, hash.Length))} catchUp={catchUp}");
             _swallowed = false;
             if (!_handshaken || !_redirectOk)
@@ -944,6 +949,7 @@ namespace IronBlightMP.Sync
                 SendLoadReady(id);
                 return;
             }
+            _cOldId = WorldRound;
             _cId = id; _cHash = hash; _cScene = scene; _cSince = Now; _cStage = CStage.Capture; _cCapStarted = false;
             _cAwaitScene = false; _cSceneAt = 0f; _cCapWaitSince = 0f; _cContinued = false;
             _cCampaign = _blobCamp.TryGetValue(hash, out var lc) ? lc : null;
@@ -1088,8 +1094,11 @@ namespace IronBlightMP.Sync
         {
             Warn($"client load aborted: {why}");
             LootZoneSync.DropStaged();
+            DropSync.DropStaged();
+            bool sameWorld = !_cContinued;
             ForgetWorldIfMidLoad("abort");
             if (sendReady) SendLoadReady(_cId);
+            if (sameWorld) _cId = _cOldId;   // we never left the old world
             _cStage = CStage.Idle;
             EndLoading("abort");
         }
@@ -1298,6 +1307,7 @@ namespace IronBlightMP.Sync
                 byte[] merged = System.Text.Encoding.UTF8.GetBytes(host.ToJsonString());
                 if (!WriteMergedSlot(merged)) return false;
                 LootZoneSync.StageFromSave(ReadLootZones(hostBlob));
+                DropSync.StageReset();
                 return true;
             }
             catch (Exception e) { Warn("merge threw: " + e); return false; }

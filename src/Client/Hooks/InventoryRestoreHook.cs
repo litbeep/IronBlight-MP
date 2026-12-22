@@ -13,6 +13,7 @@ namespace IronBlightMP.Hooks
             catch (System.Exception e) { MelonLogger.Warning("[keypool] inventory restore threw: " + e.Message); }
             try { Sync.LootZoneSync.OnWorldRestored(); }
             catch (System.Exception e) { MelonLogger.Warning("[lootzone] world restore threw: " + e.Message); }
+            Sync.DropSync.OnWorldRestored();
         }
     }
 }

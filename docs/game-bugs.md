@@ -85,4 +85,7 @@ leaves lying there is therefore gone after a load, and its zone does not fire ag
 In co-op our sync does exactly that, because both players need the same ID for an item. This part is not a removable workaround: the sync depends on it.
 
 ## Also known
+- **A swapped melee weapon takes over the new one's durability** (v1.08, two of our instances with the drop sync off, 2026-12-22): a spade with 12 swapped for one with 3 lies on the ground with 3. Not checked without the mod.
+- **Swapping a melee weapon before any weapon was drawn throws** in `InventoryUI.DropMelee` (no `GunHandler` yet): the bag gets the new durability, the item stays on the ground. Not checked without the mod.
+- **An empty gun picked up again keeps the magazine it last had** (`TryAddItem` only writes ammo above 0; seen in the code). Fixed in co-op, because it gave the teammate free ammo.
 - **Held cassette tapes are not saved** (v1.08, confirmed in single-player with `IBMP_MODE=off`): see "Vanilla v1.08 does not persist held tapes" in `sync-gotchas.md`. Not written up as a report yet.

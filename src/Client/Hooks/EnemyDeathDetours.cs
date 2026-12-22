@@ -135,7 +135,12 @@ namespace IronBlightMP.Hooks
                     string guid = EnemySync.GetNpcGuid(npc, out byte kind);
                     EnemyHost.OnAnimateDeath(npc, play != 0, startDead != 0, killAll != 0, guid, kind);
                 }
-                else if (CoopNet.IsClient) EnemySync.OnClientAnimateDeath(npc);
+                else if (CoopNet.IsClient)
+                {
+                    try { if (!EnemySync.Alone) EnemyLoot.OnClientDying(npc); }
+                    catch (Exception e) { MelonLogger.Warning("[enemy loot] AnimateDeath shim threw: " + e.Message); }
+                    EnemySync.OnClientAnimateDeath(npc);
+                }
             }
             catch (Exception e) { MelonLogger.Error("[enemy] AnimateDeath shim threw: " + e); }
         }

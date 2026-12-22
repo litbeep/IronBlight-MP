@@ -49,6 +49,8 @@ namespace IronBlightMP.Sync
             // host, or a corpse killed here while the host's copy lives (left alone).
             public bool Final;
             public DeathEv Death;           // host says it died (event received); played when the timeline reaches it
+            public EnemyLoot.State Loot;
+            public double NextLoot, LootWait;
             public bool DieIssued;          // we ran the game's Die() (once, never retried) or the copy was already dead
             public Corpse Corpse;           // settled corpse pose from the host (settled event or roster)
             public double StateMs;           // host time of the health / alert / target values
@@ -261,9 +263,9 @@ namespace IronBlightMP.Sync
                 Corpse c = life == 1 ? ReadCorpse(r) : null;
                 _byId[id] = guid;
                 var m = GetMirror(guid);
-                if (life == 0 && m.Death != null) Respawned(m);
+                if (life == 0 && (m.Death != null || m.Loot != null)) Respawned(m);
                 if (missing != 0) GibSync.ApplyMissing(guid, ResolveNpc(guid, false), missing);
-                if (c != null) { SetCorpse(m, c); if (m.Death == null) m.Death = new DeathEv { Ms = 0, Clip = c.Clip, Pos = c.Pos, Rot = c.Rot, Flags = 3 }; }
+                if (c != null) SetCorpse(m, c);
             }
         }
 
@@ -281,6 +283,7 @@ namespace IronBlightMP.Sync
             }
             if (m.Npc != null) _byNpc.Remove(m.Npc.GetInstanceID());
             m.Npc = null; m.Death = null; m.Corpse = null;
+            m.Loot = null; m.NextLoot = m.LootWait = 0; EnemyLoot.KeepOrphans(m.Guid);
             m.Final = m.DieIssued = m.Applied = m.Executed = m.Held = false;
             m.Health = float.NaN; m.Alert = -1; m.Target = -2; m.ResolveTries = 0; m.NextResolve = 0;
             m.Buf.Clear(); m.Anim.Clear(); m.StateMs = 0;
@@ -357,10 +360,30 @@ namespace IronBlightMP.Sync
             _byId[id] = guid;
             var m = GetMirror(guid);
             if (m.Death != null && m.Death.Ms > 0) return; // already known
+            if (m.Death == null) m.Final = false;
             double ms = EnemyTimeline.HaveBatch ? EnemyTimeline.Unwrap(hostMs) : hostMs;
             m.Death = new DeathEv { Ms = ms, Clip = clip, Pos = pos, Rot = rot, Flags = flags, Health = health };
             // the death instant is the last sample of the live movement: the enemy dies exactly where its movement ended
             m.Buf.Add(new EnemySample { Ms = ms, Pos = pos, Yaw = rot.eulerAngles.y, Rot = rot, HasRot = true, Speed = 0f, Flags = EnemyHost.FlagDying | EnemyHost.FlagRot, Death = true });
+        }
+
+        public static void OnLoot(LiteNetLib.Utils.NetDataReader r)
+        {
+            if (EnemyLoot.IsDisabled || !CoopNet.IsClient || Alone) return;
+            try
+            {
+                byte epoch = r.GetByte();
+                var states = EnemyLoot.ReadStates(r);
+                if (states == null) { MelonLogger.Warning("[enemy loot] invalid packet"); return; }
+                if (epoch != _epoch) NewEpoch(epoch);
+                foreach (var (guid, state) in states)
+                {
+                    var m = GetMirror(guid);
+                    m.Loot = state;
+                    m.NextLoot = 0;
+                }
+            }
+            catch (System.Exception e) { MelonLogger.Warning("[enemy loot] receive threw: " + e.Message); }
         }
 
         // A new or changed final pose from the host: apply it (again).
@@ -368,6 +391,11 @@ namespace IronBlightMP.Sync
         {
             var old = m.Corpse;
             m.Corpse = c;
+            if (m.Death == null)
+            {
+                m.Final = false;
+                m.Death = new DeathEv { Ms = 0, Clip = c.Clip, Pos = c.Pos, Rot = c.Rot, Flags = 3 };
+            }
             if (old != null && ((old.Pos - c.Pos).sqrMagnitude > 0.005f * 0.005f || Quaternion.Angle(old.Rot, c.Rot) > 0.5f || old.Layer != c.Layer || old.Health != c.Health))
             { m.Final = false; m.Applied = false; }
         }
@@ -382,7 +410,6 @@ namespace IronBlightMP.Sync
             _byId[id] = guid;
             var m = GetMirror(guid);
             SetCorpse(m, c);
-            if (m.Death == null) m.Death = new DeathEv { Ms = 0, Clip = c.Clip, Pos = c.Pos, Rot = c.Rot, Flags = 3 };
         }
 
         // ---- Client: play the timeline ----
@@ -409,8 +436,21 @@ namespace IronBlightMP.Sync
             double R = valid ? EnemyTimeline.RenderHostMs(now) : 0;
             foreach (var m in _mirrors.Values)
             {
-                if (m.Final) continue;
-                try { UpdateOne(m, now, R, valid); }
+                try
+                {
+                    if (!m.Final) UpdateOne(m, now, R, valid);
+                    if (m.Loot == null) continue;
+                    if (m.Npc != null)
+                    {
+                        if (now >= m.NextLoot && m.Npc.GetIsDead()) ApplyLoot(m, m.Npc);
+                    }
+                    else if (m.LootWait == 0) m.LootWait = now + 5000.0;   // the level may still be spawning the corpse
+                    else if (now >= m.LootWait && now >= m.NextLoot)
+                    {
+                        m.NextLoot = now + 500.0;
+                        EnemyLoot.ApplyWithoutCorpse(m.Guid, FindSpawner(m.Guid), m.Loot);
+                    }
+                }
                 catch (System.Exception e) { MelonLogger.Warning("[enemy] mirror update threw: " + e.Message); }
             }
         }
@@ -461,7 +501,12 @@ namespace IronBlightMP.Sync
             {
                 if (m.Corpse != null) { m.DieIssued = true; ApplyCorpse(m); return; }       // match the host's final pose
                 if (m.Death != null) { m.DieIssued = true; PoseDeath(m, npc); return; }     // the settled event finishes the job
-                if (m.Buf.S.Count > 0) { m.Final = true; m.Held = false; MelonLogger.Msg($"[enemy] {m.Guid}: local copy is dead but the host's is alive; leaving the corpse"); }
+                if (m.Buf.S.Count > 0)
+                {
+                    EnemyLoot.HideAll(npc);
+                    m.Final = true; m.Held = false;
+                    MelonLogger.Msg($"[enemy] {m.Guid}: local copy is dead but the host's is alive; leaving the corpse");
+                }
                 return;
             }
 
@@ -537,6 +582,7 @@ namespace IronBlightMP.Sync
             finally { _forcedClip.Remove(inst); }
             ForceClip(npc, ev.Clip);
             ClearUpperBodyLayer(npc);
+            ApplyLoot(m, npc);
         }
 
         // The host's game drops the upper-body (stagger) layer to 0 on the killing hit. A mirrored copy only has the
@@ -559,6 +605,17 @@ namespace IronBlightMP.Sync
             Release(m, false);
             ForceClip(npc, ev.Clip);
             if (ev.Ms > 0) { npc.transform.position = ev.Pos; npc.transform.rotation = ev.Rot; }
+            ApplyLoot(m, npc);
+        }
+
+        private static void ApplyLoot(Mirror m, NPC npc)
+        {
+            if (EnemyLoot.IsDisabled || npc == null || !npc.GetIsDead()) return;
+            m.NextLoot = HostClock.NowD + 500.0;
+            m.LootWait = 0;
+            EnemyLoot.DropOrphans(m.Guid);
+            if (m.Loot == null) EnemyLoot.HideAll(npc);
+            else EnemyLoot.Apply(npc, m.Loot);
         }
 
         private static void ForceClip(NPC npc, byte clip)
@@ -628,6 +685,7 @@ namespace IronBlightMP.Sync
                 }
             }
             catch (System.Exception e) { MelonLogger.Warning("[enemy] corpse pose threw: " + e.Message); }
+            if (m.NextLoot == 0) ApplyLoot(m, npc);
         }
 
         // Diagnostics only: nothing here retries, resets state or hides the enemy. Every read is guarded so

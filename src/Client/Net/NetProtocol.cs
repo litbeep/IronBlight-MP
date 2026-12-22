@@ -5,7 +5,7 @@ namespace IronBlightMP.Net
     {
         /// <summary>Connection key — clients must present this to be accepted (also a coarse
         /// version gate: bump it on breaking protocol changes so mismatched builds bounce).</summary>
-        public const string Key = "ironblight-mp/36";
+        public const string Key = "ironblight-mp/37";
 
         /// <summary>Default listen/connect port for direct LiteNetLib connections.</summary>
         public const int DefaultPort = 47600;
@@ -33,7 +33,7 @@ namespace IronBlightMP.Net
         NpcDamage = 12,         // client → host: "I hit this enemy" (spawner GUID, amount)
         PlayerDowned = 13,      // either → other: local player entered/left the downed state (bool)
         PlayerRevive = 14,      // reviver → downed: "you are revived"
-        ItemPickup = 15,        // either → other: a world loot item was taken (ObjectStateSave GUID, sourceKey; host relays except origin)
+        ItemPickup = 15,        // either → other: a world loot item was taken (ObjectStateSave GUID, sourceKey, world round; host relays except origin)
         PlayerScene = 16,       // either → other: scene (string) + ack (int). Host → client: the HOST's authoritative scene (load end, 3 s heartbeat, refusal), sent per peer, ack = last LevelLoadBegin seq of that client the host processed. Client → host: my scene, ack 0
         Cutscene = 17,          // either → other: cutscene play(0)/stop(1) — shared story beats
         PlayerName = 18,        // either → other: sender's display name (Steam name), exchanged at handshake
@@ -88,5 +88,7 @@ namespace IronBlightMP.Net
         LootZoneRoll = 68,    // client to host, reliable: world round, zone key, count and rolled items
         LootZoneState = 69,   // host to client, reliable: count, then zone key, count and items for each used zone
         KillZone = 70,        // client to host, reliable: world round, position of the "kill zombies" zone the client entered (Sync/KillZoneSync.cs)
+        ItemDrop = 71,        // either way, reliable: world round, count, then scene, item and ammo for each drop
+        NpcLoot = 72,         // host → clients, reliable: epoch, enemy count, then enemy GUIDs and active loot entries
     }
 }

@@ -36,21 +36,52 @@ namespace IronBlightMP.Sync
         private static class TryAddItem_Broadcast
         {
             // PREFIX (postfix trampolines AV on Iron Blight 1.01). The item GameObject is the call
-            // argument, so it's available before the original runs; behavior is unchanged.
-            private static void Prefix(GameObject obj, AbstractInventoryItem item, int ammoCount)
+            // argument, so it's available before the original runs.
+            private static void Prefix(GameObject obj, AbstractInventoryItem item, int ammoCount, bool isDropMelee)
             {
                 if (Suppress || obj == null) return;
+                // Swapping a melee weapon before any weapon was drawn: the game throws in DropMelee and the item stays.
+                if (isDropMelee && GunHandler.instance == null && InBag(item)) return;
+                if (!DropSync.IsDisabled && CoopNet.IsRunning && ammoCount == 0)
+                {
+                    try { ClearEmptyDropAmmo(obj, item); }
+                    catch (System.Exception e) { MelonLogger.Warning("[loot] empty drop ammo fix threw: " + e.Message); }
+                }
                 string guid = GuidOf(obj);
                 if (string.IsNullOrEmpty(guid)) return; // e.g. a dropped/runtime item with no save id
+                DropSync.NoteTaken(guid);
+                EnemyLoot.NoteTaken(guid);
                 CoopNet.SendItemPickup(guid);
                 MelonLogger.Msg($"[loot] local pickup '{obj.name}' ({item?.itemName}) guid={guid} → broadcast");
             }
+        }
+
+        private static bool InBag(AbstractInventoryItem item)
+        {
+            var items = PlayerInventory.instance?.items;
+            for (int i = 0; items != null && item != null && i < items.Count; i++)
+                if (items[i]?.Pointer == item.Pointer) return true;
+            return false;
+        }
+
+        private static void ClearEmptyDropAmmo(GameObject obj, AbstractInventoryItem item)
+        {
+            var gun = item?.TryCast<Gun>();
+            if (gun == null || gun.isMelee || gun.gunType == Ammo.Type.melee) return;
+            var io = obj.GetComponent<InteractionObject>() ?? obj.GetComponentInChildren<InteractionObject>(true);
+            if (io == null || !io.isPlayerDropped || io.ammoCount != 0) return;
+            if (InBag(gun)) return;
+
+            // TryAddItem leaves the shared gun asset's magazine alone when ammoCount is zero.
+            gun.ammoCount = 0;
         }
 
         /// <summary>The peer took a world item — remove our copy so it can't be picked up twice.</summary>
         public static void ApplyRemotePickup(string guid, int peerKey = 0)
         {
             LootZoneSync.NoteTaken(guid);
+            DropSync.NoteTaken(guid);
+            EnemyLoot.NoteTaken(guid);
             var go = FindCopy(guid, oss => oss.transform)?.gameObject;
             if (go == null)
             {

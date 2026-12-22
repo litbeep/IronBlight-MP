@@ -38,7 +38,7 @@ namespace IronBlightMP.Net
             || t == PacketType.KeyDrop || t == PacketType.ItemPickup   // ItemPickup hides by guid with no scene check
             || t == PacketType.ElevatorRequest || t == PacketType.ElevatorState
             || t == PacketType.LootZoneRoll || t == PacketType.LootZoneState
-            || t == PacketType.KillZone;
+            || t == PacketType.KillZone || t == PacketType.ItemDrop;
 
         private static void Dispatch(PacketType type, int peerId, bool isHost, NetDataReader reader,
                                      Action<NetDataWriter, bool> reply, Action<string> log)
@@ -230,6 +230,7 @@ namespace IronBlightMP.Net
                 case PacketType.NpcRoster: Sync.EnemySync.OnRoster(reader); break;
                 case PacketType.NpcRosterReq: if (isHost) Sync.EnemySync.OnRosterRequest(); break;
                 case PacketType.NpcDeath: Sync.EnemySync.OnDeath(reader); break;
+                case PacketType.NpcLoot: Sync.EnemySync.OnLoot(reader); break;
                 case PacketType.NpcSettled: Sync.EnemySync.OnSettled(reader); break;
                 case PacketType.NpcStagger: Sync.EnemySync.OnStaggerRequest(reader); break;
                 case PacketType.Gib: Sync.GibSync.OnPacket(reader, peerId, isHost); break;
@@ -420,7 +421,10 @@ namespace IronBlightMP.Net
                 case PacketType.ItemPickup:
                 {
                     string guid = reader.GetString();
-                    int iSrc = reader.AvailableBytes >= 4 ? reader.GetInt() : 0;
+                    if (reader.AvailableBytes < 8) break;
+                    int iSrc = reader.GetInt();
+                    int world = reader.GetInt();
+                    if (isHost && Sync.SaveSync.IsStaleClientWorld(world)) break;
                     int iRoute = iSrc != 0 ? iSrc : peerId;
                     Sync.LootSync.ApplyRemotePickup(guid, iRoute);
                     if (isHost)
@@ -596,6 +600,7 @@ namespace IronBlightMP.Net
                 case PacketType.ElevatorState: if (!isHost) Sync.ElevatorSync.OnState(reader); break;
                 case PacketType.LootZoneRoll: if (isHost) Sync.LootZoneSync.OnRoll(reader, peerId); break;
                 case PacketType.LootZoneState: if (!isHost) Sync.LootZoneSync.OnState(reader); break;
+                case PacketType.ItemDrop: Sync.DropSync.OnPacket(reader, peerId, isHost); break;
                 case PacketType.KillZone: if (isHost) Sync.KillZoneSync.OnRequest(reader); break;
                 case PacketType.LoadDeny:
                 {

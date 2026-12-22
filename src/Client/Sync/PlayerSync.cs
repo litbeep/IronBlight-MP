@@ -162,6 +162,7 @@ namespace IronBlightMP.Sync
         public const byte StanceSprint = 1 << 1;
         public const byte StanceMoving = 1 << 2;
         public const byte StanceRiding = 1 << 3;
+        public const byte StanceLowHealth = 1 << 4;
 
         // Dev only. IBMP_DEMO_WALK=1: broadcast a 3 m circle around our feet (doll walks forward).
         // IBMP_DEMO_WALK=stances: scripted phases (walk, strafes, back, diagonal, crouch, sprint, idle, turn)
@@ -306,6 +307,7 @@ namespace IronBlightMP.Sync
             }
 
             if (WeaponSync.DemoActive) { pitch = WeaponSync.DemoPitch(); yaw += WeaponSync.DemoYaw(); }
+            if (p.health < 0.22f * p.baseHealth) stance |= StanceLowHealth;
             CoopNet.SendLocalTransform(pos.x, pos.y, pos.z, yaw, stance, pitch);
         }
 
@@ -811,6 +813,14 @@ namespace IronBlightMP.Sync
         {
             foreach (var a in _avatars.Values)
                 if (a.Go != null) into.Add(a.Go.transform);
+        }
+
+        internal static bool AnyTeammateLow()
+        {
+            if (!SceneSync.SameScene) return false;
+            foreach (var a in _avatars.Values)
+                if (a.Go != null && (a.Stance & StanceLowHealth) != 0) return true;
+            return false;
         }
 
         public static void PopulatePlayerTargets(List<Transform> targets)

@@ -291,6 +291,8 @@ namespace IronBlightMP.Net
             IronBlightMP.Sync.SaveSync.OnNetStopped();   // restore the real save folder before RemoteKey clears
             Sync.UnlockSync.OnSessionEnded();
             Sync.LootZoneSync.OnSessionEnded();
+            Sync.DropSync.OnSessionEnded();
+            Sync.EnemyLoot.OnSessionEnded();
             RemoteKey = null;
             IronBlightMP.Sync.PlayerSync.ResetSession(); // drop avatars + re-arm join notices next session
             _host = null; _client = null; _steam = _steamHost = false;   // IsHost / IsClient are false from here on
@@ -774,6 +776,12 @@ namespace IronBlightMP.Net
         }
 
         internal static void SendLootZoneRoll(NetDataWriter w) { if (ClientConnected) ToServer(w, true); }
+        internal static void SendItemDrop(NetDataWriter w, int peerId)
+        {
+            if (!_running) return;
+            if (peerId >= 0) SendToPeer(peerId, w); else Either(w, true);
+        }
+
         internal static void SendKillZone(NetDataWriter w) { if (ClientConnected) ToServer(w, true); }
 
         internal static void SendLootZoneState(NetDataWriter w, int peerId)
@@ -798,12 +806,13 @@ namespace IronBlightMP.Net
         }
 
         // sourceKey/exceptPeerId: same relay semantics as SendKeyItemPickup.
-        public static void SendItemPickup(string guid, int sourceKey = 0, int exceptPeerId = -1)
+        public static void SendItemPickup(string guid, int sourceKey = 0, int exceptPeerId = -1, int round = -1)
         {
             if (!_running || string.IsNullOrEmpty(guid)) return;
             if (IsHost) Sync.ChangeLog.RecordHide(guid, Sync.ChangeLog.HideLoot);
             var w = new NetDataWriter();
             w.Put((byte)PacketType.ItemPickup); w.Put(guid); w.Put(sourceKey);
+            w.Put(round == -1 ? Sync.SaveSync.WorldRound : round);
             Deliver(w, true, exceptPeerId);
         }
 

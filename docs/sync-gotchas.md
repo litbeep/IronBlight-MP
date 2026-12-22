@@ -210,7 +210,7 @@ Consolidated 2026-12-18 from older per-subsystem notes.
 
 - Host runs AI; clients suppress `NPC.Update`, lazily spawn the NPC via its spawner, **puppetize** it
   (NavMeshAgent off, kinematic, no root motion) and lerp to host state (`NpcTransform`, ~15 Hz). Death via
-  `NPC.Die()` after snapping to the host's death position (loot drops match).
+  `NPC.Die()` after snapping to the host's death position (loot: "Enemy loot" below).
 - Client animator driven directly: `MoveSpeed` + `IsAttacking`/`IsAttackingDoor` (hash overloads).
 - Multi-player aggro: retarget each NPC to the nearest standing player via
   `PlayerSync.PopulatePlayerTargets` (downed players excluded). `CanSeeTarget` is detoured — the
@@ -339,8 +339,7 @@ Consolidated 2026-12-18 from older per-subsystem notes.
   same level, a key or page taken again stayed on the peer. `OnWorldReset()` (ModEntry, scene initialized) clears them.
 - **The 10 Hz aim poll misses a quick look-and-press**, and the gain then counts as a script grant (copy stays on the peer). `KeyItemSync.NotePress` (the `Interaction.Interact()` prefix) keeps what
   the key was pressed on; it wins over the polled aim. `Interact()` only acts while `isUsing` is true.
-- Backpack upgrades intentionally not deduped (both players want capacity). Dropped items don't sync yet
-  (vanilla dropped-weapon mag-refill bug — careful). Containers (`BoxItems`) untested.
+- Backpack upgrades intentionally not deduped (both players want capacity). Dropped items and enemy loot: own sections below. Containers (`BoxItems`) untested.
 - **Key items / tools bypass `TryAddItem`** (`Sync/KeyItemSync.cs`): door keys (`ObjectType.Key`, `Player.collectedKeys`)
   and tools/puzzle items (`ObjectType.puzzleKey`, `PuzzleKeyHandler.ownedKeyTypes`) are added by value-param methods,
   so no hook: a polling tick remembers the aimed `Interaction.interactGO` object and, when the owned set grows for
@@ -485,6 +484,29 @@ Consolidated 2026-12-18 from older per-subsystem notes.
   (`StampPendingSave`). A trigger save the game skips (cassette mode) no longer replaces the waiting one: `saveindex.json` does not change then. Pickups still flying to the doll are finished before a host save.
 - Bench: `lootzones [pool=1]`, `lootzoneenter name= [item=<prefab>] [health=N]`, `lootzoneset`, `lootzoneroll`, `newcampaign`. Verified 2026-12-22 on two local instances: entry by either side, both at once, real physics,
   pickups, reload, older and unstamped saves, rejoin, link loss, both levels, New Campaign, repair off. Not tested: Steam, 3+ players, the Epilogue's one zone, a real E press.
+
+### Dropped items (`Sync/DropSync.cs`, `Hooks/DropDetours.cs`, `ItemDrop` = 71; key /37, kill-switch `IBMP_NO_DROP_SYNC=1`, set it on both sides, covers enemy loot too)
+- Decision (2026-12-22): everything is shared, soldier morphine included. Both see the same item, whoever takes it has it.
+- Every inventory drop ends in `ItemSpawnManager.SpawnItemInventoryDrop`, which makes the item ~0.3 s later in a closure. The detour sits on that closure (`DisplayClass24_0`, no params): the item, its guid and its ammo exist right
+  after it ran. The game saves and loads these items by itself.
+- Records (guid, prefab, scene, place, ammo, taken) live for the session and are sent again after a catch-up load; a real load clears them, because the save holds what it knows. A drop waits until its level is loaded.
+- **`SaveSync.WorldRound` on a client is the OLD round until its new scene is up.** The client can still act in the old world after `LoadBegin`; a pickup stamped with the new round would hide the item the save just restored.
+  `ItemPickup` carries the round since /37 and the host ignores an old one.
+- An empty gun: `TryAddItem` writes the magazine only when ammo > 0, so the taker's last magazine of that gun type came back. `LootSync.ClearEmptyDropAmmo` sets it to 0.
+- Swapping a melee weapon before any weapon was drawn: the game throws in `DropMelee` (no `GunHandler`) and the item stays, so no pickup is sent (`TryAddItem_Broadcast`).
+- Known limit: a rejoining client gets its bag as of the last host save, like everything it carries. Something it dropped after that save is then in its bag AND on the ground.
+- Items left in another level are gone after a load, as in the original (a save holds the objects of one level).
+- Bench: `drops`, `dropitem`, `droppkt`, `pickuppkt`, `bagforget`, `myhp`. The bench saves have a full host bag (11 of 8): pickups then fail for that reason. A weapon can be drawn only ~40 s after a load (`isBusy`).
+
+### Enemy loot (`Sync/EnemyLoot.cs`, `NpcLoot` = 72; same key and switch)
+- `NPC.Die` rolls `dropRate` and switches one child of `itemDropList` on; soldiers also get `soldierMophineDrop` when the local player is below 22 % health. In v1.08 only police and soldiers carry anything (pistol or shotgun ammo, morphine).
+  Each machine rolled for itself, and the items have no guid, so no pickup was ever sent.
+- The host's roll counts. `EnemyHost.Add` sees every death, however it happened, and `HostCapture` gives the items guids. Morphine also drops when a TEAMMATE in the same level is low (`StanceLowHealth` bit in `PlayerTransform`).
+- The client takes its own loot away inside `Die`, in the `AnimateDeath` detour that runs before both rolls (`dropRate = -1`, `soldierMophineDrop = null`). The host's list is applied every 0.5 s and sent again with every full roster.
+- **After the army came, a rejoining client's level has no old corpses.** `ApplyWithoutCorpse` makes the items from the enemy's prefab after 5 s without a copy.
+- `_taken` items are left alone: they are still flying to whoever took them.
+- Every load rolls the loot again, as in the original; both players then get the host's new roll.
+- Verified 2026-12-22 on two local instances (`.review/dr-test.py`): kills by either side, playing dead, kill-all, morphine, respawn, reload, rejoin, different levels, 80-140 ms with 2% loss, switch off. Not tested: Steam, 3+ players, a real E press.
 
 ### "Kill Zombies" zones (`Sync/KillZoneSync.cs`, `Hooks/KillZoneDetours.cs`, `KillZone` = 70; key /36, kill-switch `IBMP_NO_KILLZONE_SYNC=1`, set it on both sides)
 - Three `TriggerObjectActivator` with `isKillAllZombies` in the Prasnova police station: basement (always on) and two exits (on from the army event until 120 s after it). Not once-only.
