@@ -468,6 +468,24 @@ Consolidated 2026-12-18 from older per-subsystem notes.
   `MultipleEndingObjectManager.ActivateObjects` again: it ends in `NPCManager.SpawnNPCS()`. The ending also depends on playtime, not compared here.
 - Not covered: a pickup while the players are in different levels leaves the copy in the other one; a cure that arrives after the epilogue started does not change the ending.
 
+### Random loot zones (`Sync/LootZoneSync.cs`, `LootZoneRoll` = 68, `LootZoneState` = 69; key /35, kill-switch `IBMP_NO_LOOTZONE_SYNC=1`, set it on both sides)
+- Decision (2026-12-22): each `ItemSpawnTrigger` fires once per campaign for both players together, remembered through saves, reloads and level changes. Both see the same items; whoever grabs one takes it.
+  A save without our stamp = every zone unused.
+- **Two game bugs** (`game-bugs.md`): every load switches all zones off, and zone items have no guid, so the game does not save them. The first is worked around in `Sync/LootZoneRepair.cs`
+  (own switch `IBMP_NO_LOOTZONE_REPAIR=1`), which **may have to be deleted after a game update**. The second is part of the sync: `Tag` sets guid, `wasSpawnedAtRuntime` and `prefabName` like the game's own
+  drops, and then saves, loads and `LootSync` pickups work by themselves.
+- The walker's own game rolls (its health and ammo decide; a well-stocked player often gets nothing). The items are collected in the next mod tick, before any packet, save or level exit is handled.
+  The client hides its items until the host answers: same guids = shown, others = destroyed and the host's made. No answer: asked again every 5 s.
+- **Nothing happens before the world is restored** (`Player.LoadSaveLastPart`, no load round): the zones are on for ~0.5 s before `LoadGame`. `Refresh` then switches unused zones off and on, because Unity
+  sends no second enter to a player who already stands inside.
+- Used zones = stamp `ibmpLootZones` in the host save ("scene|zone name"). The stamp of a load is staged and swapped in at the scene init. Rolls stay in memory for the session: rejoin, late arrival in a level and
+  repeated packets all go through `Apply`, which skips guids that exist.
+- The doll does not fire a zone (its colliders send no enter); the prefix ignores it anyway.
+- **Save stamps** (tapes, campaign id, zones), fixed on the way: SaveGame writes its file before it returns. A load, a quit or a second save within the ~0.3 s before `HostTick` stamps it now stamps it first
+  (`StampPendingSave`). A trigger save the game skips (cassette mode) no longer replaces the waiting one: `saveindex.json` does not change then. Pickups still flying to the doll are finished before a host save.
+- Bench: `lootzones [pool=1]`, `lootzoneenter name= [item=<prefab>] [health=N]`, `lootzoneset`, `lootzoneroll`, `newcampaign`. Verified 2026-12-22 on two local instances: entry by either side, both at once, real physics,
+  pickups, reload, older and unstamped saves, rejoin, link loss, both levels, New Campaign, repair off. Not tested: Steam, 3+ players, the Epilogue's one zone, a real E press.
+
 ### Pickup absorb (`Sync/PickupAbsorb.cs`)
 - Vanilla: a picked-up world item flies to the player over a fixed ~0.35 s, ease-in-out, ending at a point ~1.2-1.4 m
   behind / below the camera, no scale change, then `SetActive(false)`. Measured with the bench: `track id=<guid>`, then

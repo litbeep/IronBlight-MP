@@ -5,7 +5,7 @@ namespace IronBlightMP.Net
     {
         /// <summary>Connection key — clients must present this to be accepted (also a coarse
         /// version gate: bump it on breaking protocol changes so mismatched builds bounce).</summary>
-        public const string Key = "ironblight-mp/34";
+        public const string Key = "ironblight-mp/35";
 
         /// <summary>Default listen/connect port for direct LiteNetLib connections.</summary>
         public const int DefaultPort = 47600;
@@ -85,5 +85,7 @@ namespace IronBlightMP.Net
         ElevatorState = 65,   // host → client: epoch, rev, phase, flags, carKey, floorKey, fromKey, elapsed (key /28)
         UnlockPickup = 66,    // either way, reliable: world round, guid, kind (1 attachment, 2 cure), value, name, sourceKey
         UnlockSet = 67,       // either way, reliable: world round, attachment count and values, cure count and values
+        LootZoneRoll = 68,    // client to host, reliable: world round, zone key, count and rolled items
+        LootZoneState = 69,   // host to client, reliable: count, then zone key, count and items for each used zone
     }
 }

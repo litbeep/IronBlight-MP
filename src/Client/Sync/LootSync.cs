@@ -50,6 +50,7 @@ namespace IronBlightMP.Sync
         /// <summary>The peer took a world item — remove our copy so it can't be picked up twice.</summary>
         public static void ApplyRemotePickup(string guid, int peerKey = 0)
         {
+            LootZoneSync.NoteTaken(guid);
             var go = FindCopy(guid, oss => oss.transform)?.gameObject;
             if (go == null)
             {

@@ -290,6 +290,7 @@ namespace IronBlightMP.Net
             IronBlightMP.Sync.NpcRangeTrigger.ClearCaches();
             IronBlightMP.Sync.SaveSync.OnNetStopped();   // restore the real save folder before RemoteKey clears
             Sync.UnlockSync.OnSessionEnded();
+            Sync.LootZoneSync.OnSessionEnded();
             RemoteKey = null;
             IronBlightMP.Sync.PlayerSync.ResetSession(); // drop avatars + re-arm join notices next session
             _host = null; _client = null; _steam = _steamHost = false;   // IsHost / IsClient are false from here on
@@ -767,6 +768,14 @@ namespace IronBlightMP.Net
 
         /// <summary>Host: reliable ElevatorState to one peer (peerId >= 0) or every client (-1).</summary>
         internal static void SendElevatorState(NetDataWriter w, int peerId)
+        {
+            if (!_running || !IsHost) return;
+            if (peerId >= 0) SendToPeer(peerId, w); else ToAll(w, true);
+        }
+
+        internal static void SendLootZoneRoll(NetDataWriter w) { if (ClientConnected) ToServer(w, true); }
+
+        internal static void SendLootZoneState(NetDataWriter w, int peerId)
         {
             if (!_running || !IsHost) return;
             if (peerId >= 0) SendToPeer(peerId, w); else ToAll(w, true);

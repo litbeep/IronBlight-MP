@@ -11,6 +11,8 @@ namespace IronBlightMP.Hooks
         {
             try { Sync.KeyItemSync.OnInventoryRestored(__instance); }
             catch (System.Exception e) { MelonLogger.Warning("[keypool] inventory restore threw: " + e.Message); }
+            try { Sync.LootZoneSync.OnWorldRestored(); }
+            catch (System.Exception e) { MelonLogger.Warning("[lootzone] world restore threw: " + e.Message); }
         }
     }
 }

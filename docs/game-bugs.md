@@ -1,0 +1,88 @@
+# Bugs in the original game
+
+Bugs in Iron Blight itself, not in the mod, written up so they can be reported to the developers.
+
+## 1. Random loot zones switch off after any save is loaded
+
+**Status:** not reported. Found and reproduced 2026-12-22 on v1.08, without our mod (see "Test").
+
+### Report text
+
+> **Random item spawns stop working after loading a save**
+>
+> Version: 1.08 (Steam, Windows)
+>
+> The item spawn triggers that place random items based on the player's health and ammo stop working once a save has been loaded. They
+> stay off for the rest of the campaign.
+>
+> **Steps**
+> 1. Start a New Campaign and go on to Dormitory. Item spawn triggers work.
+> 2. Save in Dormitory, then load that save with Continue.
+> 3. Walk through an item spawn trigger that was not used before saving.
+>
+> **Expected:** items spawn, as they would have before loading.
+> **Actual:** nothing spawns. Every item spawn trigger in the level is inactive. The same happens when entering a new level while a save
+> exists.
+>
+> **Likely cause:** the save stores each trigger in `itemSpawnTriggers` as an object reference, which is written to the file as a Unity
+> `instanceID`. These IDs change every time a level is loaded, so none of the saved entries match on load. A trigger without a match is
+> set inactive. The loop also runs when the save belongs to a different level, where nothing can match.
+>
+> **How to see it in a save file:** save again after loading. Every entry in `itemSpawnTriggers` has `"val": false`, and the `name` field is empty.
+>
+> **Suggested fix:** store the trigger's name instead of a reference (the names already contain a unique ID, for example
+> `Item Spawn Trigger: 7229d1cf`), leave a trigger on when the save has no entry for it, and skip the loop when the save is from another level.
+
+### Evidence
+- Scene files: all 78 triggers ship switched on (Tutorial 14, Dormitory 14, Prasnova 49, Epilogue 1; 129 spawn points). Names are unique within each level.
+- Code (`SaveSystem.SaveGame` / `LoadGame`): saved as `{name: "", key: <reference>, val: activeSelf}`; `LoadGame` looks for an entry whose `key` is alive and has
+  the same name, else `SetActive(false)`. The triggers have no `ObjectStateSave`, so nothing switches them back on.
+- Saves: all 34 different save files on this PC (co-op, bench and backups) have every zone off, and none holds a spawned item. The Prasnova saves use 6 different sets of IDs with not one ID in common.
+- Bench, both players: the 12 triggers sampled per level were off in Dormitory, Prasnova and the Epilogue.
+
+### Test
+Run on a copy of the installed game (same `GameAssembly.dll`) without our mod and with its own save folder. A small MelonLoader driver called the game's own
+`OnNewGame`, `OnLoadLevel`, `SaveGame` and `OnContinue` and moved the player into the triggers.
+
+| Step | Triggers on | Items |
+| :-- | :-- | :-- |
+| New Campaign, Tutorial, no save | 14 of 14 | |
+| On to Dormitory, no save | 14 of 14 | 3 triggers entered: 4 items |
+| Save in Dormitory | 11 of 14 (file says the same) | |
+| Continue | **0 of 14** | 3 unused triggers entered: 0 items |
+| Save again | file: 0 of 14 | |
+
+Control, second copy: Dormitory loaded twice without a save = 14 of 14 both times. Prasnova with a Dormitory save on disk = **0 of 49**; Prasnova again with the save
+files moved away = 49 of 49. So the save file causes it, not the level load.
+
+- The driver hooks nothing. Comparing the game code in memory with the file showed 48 changed bytes, all from the loader: `SceneManager.Internal_SceneLoaded` /
+  `Internal_SceneUnloaded` and the il2cpp runtime. No game script was changed.
+- Not tested: a game without any loader, and dying instead of Continue.
+- Run it again: `.review/vanilla-test/` (local only; `run.ps1` needs the two game copies `E:\IronBlight-bugtestA` and `B`, removed after the test).
+
+### In co-op
+The mod makes it slightly worse: it saves at every level exit, so a save always exists in the next level. In the original game the Tutorial -> Dormitory change does not
+save by itself, so Dormitory's triggers are still on at the first visit if nothing else saved in the Tutorial.
+
+### Our workaround
+`src/Client/Sync/LootZoneRepair.cs`: after a load it switches the unused zones back on. `Sync/LootZoneSync.cs` remembers the used ones (stamp `ibmpLootZones` in the co-op save) and shares them.
+**The repair only works around this bug and may have to go once the game fixes it.**
+- It is separate from the sync (own file, own kill switch `IBMP_NO_LOOTZONE_REPAIR=1`, one call in `LootZoneSync.Refresh`), so it can be deleted while the sync stays.
+- After every game update, check whether the bug is still there: run the test above, or load and save **with the repair off** and look for `"val": true` in `itemSpawnTriggers`. With the repair on, our own
+  switched-on zones show up as true.
+- The log helps: `[lootzone] the game left N zone(s) on after loading a save` means the bug is probably fixed.
+- If the game fixed it: delete the repair. The sync still switches off what our stamp calls used, and old co-op saves keep loading (the game ignores the extra key).
+
+## 2. Items from a random loot zone are not saved
+
+**Status:** not reported. Found 2026-12-22 on v1.08 in the code and in the item prefabs (read at runtime); not reproduced in a game without our mod. Hidden behind bug 1: after a load no zone works anyway.
+
+The items a zone places have no save ID. Dropped items get one (`SpawnItemInventoryDrop` sets the GUID, `wasSpawnedAtRuntime` and `prefabName`), but `ItemSpawnTrigger.OnTriggerEnter` only creates the object. An item the player
+leaves lying there is therefore gone after a load, and its zone does not fire again.
+
+**Suggested fix:** give these items the same three fields as dropped items.
+
+In co-op our sync does exactly that, because both players need the same ID for an item. This part is not a removable workaround: the sync depends on it.
+
+## Also known
+- **Held cassette tapes are not saved** (v1.08, confirmed in single-player with `IBMP_MODE=off`): see "Vanilla v1.08 does not persist held tapes" in `sync-gotchas.md`. Not written up as a report yet.

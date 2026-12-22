@@ -272,6 +272,7 @@ public class ModEntry : MelonMod
         Sync.ElevatorSync.Tick();         // elevator moves, state sync, exit rule
         Sync.JournalSync.Tick();          // journal pages -> shared + notice
         Sync.UnlockSync.Tick();           // shared weapon attachments and cures
+        Sync.LootZoneSync.Tick();
         Sync.ChangeLog.Tick();            // host change log: replay to a rejoined client
         Sync.DebrisSnapshot.Tick();       // host casing/mag snapshot: spawn for a rejoined client
         Sync.VisualHistory.Tick();        // host decal/impact history: replay to a rejoined client
@@ -368,6 +369,7 @@ public class ModEntry : MelonMod
         Sync.RangedFallback.Clear();   // forget per-enemy ranged stall timers
         Sync.SaveSync.OnSceneInitialized(sceneName); // coordinated load: scene is up, start the settle timer
         Sync.SceneSync.NotifyLocalScene(sceneName); // tell the peer which scene we're now in
+        Sync.LootZoneSync.OnSceneInitialized();
         Sync.ElevatorSync.OnSceneInit();            // rebuild the elevator index, arm the exit check
         UI.UiProbe.OnScene(sceneName);
         UI.MainMenuButton.OnScene(sceneName);

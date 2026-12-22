@@ -411,6 +411,8 @@ namespace IronBlightMP.Sync
             _handshaken = false;
             if (CoopNet.IsClient) { _redirectOk = false; _verifyPending = true; }
             ForgetWorldIfMidLoad("net stopped", false);   // before _cStage / _cContinued are reset
+            try { StampPendingSave(); }   // stopped or quit right after a save, before HostTick stamped it
+            catch (Exception e) { Warn("stamping the last save threw: " + e.Message); }
             _hActive = false; _joinPending = false; _pullAfterNewGame = false; _mirrorPending = false;
             _cStage = CStage.Idle; _capStage = 0; _capWantSha = null; _swallowed = false; _deferred = false;
             _remoteCampaign = null; _lastMatch = true; _cContinued = false; _gateDropped.Clear();   // _clientCampaign stays: that world is still what we stand in
@@ -503,6 +505,8 @@ namespace IronBlightMP.Sync
         /// <summary>MainMenu.OnNewGame prefix: the host starts a New Campaign - a fresh id, and the old world's mirror state goes.</summary>
         internal static void OnNewGame()
         {
+            try { if (CoopNet.IsRunning) LootZoneSync.OnNewCampaign(); }
+            catch (Exception e) { Warn("loot zone campaign reset threw: " + e.Message); }
             if (Disabled || !CoopNet.IsRunning || !CoopNet.IsHost || !RedirectActive) return;
             _hostCampaign = Guid.NewGuid().ToString("N");
             _hostBlob = null; _hostHash = null; _hostScene = null; _lastSentHash = null; _mirrorPending = false;
@@ -525,22 +529,45 @@ namespace IronBlightMP.Sync
         public static void HostOnSaveGame(bool isTrigger)
         {
             if (Disabled || !CoopNet.IsHost) return;
+            string index = ReadSaveIndex();
+            if (index != null && index == _indexBefore)
+            {   // e.g. a trigger save in cassette mode: an earlier save may still wait for its own stamp
+                Log($"host SaveGame(trigger={isTrigger}) wrote nothing");
+                _lastSaveAt = _savedBefore;   // else the replay log loses what happened since the last written save
+                return;
+            }
             _mirrorPending = true; _mirrorSince = Now; _mirrorSinceUtc = LastSaveStartUtc;
             _tapesAtSave = -1;
             try { if (!KeyItemSync.IsDisabled && Player.instance != null) _tapesAtSave = Player.instance.cassetteCount; } catch { }
+            _zonesAtSave = null;
+            try { _zonesAtSave = LootZoneSync.KeysForSave(); }
+            catch (Exception e) { Warn("capture loot zones threw: " + e.Message); }
             Log($"host SaveGame(trigger={isTrigger}) -> will mirror the file once written");
         }
 
+        // Every save that is really written moves nextSlotIndex on.
+        private static string _indexBefore;
+        private static string ReadSaveIndex()
+        {
+            try { string p = SaveSystem.saveIndexPath; return File.Exists(p) ? File.ReadAllText(p) : null; }
+            catch { return null; }
+        }
+
         private static int _tapesAtSave = -1;
+        private static List<string> _zonesAtSave;
         private static readonly System.Text.RegularExpressions.Regex TapeKeyRx =
             new System.Text.RegularExpressions.Regex("\"ibmpCassetteCount\"\\s*:\\s*-?\\d+");
 
         private static readonly System.Text.RegularExpressions.Regex CampaignKeyRx =
             new System.Text.RegularExpressions.Regex("\"ibmpCampaign\"\\s*:\\s*\"[0-9A-Za-z]*\"");
 
-        /// <summary>Stamp the held-tape count (n >= 0) and the campaign id (non-empty) into the save text as top-level keys,
-        /// keeping the game's formatting.</summary>
-        private static byte[] StampSave(byte[] data, int n, string campaign)
+        // Consume quoted strings whole and balance any nested arrays.
+        private static readonly System.Text.RegularExpressions.Regex LootZonesKeyRx =
+            new System.Text.RegularExpressions.Regex(
+                @"(?<!\\)""ibmpLootZones""\s*:\s*\[(?>(?:""(?:\\.|[^""\\])*""|[^\[\]""]+|(?<nested>\[)|(?<-nested>\]))*)(?(nested)(?!))\]");
+
+        /// <summary>Stamp co-op keys into the save text, keeping the game's formatting.</summary>
+        private static byte[] StampSave(byte[] data, int n, string campaign, List<string> zones)
         {
             try
             {
@@ -558,6 +585,12 @@ namespace IronBlightMP.Sync
                     if (CampaignKeyRx.IsMatch(text)) text = CampaignKeyRx.Replace(text, key, 1);
                     else add += "\n    " + key + ",";
                 }
+                if (zones != null)
+                {
+                    string key = "\"ibmpLootZones\": " + System.Text.Json.JsonSerializer.Serialize(zones);
+                    if (LootZonesKeyRx.IsMatch(text)) text = LootZonesKeyRx.Replace(text, key.Replace("$", "$$"), 1);
+                    else add += "\n    " + key + ",";
+                }
                 if (add.Length > 0)
                 {
                     int i = text.IndexOf('{');
@@ -567,6 +600,25 @@ namespace IronBlightMP.Sync
                 return new System.Text.UTF8Encoding(false).GetBytes(text);
             }
             catch (Exception e) { Warn("stamp save threw: " + e.Message); return null; }
+        }
+
+        private static List<string> ReadLootZones(byte[] data)
+        {
+            try
+            {
+                if (JsonNode.Parse(data)?["ibmpLootZones"] is not JsonArray zones) return null;
+                var keys = new List<string>();
+                foreach (var zone in zones)
+                {
+                    if (zone is JsonValue value && value.TryGetValue<string>(out string key))
+                    {
+                        keys.Add(key);
+                        if (keys.Count == 1024) break;
+                    }
+                }
+                return keys;
+            }
+            catch (Exception e) { Warn("read loot zones threw: " + e.Message); return null; }
         }
 
         private static int ReadTapes(byte[] data)
@@ -685,7 +737,9 @@ namespace IronBlightMP.Sync
         {
             var data = ReadLatestSave(out string path);
             if (data == null) { Log("host OnContinue: no valid save file - plain load, nothing to sync"); return; }
+            data = StampPendingSave() ?? data;
             SetHostBlob(data, "load");
+            LootZoneSync.StageFromSave(ReadLootZones(data));
             if (RedirectActive) KeyItemSync.SetPendingTapes(ReadTapes(data));
             _hostCampaign = ReadCampaign(data);
             Log($"host loads campaign {CShort(_hostCampaign)} from '{Path.GetFileName(path)}'");
@@ -787,7 +841,13 @@ namespace IronBlightMP.Sync
             _hClientReady = true;
             Log($"LoadReady #{id} from client");
             if (_hCatchUp) KeyItemSync.OnPeerRestored(peerId);
-            if (_hCatchUp) { ChangeLog.SendReplay(peerId); VisualHistory.SendReplay(peerId); DebrisSnapshot.Send(peerId); }
+            if (_hCatchUp)
+            {
+                LootZoneSync.SendAll(peerId);
+                ChangeLog.SendReplay(peerId);
+                VisualHistory.SendReplay(peerId);
+                DebrisSnapshot.Send(peerId);
+            }
             TrimLog();
             HostTryRelease();
         }
@@ -875,6 +935,7 @@ namespace IronBlightMP.Sync
         public static void OnLoadBegin(int id, string hash, string scene, bool catchUp)
         {
             if (Disabled || !CoopNet.IsClient) return;
+            LootZoneSync.DropStaged();
             Log($"LoadBegin #{id}: scene='{scene}' sha={hash.Substring(0, Math.Min(12, hash.Length))} catchUp={catchUp}");
             _swallowed = false;
             if (!_handshaken || !_redirectOk)
@@ -1026,6 +1087,7 @@ namespace IronBlightMP.Sync
         private static void ClientAbort(string why, bool sendReady)
         {
             Warn($"client load aborted: {why}");
+            LootZoneSync.DropStaged();
             ForgetWorldIfMidLoad("abort");
             if (sendReady) SendLoadReady(_cId);
             _cStage = CStage.Idle;
@@ -1053,13 +1115,21 @@ namespace IronBlightMP.Sync
             get => _lastSaveAt;
             set
             {
+                _savedBefore = _lastSaveAt;
                 _lastSaveAt = value;
+                try { if (StampPendingSave() != null) _mirrorPending = true; }   // two saves at once: the earlier one gets its own stamp first, and is still mirrored if this one writes nothing
+                catch (Exception e) { Warn("stamping the previous save threw: " + e.Message); }
+                _indexBefore = CoopNet.IsHost ? ReadSaveIndex() : null;
+                try { LootZoneSync.BeforeHostSave(); }
+                catch (Exception e) { Warn("collecting loot zones before save threw: " + e.Message); }
                 try { UnlockSync.FinishHidesBeforeHostSave(); }
                 catch (Exception e) { Warn("finishing unlock hides before save threw: " + e.Message); }
+                try { if (CoopNet.IsHost) PickupAbsorb.Clear(); }
+                catch (Exception e) { Warn("finishing pickups before save threw: " + e.Message); }
                 ChangeLog.CaptureSwitchesAtSave(value);
             }
         }
-        private static float _lastSaveAt = -100f;
+        private static float _lastSaveAt = -100f, _savedBefore = -100f;
 
         /// <summary>MainMenu.OnLoadLevel prefix (main thread): the local player is leaving for <paramref name="target"/>.
         /// Vanilla saves at the exit only on one peer (the other follows via SceneSync), so save here too, otherwise
@@ -1068,6 +1138,8 @@ namespace IronBlightMP.Sync
         public static void OnLevelExit(string target)
         {
             UnlockSync.OnLevelExit();
+            try { LootZoneSync.OnLevelExit(); }
+            catch (Exception e) { Warn("loot zone level exit threw: " + e.Message); }
             if (Disabled || !CoopNet.IsRunning || Loading) return;
             string from = SceneSync.LocalScene;
             if (string.IsNullOrEmpty(from) || from == "MainMenu" || string.IsNullOrEmpty(target) || target == "MainMenu" || from == target) return;
@@ -1190,8 +1262,6 @@ namespace IronBlightMP.Sync
             {
                 var host = JsonNode.Parse(hostBlob).AsObject();
                 string hostScene = host["sceneName"]?.GetValue<string>();
-                int spawnTriggers = host["itemSpawnTriggers"] is JsonArray ist ? ist.Count : -1;
-                Log($"itemSpawnTriggers: {spawnTriggers} entries - RISK: keyed by Unity instanceID, may differ between processes");
                 int applied = 0; bool ownPos = false;
                 _cCampaign = ReadCampaign(hostBlob);
                 var profile = ChooseProfile(sha, _cCampaign, out string profScene, out bool exactProfile);
@@ -1226,7 +1296,9 @@ namespace IronBlightMP.Sync
                 }
                 Log($"merge: host world '{hostScene}' + own profile ({(profile == null ? "none" : applied + " player keys")}), position from {(ownPos ? "client's own" : "host")}");
                 byte[] merged = System.Text.Encoding.UTF8.GetBytes(host.ToJsonString());
-                return WriteMergedSlot(merged);
+                if (!WriteMergedSlot(merged)) return false;
+                LootZoneSync.StageFromSave(ReadLootZones(hostBlob));
+                return true;
             }
             catch (Exception e) { Warn("merge threw: " + e); return false; }
         }
@@ -1507,6 +1579,40 @@ namespace IronBlightMP.Sync
             else if (CoopNet.IsClient) ClientTick();
         }
 
+        private static bool IsFreshSave(string path) =>
+            File.GetLastWriteTimeUtc(path) >= _mirrorSinceUtc.AddMilliseconds(-50);
+
+        private static byte[] StampHostSave(byte[] data, string savePath)
+        {
+            string stampId = string.IsNullOrEmpty(_hostCampaign) ? null : _hostCampaign;
+            if (!RedirectActive || data == null || (_tapesAtSave < 0 && stampId == null && _zonesAtSave == null))
+                return data;
+
+            var stamped = StampSave(data, _tapesAtSave, stampId, _zonesAtSave);
+            if (stamped == null) return data;
+            try
+            {
+                string tmp = savePath + ".tmp";
+                File.WriteAllBytes(tmp, stamped);
+                File.Move(tmp, savePath, true);
+                Log($"stamped ibmpCassetteCount={_tapesAtSave} ibmpCampaign={CShort(stampId)} ibmpLootZones={_zonesAtSave?.Count} into '{Path.GetFileName(savePath)}'");
+            }
+            catch (Exception e) { Warn($"write stamped save threw: {e.Message} - the blob still carries the stamp, but a later Continue of '{Path.GetFileName(savePath)}' would read it as a legacy save"); }
+            return stamped;
+        }
+
+        /// <summary>Host: the newest save still waits for HostTick's stamp. Do it now (SaveGame writes its file before it returns).
+        /// Returns the stamped bytes, null when nothing waits.</summary>
+        private static byte[] StampPendingSave()
+        {
+            if (!_mirrorPending || !CoopNet.IsHost) return null;
+            var data = ReadLatestSave(out string path);
+            if (data == null || !IsFreshSave(path)) return null;
+            data = StampHostSave(data, path);
+            _mirrorPending = false; _tapesAtSave = -1; _zonesAtSave = null;
+            return data;
+        }
+
         private static void HostTick()
         {
             float now = Now;
@@ -1514,7 +1620,7 @@ namespace IronBlightMP.Sync
             {
                 _mirrorPending = false;
                 var data = ReadLatestSave(out string savePath);
-                if (data != null && File.GetLastWriteTimeUtc(savePath) < _mirrorSinceUtc.AddMilliseconds(-50))
+                if (data != null && !IsFreshSave(savePath))
                 {   // a skipped trigger save: the newest file is an older save (possibly another campaign's) - never mirror it
                     Log($"no fresh save written - not mirrored ('{Path.GetFileName(savePath)}' is from {File.GetLastWriteTimeUtc(savePath):HH:mm:ss.fff}, save started {_mirrorSinceUtc:HH:mm:ss.fff})");
                     data = null;
@@ -1526,24 +1632,9 @@ namespace IronBlightMP.Sync
                     SendCampaign();
                     WatchMatch();
                 }
-                string stampId = string.IsNullOrEmpty(_hostCampaign) ? null : _hostCampaign;
-                if (RedirectActive && (_tapesAtSave >= 0 || stampId != null) && data != null)
-                {
-                    var stamped = StampSave(data, _tapesAtSave, stampId);
-                    if (stamped != null)
-                    {
-                        data = stamped;   // the mirrored blob always carries the stamp, even if the file write below fails
-                        try
-                        {
-                            string tmp = savePath + ".tmp";
-                            File.WriteAllBytes(tmp, stamped);
-                            File.Move(tmp, savePath, true);
-                            Log($"stamped ibmpCassetteCount={_tapesAtSave} ibmpCampaign={CShort(stampId)} into '{Path.GetFileName(savePath)}'");
-                        }
-                        catch (Exception e) { Warn($"write stamped save threw: {e.Message} - the blob still carries the stamp, but a later Continue of '{Path.GetFileName(savePath)}' would read it as a legacy save"); }
-                    }
-                }
+                data = StampHostSave(data, savePath);
                 _tapesAtSave = -1;
+                _zonesAtSave = null;
                 if (data != null && SetHostBlob(data, "autosave") && CoopNet.HasPeer) SendBlobIfNeeded();
             }
             if (_joinPending) JoinTick();
