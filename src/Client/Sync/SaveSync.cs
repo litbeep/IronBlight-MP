@@ -698,6 +698,7 @@ namespace IronBlightMP.Sync
             if (peer) _pulledAt = Now;
             CutsceneSync.OnLoadStarted();
             BeginLocalLoading();
+            try { KeyItemSync.OnLoadStarted(catchUp: false); } catch (Exception e) { Warn("keypool load start threw: " + e.Message); }
             Log($"host LoadBegin #{_hId}: '{_hostScene}' sha={_hostHash.Substring(0, 12)} file='{Path.GetFileName(path)}' peer={peer}");
             if (peer)
             {
@@ -785,6 +786,7 @@ namespace IronBlightMP.Sync
             if (!_hActive || id != _hId) { Log($"stale LoadReady #{id} ignored (round #{_hId} active={_hActive})"); return; }
             _hClientReady = true;
             Log($"LoadReady #{id} from client");
+            if (_hCatchUp) KeyItemSync.OnPeerRestored(peerId);
             if (_hCatchUp) { ChangeLog.SendReplay(peerId); VisualHistory.SendReplay(peerId); DebrisSnapshot.Send(peerId); }
             TrimLog();
             HostTryRelease();
@@ -888,6 +890,7 @@ namespace IronBlightMP.Sync
             CutsceneSync.OnLoadStarted();
             ChangeLog.DropPendingReplay();
             BeginLocalLoading();
+            try { KeyItemSync.OnLoadStarted(catchUp); } catch (Exception e) { Warn("keypool load start threw: " + e.Message); }
         }
 
         public static void OnLoadRelease(int id)
@@ -1068,6 +1071,7 @@ namespace IronBlightMP.Sync
             if (Disabled || !CoopNet.IsRunning || Loading) return;
             string from = SceneSync.LocalScene;
             if (string.IsNullOrEmpty(from) || from == "MainMenu" || string.IsNullOrEmpty(target) || target == "MainMenu" || from == target) return;
+            try { KeyItemSync.OnLevelExit(); } catch (Exception e) { Warn("keypool level exit threw: " + e.Message); }
             var p = Player.instance;
             if (p == null || DownedState.IsDowned || p.health <= 0f || IsSaving()) return;
             if (Now - LastSaveAt < 3f) { Log($"level-exit save skipped ({from} -> {target}): saved {Now - LastSaveAt:0.0}s ago"); return; }

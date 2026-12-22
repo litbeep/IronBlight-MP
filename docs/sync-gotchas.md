@@ -329,8 +329,12 @@ Consolidated 2026-12-18 from older per-subsystem notes.
 - **Key items / tools bypass `TryAddItem`** (`Sync/KeyItemSync.cs`): door keys (`ObjectType.Key`, `Player.collectedKeys`)
   and tools/puzzle items (`ObjectType.puzzleKey`, `PuzzleKeyHandler.ownedKeyTypes`) are added by value-param methods,
   so no hook: a polling tick remembers the aimed `Interaction.interactGO` object and, when the owned set grows for
-  that kind+value within 5 s, sends `KeyItemPickup` (GUID, kind, value, name). Baseline resets on
-  scene/Player/handler change.
+  that kind+value within 5 s, sends `KeyItemPickup` (GUID, kind, value, name).
+- **Take the baseline when the game has restored the inventory, not when the new Player appears.** `Player.Start` waits 0.5 s (scaled), then `SaveSystem.LoadGame` APPENDS
+  the saved tools to `ownedKeyTypes`. A baseline taken before that made the restored tools look like a gain: the client sent them as deltas, the host added them on top, and
+  every load doubled them (1, 2, 4 ... then +99; a bench save held 1287). `LoadGame` ends every path, "no save" included, in `Player.LoadSaveLastPart()` (no params):
+  its Harmony prefix (`Hooks/InventoryRestoreHook.cs`) takes the baseline. It belongs to the instance ids of Player and handler; without one `Tick` does nothing (after 10 s
+  outside a load it takes one anyway and warns).
 - The peer hides the object plus its `mapIcon` (never `RemoveFromMap`: value param) and pushes a `CoopMessages`
   notice "<name> picked up the <item>". 
 - **Door keys (kind 1) and SINGLE-USE tools are single-owner; reusable tools stay pooled** (protocol /20, 2026-12-21).
@@ -344,7 +348,8 @@ Consolidated 2026-12-18 from older per-subsystem notes.
   - Duplicates are settled ONLY on a client's first report after (re)joining (old pooled saves, keys migrated on a
     disconnect): host first, then the first client; the loser gets `KeyDrop` (57) -> removes it, "<holder> already carries
     the <item>". No later duplicate rule: the world holds several copies of some tools (lockpicks), and a pickup is hidden for
-    everyone, so a later same-type gain is a real second copy.
+    everyone, so a later same-type gain is a real second copy. "First" means the first one after its catch-up load (`OnPeerRestored`): a rejoining client that still
+    stands in the old world reports before that, and its profile then brought items back that the host had taken over.
   - Peer leaves (NetNode disconnect, Steam prune, `PlayerLeave`) -> `HostOnPeerLeft` before `RemovePeer`: their items move to
     the host next tick, "<name> left - you now carry ...". Tools add their counts; door keys are a set. The PlayerSync
     8 s heartbeat is NOT a leave: a stalled main thread (`freeze ms=20000`, level loads) stops transforms while LiteNetLib's
@@ -363,6 +368,13 @@ Consolidated 2026-12-18 from older per-subsystem notes.
   client -> host as `KeyPoolDelta(token, seq, kind, value, delta)`; the host applies them and broadcasts `KeyPoolState`
   (hostSeq, per-token acks, entries) on change, on `KeyPoolReq` (every client rebase) and every 10 s. A client reconciles
   exactly (host wins) but skips a snapshot while its token's ack < its last sent seq. Kill switch `IBMP_NO_KEYITEM_SYNC=1`.
+  - **A reusable tool is owned or not, never counted** (since 2026-12-22). Vanilla `InteractObject` checks `Contains` before it adds any tool. `Snapshot` counts one, `ApplyOne`
+    adds only if absent, and extra copies in the real list are removed, which heals old saves at their next save. Tapes keep real counts.
+  - **Load round** (`SaveSync.LocalLoading`): no pool traffic. The host acknowledges and drops deltas queued before or during its own load (`OnLoadStarted`, `OnPoolDelta`): they belong
+    to the old world. The host's save wins exactly. Limit: a round released by the 45 s timeout would still take a delta that was under way that long.
+  - **Level change** (no round): the pool goes along. Each peer saves at the exit, so a pickup applied after the host's exit save would be missing in the next level:
+    `OnLevelExit` -> the host's next baseline adds the tools it had before. The same list keeps a queued tool gain when the client disconnects meanwhile.
+  - Bench: `keypool` shows `count` and `raw` (copies in the game's list). Verified 2026-12-22 on two local instances: load, save + reload, both level changes, pickups from either side.
 - `InteractionObject.nameText` is a localization ID (`PUZZLE_ITEM_LOCKPICK_NAME`): resolve it with
   `LocalizationManager.instance.GetText(id)`; door keys have none, so the notice humanizes the enum ("black key").
   Pool-only tool names are built as `PUZZLE_ITEM_<UPPER_SNAKE>_NAME` (works for Hammer, Screwdriver, Car Battery);
