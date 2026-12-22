@@ -210,6 +210,7 @@ namespace IronBlightMP.Debugging
             ("bikes", "bikes [tree=1]  (every bicycle, the local rider; tree = prefabs and ride visuals in full)", CmdBikes),
             ("bikeoff", "bikeoff  (get off through the game's own HopOffBike; get on with take id=<bike guid>)", CmdBikeOff),
             ("bikeride", "bikeride [v=-1..1] [h=-1..1] [speed=N]  (pedal and steer input, held until changed)", CmdBikeRide),
+            ("chasespeed", "chasespeed  (host: speed of every living enemy as the game gets it, and with the rider flag off and on)", CmdChaseSpeed),
             ("pickuppkt", "pickuppkt guid=<id> [round=N]  (send an ItemPickup packet)", CmdPickupPacket),
             ("myhp", "myhp [v=N]  (set this player's health directly)", CmdMyHp),
             ("bagforget", "bagforget item=<name>  (remove an item from the bag without dropping it)", CmdBagForget),

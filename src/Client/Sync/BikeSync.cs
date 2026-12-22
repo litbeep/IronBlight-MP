@@ -656,6 +656,14 @@ namespace IronBlightMP.Sync
             _nRequests = _nGrants = _nRefusals = _nStates = _nClaims = 0;
         }
 
+        /// <summary>True while the table has this player on any bike.</summary>
+        internal static bool IsRiding(int playerId)
+        {
+            foreach (var entry in _table)
+                if (playerId != None && entry.Rider == playerId) return true;
+            return false;
+        }
+
         /// <summary>The bike object a teammate is riding, or null.</summary>
         internal static Transform RiddenBy(int playerId, int color)
         {

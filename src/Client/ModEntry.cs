@@ -254,6 +254,7 @@ public class ModEntry : MelonMod
         Hooks.KillZoneDetours.TryInstall(); // native detour on the kill-all-zombies routine; before a mirrored soldier can spawn
         Hooks.DropDetours.TryInstall();
         Hooks.BikeDetours.TryInstall();   // native detour on BicycleMovement.HopOnBike (bike ownership)
+        Hooks.BikeChaseDetours.TryInstall(); // native detour on NPC.GetAgentSpeed (speed-up against a rider, per target)
         EnemySync.UpdateMirrors();  // client: interpolate mirrored enemies
         Sync.ReviveSystem.Tick();   // hold-to-revive a downed teammate
         Sync.DownedState.Tick();    // both-down: fade + reload last autosave

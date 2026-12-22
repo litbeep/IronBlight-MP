@@ -548,7 +548,10 @@ Consolidated 2026-12-18 from older per-subsystem notes.
 - Grip targets are the bones of the game's first-person bike hands, cloned without renderers. Tune the rider with `IBMP_BIKE_POSE="hipY,hipZ,lean,bend,ankleUp,ankleBack,pedalSide,crankRadius"`.
 - Sounds are our own FMOD instances (P/Invoke `fmodstudio`): `AudioManager.Stop(name)` stops every instance of a name, the local rider's too. The event GUID is read from the `Sound` object's memory.
 - A rider who goes down is taken off the bike; the get-off hop gives `canMove` back, so it is taken away again.
-- As in the original: a save made while the HOST rides does not hold that bike, it is back at its first place after a load. The +20 % enemy speed against a rider looks at the host's own ride only.
+- As in the original: a save made while the HOST rides does not hold that bike, it is back at its first place after a load.
+- **Speed-up against a rider** (`Hooks/BikeChaseDetours.cs`): `NPC.GetAgentSpeed` gives alert `fast` and `taller` enemies up to 20 % more sprint speed (total capped at 1.1 x `sprintSpeed`) while `PlayerMovement.instance` rides, whoever
+  they chase. On the host that is the host player only, so for an enemy whose `npcTarget` is a teammate the detour sets the flag to whether THAT player rides, for the length of the call. One call only eases `NPC.speed`: compare settled values (bench `chasespeed`).
+- Bench trap: a freshly spawned enemy moves to a start point of its own in its first frame, so `spawn at=` needs a `place` about 1 s later.
 - Bench: `bikes [tree=1]`, `take id=<bike guid>` (get on), `bikeride v= h= speed=`, `bikeoff`. Get off is refused above speed 2.
 
 ### Pickup absorb (`Sync/PickupAbsorb.cs`)

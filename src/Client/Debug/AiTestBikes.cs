@@ -103,5 +103,22 @@ namespace IronBlightMP.Debugging
             if (args.Has("speed")) bm.currentSpeed = args.Float("speed", 0f);
             return new Dictionary<string, object> { ["input"] = $"{bm.moveInput.x:F2},{bm.moveInput.y:F2}", ["speed"] = bm.currentSpeed, ["riding"] = PlayerMovement.instance.isBikeMode };
         }
+
+        private static Dictionary<string, object> CmdChaseSpeed(Args args)
+        {
+            long calls = Hooks.BikeChaseDetours.Calls;
+            var list = new List<object>();
+            foreach (var n in SceneAll<NPC>())
+            {
+                if (SafeIsDead(n) || !n.gameObject.activeInHierarchy) continue;
+                var (now, off, on) = Hooks.BikeChaseDetours.Bench(n);
+                list.Add(new Dictionary<string, object>
+                {
+                    ["id"] = NpcId(n), ["variant"] = n.npcVariant.ToString(), ["target"] = DescribeTarget(n.npcTarget), ["alert"] = n.IsAlert, ["sprint"] = n.sprintSpeed,
+                    ["now"] = now, ["off"] = off, ["on"] = on, ["agent"] = n.agent != null ? n.agent.speed : 0f,
+                });
+            }
+            return new Dictionary<string, object> { ["npcs"] = list, ["calls"] = calls, ["flag"] = PlayerMovement.instance.isBikeMode };
+        }
     }
 }
