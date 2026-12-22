@@ -59,6 +59,11 @@ namespace IronBlightMP.Sync
 
         private static readonly List<Press> _presses = new List<Press>();
         private static int _replayPresses;
+        private static readonly HashSet<int> _ranOnce = new HashSet<int>();   // single-state buttons pressed here since the scene load
+
+        // Its own press hid it: a second press must not wait for the reset that brings it back.
+        private static bool Consumed(InteractionObject io) => io.maxStates <= 1 && !io.gameObject.activeSelf && _ranOnce.Contains(io.GetInstanceID());
+        internal static void OnWorldReset() => _ranOnce.Clear();
 
         // Grace window after a scene load during which we ignore state changes (they're the game
         // restoring the save, not player interactions).
@@ -68,7 +73,13 @@ namespace IronBlightMP.Sync
         public static void NotifySceneLoaded()
         {
             _graceUntil = Time.time + GraceSeconds;
-            _lastState.Clear(); // states reset on (re)load; drop stale dedupe entries
+            ForgetSent(); // states reset on (re)load
+        }
+
+        /// <summary>Drop the dedupe entries: the teammate's world was (re)loaded.</summary>
+        internal static void ForgetSent()
+        {
+            _lastState.Clear();
             ChangeLog.OnSceneLoaded();
         }
 
@@ -84,6 +95,63 @@ namespace IronBlightMP.Sync
         // still report "MainMenu" while the gameplay scene restores. So the object itself must live in the
         // scene we're in.
         private static bool InLocalScene(Component c) => c != null && c.gameObject.scene.name == SceneSync.LocalScene;
+
+        // The object a button's event powers on (Prasnova: generator button -> water pump button), else null.
+        private static InteractionObject PowerTarget(InteractionObject io) => CallTarget(io.onStateChangedEvent, "ActivateGenerator");
+
+        private static InteractionObject CallTarget(UnityEngine.Events.UnityEventBase ev, string method)
+        {
+            var calls = ev?.m_PersistentCalls?.m_Calls;
+            if (calls == null) return null;
+            for (int i = 0; i < calls.Count; i++)
+            {
+                var call = calls[i];
+                if (call?.m_MethodName == method) return call.m_Target?.TryCast<InteractionObject>();
+            }
+            return null;
+        }
+
+        // Replayed "off": the reset event of the puzzle that owns this generator, as its own Awake already ran it once.
+        private static void ReplayPowerReset(InteractionObject target)
+        {
+            foreach (var pl in UnityEngine.Object.FindObjectsOfType<PressurePuzzleLock>(true))
+            {
+                if (!InLocalScene(pl)) continue;
+                var t = CallTarget(pl.onReset, "DeactivateGenerator");
+                if (t != null && t.GetInstanceID() == target.GetInstanceID()) pl.onReset.Invoke();
+            }
+        }
+
+        // Host, rejoin replay: the save holds no generator state, so send what is on now. The press restores the lights and buttons too.
+        // Pressed and reset since the scene load = press, then off: the reset leaves the construction lights and the ambush on.
+        internal static void AddPowerEntries(List<ChangeLog.Entry> list)
+        {
+            foreach (var io in UnityEngine.Object.FindObjectsOfType<InteractionObject>(true))
+            {
+                try
+                {
+                    if (!InLocalScene(io) || io.objectType != InteractionObject.ObjectType.puzzleSwitch) continue;
+                    var target = PowerTarget(io);
+                    if (target == null) continue;
+                    string key = KeyOf(target), source = KeyOf(io);
+                    if (string.IsNullOrEmpty(key) || string.IsNullOrEmpty(source)) continue;
+                    bool on = target.isGeneratorActive;
+                    var power = new ChangeLog.Entry { Type = ChangeLog.TypeWorld, Key = key, Kind = (byte)Kind.Generator, State = on ? 1 : 0 };
+                    var press = new ChangeLog.Entry
+                    {
+                        Type = ChangeLog.TypeWorld, Key = source, Kind = (byte)Kind.PuzzleSwitch,
+                        State = io.maxStates <= 1 ? PlainStep : io.currentState
+                    };
+                    if (on) { list.Add(power); list.Add(press); }
+                    else
+                    {
+                        if (_ranOnce.Contains(io.GetInstanceID())) list.Add(press);
+                        list.Add(power);
+                    }
+                }
+                catch (System.Exception e) { MelonLogger.Warning($"[replay] power snapshot threw: {e.Message}"); }
+            }
+        }
 
         // ---- Send side ----
 
@@ -207,7 +275,7 @@ namespace IronBlightMP.Sync
 
         private static void Broadcast(InteractionObject io, Kind kind, int state, bool dedupe = true)
         {
-            if (Suppress || InGrace || SceneSync.LoadingLocally) return; // network echo, save-restore noise, or loading
+            if (Suppress || (InGrace && !(kind == Kind.Generator && CoopNet.IsHost)) || SceneSync.LoadingLocally) return; // network echo, save-restore noise, or loading
             if (!InLocalScene(io)) return;   // the object's scene is still loading behind the menu
             string guid = KeyOf(io);
             if (string.IsNullOrEmpty(guid)) return;
@@ -301,6 +369,8 @@ namespace IronBlightMP.Sync
         {
             private static bool Prefix(InteractionObject __instance)
             {
+                if (__instance.maxStates <= 1 && __instance.isGeneratorActive && __instance.isPumpGaugeActive)
+                    _ranOnce.Add(__instance.GetInstanceID());
                 if (_executing || Suppress || !CoopNet.IsRunning || !InLocalScene(__instance) || SceneSync.LoadingLocally || SaveSync.LoadInFlight)
                     return true;
                 string key = KeyOf(__instance);
@@ -365,6 +435,11 @@ namespace IronBlightMP.Sync
                 }
 
                 int target = NextTarget(io);
+                if (Consumed(io))
+                {
+                    CoopNet.SendObjectStateTo(peerId, key, (byte)own, target);
+                    return;
+                }
                 var recorded = ChangeLog.RecordSwitch(key, target, pending: true);
                 _presses.Add(new Press { Io = io, Kind = Kind.PuzzleSwitch, State = target, Group = PuzzleGroup(io, key), Recorded = recorded });
                 CoopNet.SendObjectStateTo(peerId, key, (byte)own, target);
@@ -470,7 +545,7 @@ namespace IronBlightMP.Sync
                 if (pl == null) { _pendingUnlock.RemoveAt(i); continue; }
                 if (!pl.isUnlocked) continue; // still locked (failed/incomplete attempt) — keep waiting
                 _pendingUnlock.RemoveAt(i);
-                if (Suppress || InGrace || SceneSync.LoadingLocally) continue;
+                if (Suppress || SceneSync.LoadingLocally) continue;   // no grace check: restoring a save never calls TryUnlock
                 if (!InLocalScene(pl)) continue;
                 string guid = GuidOfPuzzle(pl);
                 if (string.IsNullOrEmpty(guid)) continue;
@@ -495,9 +570,20 @@ namespace IronBlightMP.Sync
         public static void ApplyRemote(string guid, byte kindByte, int state, bool replay = false)
         {
             var kind = (Kind)kindByte;
+            if (kind == Kind.Generator && state == 0 && !CoopNet.IsHost)
+            {   // off: neither the snapshot a rejoin replay still holds nor a replayed press still waiting may turn it on again
+                if (!replay) ChangeLog.PowerWentOff(guid);
+                for (int i = _replayPresses - 1; i >= 0; i--)
+                {
+                    var source = _presses[i].Io;
+                    if (source == null || KeyOf(PowerTarget(source)) != guid) continue;
+                    _presses.RemoveAt(i);
+                    _replayPresses--;
+                }
+            }
             if (kind == Kind.SwitchReq || kind == Kind.MiscReq) return;
             bool press = kind == Kind.PuzzleSwitch || kind == Kind.Misc || (kind >= Kind.SwitchOwn && kind <= Kind.MiscSet);
-            bool waitForReplay = press && !replay && ChangeLog.ReplayPending;
+            bool waitForReplay = !replay && kind != Kind.Generator && ChangeLog.ReplayPending;
             if (OutOfScene && !(waitForReplay && SceneSync.SameScene))
             {
                 MelonLogger.Msg($"[world] dropped remote {kind} on {guid}: not in the teammate's scene (local '{SceneSync.LocalScene}', teammate '{SceneSync.RemoteScene}', loading={SceneSync.LoadingLocally})");
@@ -508,6 +594,8 @@ namespace IronBlightMP.Sync
                 ApplyRemotePress(guid, kind, state, replay, waitForReplay);
                 return;
             }
+            // The waiting replay is older than this change: run it behind the replay, or the replay would undo it.
+            if (!replay && kind != Kind.Generator && ChangeLog.QueueBehindReplay(guid, kindByte, state)) return;
             // Remember what we just applied, so if the local game re-affirms this same state
             // (e.g. an auto-close re-fires ToggleDoor) we don't echo it straight back.
             _lastState[guid + ":" + (int)kind] = state;
@@ -549,7 +637,9 @@ namespace IronBlightMP.Sync
                         break;
                     case Kind.Unlock:       io.UnlockDoor(true); break;
                     case Kind.SetState:     io.SetState(state); break;
-                    case Kind.Generator:    if (state != 0) io.ActivateGenerator(); else io.DeactivateGenerator(); break;
+                    case Kind.Generator:    if (state != 0) io.ActivateGenerator();
+                                            else { io.DeactivateGenerator(); if (replay) ReplayPowerReset(io); }
+                                            break;
                     case Kind.Pump:         io.ActivatePump(); break;
                     case Kind.Seal:         io.SetTargetAsTransform(); break;
                     case Kind.Button:       io.PressButton(true); break;
@@ -570,6 +660,11 @@ namespace IronBlightMP.Sync
             if (!InLocalScene(io))
             {
                 MelonLogger.Warning($"[world] remote {kind} for unknown local object {key}");
+                return;
+            }
+            if ((kind == Kind.PuzzleSwitch || kind == Kind.SwitchOwn) && Consumed(io))
+            {
+                MelonLogger.Msg($"[world] dropped remote {kind} on {key}: switch already ran");
                 return;
             }
 
@@ -609,7 +704,7 @@ namespace IronBlightMP.Sync
             for (int i = 0; i < _presses.Count;)
             {
                 var p = _presses[i];
-                if (!InLocalScene(p.Io))
+                if (!InLocalScene(p.Io) || ((p.Kind == Kind.PuzzleSwitch || p.Kind == Kind.SwitchOwn) && Consumed(p.Io)))
                     ChangeLog.DropSwitch(p.Recorded);
                 else
                 {

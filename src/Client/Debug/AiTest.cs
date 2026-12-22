@@ -179,6 +179,7 @@ namespace IronBlightMP.Debugging
             ("elevators", "elevators [offsets=1]  (elevator buttons, cars, floors, doors, ElevatorChildTriggers, player elevator flags)", CmdElevators),
             ("switches", "switches [type=puzzleSwitch|misc] [key=<key>] [radius=N]  (switches and misc toggles: state, objects, timer; sequential puzzle locks)", CmdSwitches),
             ("press", "press key=<key from switches> [n=1] [wake=1]  (wake: activate its parents first; InteractObject natively, the player's own press path)", CmdPress),
+            ("unlock", "unlock id=<guid from locks>  (PuzzleLock.TryUnlock with the key it takes)", CmdUnlock),
             ("symdump", "symdump path=<file>  (every game method RVA + field offset, for IDA)", CmdSymDump),
             ("census", "census  (stateful objects in this scene that the mod has no hook on: triggers, puzzles, breakables)", CmdCensus),
             ("elevator", "elevator [power=0|1] [press=1]  (elevator sync bench: lights on/off, press the first button natively; returns ElevatorSync state)", CmdElevator),

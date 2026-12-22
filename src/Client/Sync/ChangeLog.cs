@@ -63,6 +63,7 @@ namespace IronBlightMP.Sync
 
         internal static void RecordWorld(string key, byte kind, int state, bool dedupe)
         {
+            if (kind == (byte)WorldSync.Kind.Generator) return;   // SendReplay reads the live state
             if (Disabled || string.IsNullOrEmpty(key)) return;
             try
             {
@@ -188,9 +189,10 @@ namespace IronBlightMP.Sync
             if (Disabled) return;
             try
             {
-                if (_baseline.Count == 0 && _log.Count == 0) { MelonLogger.Msg("[replay] nothing to replay"); return; }
                 var entries = new List<Entry>(_baseline.Values);
                 entries.AddRange(_log);
+                WorldSync.AddPowerEntries(entries);
+                if (entries.Count == 0) { MelonLogger.Msg("[replay] nothing to replay"); return; }
                 CoopNet.SendWorldReplay(peerId, entries);
                 MelonLogger.Msg($"[replay] sent {entries.Count} changes to peer {peerId}");
             }
@@ -198,6 +200,29 @@ namespace IronBlightMP.Sync
         }
 
         // ---- client: receive + apply ----
+
+        /// <summary>The generator went off after the host took the snapshot we still hold: turn its "on, press" into "press, off".</summary>
+        internal static void PowerWentOff(string key)
+        {
+            if (_pending == null) return;
+            for (int i = 0; i + 1 < _pending.Count; i++)
+            {
+                var e = _pending[i]; var press = _pending[i + 1];
+                if (e.Type != TypeWorld || e.Kind != (byte)WorldSync.Kind.Generator || e.Key != key || e.State == 0) continue;
+                if (press.Type != TypeWorld || press.Kind != (byte)WorldSync.Kind.PuzzleSwitch) continue;
+                e.State = 0;
+                _pending[i] = press; _pending[i + 1] = e;
+                return;
+            }
+        }
+
+        /// <summary>Client: a live change that arrived while the (older) replay still waits joins its end. False = nothing waits.</summary>
+        internal static bool QueueBehindReplay(string key, byte kind, int state)
+        {
+            if (_pending == null) return false;
+            _pending.Add(new Entry { Type = TypeWorld, Key = key, Kind = kind, State = state });
+            return true;
+        }
 
         internal static void OnReplay(NetDataReader r)
         {
@@ -253,8 +278,13 @@ namespace IronBlightMP.Sync
         {
             int hide = 0, world = 0, skipped = 0;
             Dictionary<string, ObjectStateSave> map = null;
+            // A door ignores a second toggle while its ~3 s animation runs, so only its last state may run.
+            var lastDoor = new Dictionary<string, Entry>();
+            foreach (var e in list)
+                if (e.Type == TypeWorld && e.Kind == (byte)WorldSync.Kind.Door) lastDoor[e.Key] = e;
             foreach (var e in list)
             {
+                if (e.Type == TypeWorld && e.Kind == (byte)WorldSync.Kind.Door && lastDoor[e.Key] != e) continue;
                 try
                 {
                     if (e.Type == TypeHide)
@@ -326,6 +356,11 @@ namespace IronBlightMP.Sync
                     last.Add($"{e.T:0.0} {(e.Type == TypeHide ? "hide" : "world")} {e.Key} k={e.Kind} s={e.State}");
                 }
                 d["last"] = last;
+                var entries = new List<Entry>();
+                WorldSync.AddPowerEntries(entries);
+                var power = new List<string>();
+                foreach (var e in entries) power.Add($"{e.Key} k={e.Kind} s={e.State}");
+                d["power"] = power;
             }
             else
             {

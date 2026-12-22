@@ -267,8 +267,19 @@ Consolidated 2026-12-18 from older per-subsystem notes.
   not trim; switch states are captured when SaveGame runs. Replayed as `SwitchSet` / `MiscSet` WITHOUT events: `UnlockByLoadGame` does not set
   `SequentialPuzzleLock.hasSolved`, so an event could solve the puzzle twice. Cleared on a real scene load (`OnWorldReset`).
 - A client request forces the host's two power flags (generator/pump changes made while apart are not replayed, so the host's may be stale).
-- Not covered: `Generator` / `Pump` entries are still trimmed by a host save although the save doesn't hold those flags either (code, not
-  tested); the pressure gauge and hold timer run on each side; preset progress from before the last save is lost on a rejoin.
+- **A single-state button that hid itself** (generator, water pump: `maxStates` 1, own event switches it off) must never get a queued press: the press
+  would wait for the puzzle reset that shows it again and fire then. `Consumed` drops it (both players pressing at once triggers this).
+- Not covered: the pressure gauge and hold timer run on each side; preset progress from before the last save is lost on a rejoin.
+
+### Generator and pump power (`Kind.Generator`, `Kind.Pump`; key /30)
+- `ActivateGenerator` / `DeactivateGenerator` / `ActivatePump` only write a bool that `NextPuzzleSwitchState` reads. They are called only by scene
+  UnityEvents, all in Prasnova and all on the water pump button: generator button -> on, `PressurePuzzleLock.onReset` -> off (also once from its
+  `Awake`), "Pressure Control" lock -> pump. To find such wiring, read the persistent calls in the scene file (UnityPy) or `onStateChangedEvent.m_PersistentCalls`.
+- The generator button also switches lights, its own model and the "Generator Ambush" group. The save holds none of it except the ambush, so the
+  power is never logged: `WorldSync.AddPowerEntries` reads the host's live state when the rejoin replay is sent, and the client runs the press.
+  Pressed and reset since the load = press, then "off", which runs `onReset` on the client (the reset leaves the construction lights and the ambush on).
+- The pump flag needs nothing: its lock is saved and `UnlockByLoadGame` fires the event again.
+- Not covered: a pump that is RUNNING on the host during the rejoin (the client sees the generator on and the pump off).
 
 ## Loot — `Sync/LootSync.cs`
 
@@ -710,6 +721,13 @@ at their doll. Kill-switch `IBMP_NO_INVENTORY_SYNC=1`.
   catch-up round (`_hCatchUp`) the log goes to that one peer; the client queues it and applies in order once not
   loading, same scene and out of the grace window (30 s limit): hide by guid, `WorldSync.ApplyRemote` for the rest.
   Kill switch `IBMP_NO_CHANGE_REPLAY=1`. Not covered: changes made while in different scenes, enemies, decals.
+  A host save while a client is still loading the OLDER save trims the log only after that client's replay went out (`SaveSync.TrimLog`).
+  A live change that reaches the client while the replay waits (about 4 s) is newer than it: `QueueBehindReplay` appends it, or the replay would undo it.
+  Only a door's LAST state in the replay runs: a door ignores a second toggle during its ~3 s animation, so open + close ended up open.
+  Not covered for the same reason: the host toggling a door again within ~3 s after the client applied its replay.
+  **Grace window only after a real load.** A catch-up reloads nothing on the host, so its release calls `WorldSync.ForgetSent()`, not `NotifySceneLoaded()`: the window
+  used to drop every lock/door change the host made in the 4 s after a join. Locks ignore the window (only a key use calls `TryUnlock`); a client's own
+  doors in the first 4 s after its load are still dropped.
   The replay arrives at `LoadReady`, BEFORE the host releases the round: gate on `SaveSync.Loading` too, or it applies
   before the client's `EndLoading` opens the grace window. Enemies killed while the client was away come back dead at
   the right spot via the `NpcRoster` resend (bench 2026-12-21); gibbed corpses and decals on rejoin are unchecked.

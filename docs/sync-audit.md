@@ -1,4 +1,4 @@
-# Sync audit (2026-12-21, game v1.08, protocol /28; gap 2 fixed in /29)
+# Sync audit (2026-12-21, game v1.08, protocol /28; gap 2 fixed in /29, generator power on a rejoin in /30)
 
 What the game keeps as state, compared with what the mod sends. Evidence: **bench** = seen on two instances,
 **code** = read from the mod and the decompiled game, not yet run. Object counts come from the bench `census` command

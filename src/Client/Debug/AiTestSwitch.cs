@@ -20,6 +20,42 @@ namespace IronBlightMP.Debugging
             return s;
         }
 
+        // What the button's own event switches: "name=1|0" per GameObject target.
+        private static string EventObjects(InteractionObject io)
+        {
+            var calls = io.onStateChangedEvent?.m_PersistentCalls?.m_Calls;
+            var l = new List<string>();
+            for (int i = 0; calls != null && i < calls.Count; i++)
+            {
+                var go = calls[i]?.m_Target?.TryCast<GameObject>();
+                if (go != null) l.Add(go.name + "=" + (go.activeSelf ? "1" : "0"));
+            }
+            return string.Join(", ", l);
+        }
+
+        // Open a lock with its real key through the game's own TryUnlock (aiming at it does not work on a hidden desktop).
+        private static Dictionary<string, object> CmdUnlock(Args args)
+        {
+            string id = args.ReqStr("id");
+            foreach (var pl in SceneAll<PuzzleLock>())
+            {
+                if (LootSync.GuidOf(pl.gameObject) != id) continue;
+                if (pl.keyTypes == null || pl.keyTypes.Count == 0) throw new InvalidOperationException("that lock takes no key");
+                var want = (PuzzleKey.KeyType)System.Runtime.InteropServices.Marshal.ReadInt32(pl.keyTypes[0].Pointer, 24);   // interop misreads KeyValPair, see CmdLocks
+                var h = PuzzleKeyHandler.instance ?? throw new InvalidOperationException("no PuzzleKeyHandler");
+                foreach (var k in h.puzzleKeys)
+                    if (k != null && k.keyType == want)
+                    {
+                        var before = h.currentKeyType;
+                        h.currentKeyType = want;   // TryUnlock ends in ToggleKeys, which looks the selected key up
+                        try { return new Dictionary<string, object> { ["name"] = pl.name, ["key"] = want.ToString(), ["result"] = pl.TryUnlock(k), ["unlocked"] = pl.isUnlocked }; }
+                        finally { h.currentKeyType = before; h.isToggling = false; }
+                    }
+                throw new InvalidOperationException("no key asset for " + want);
+            }
+            throw new ArgumentException($"no lock with id '{id}'");
+        }
+
         private static Dictionary<string, object> SwitchRow(InteractionObject io)
         {
             var d = new Dictionary<string, object>
@@ -32,6 +68,7 @@ namespace IronBlightMP.Debugging
                 d["state"] = io.currentState; d["max"] = io.maxStates; d["default"] = io.defaultState;
                 d["power"] = (io.isGeneratorActive ? "G" : "-") + (io.isPumpGaugeActive ? "P" : "-");
                 d["objs"] = ActiveBits(null, io.stateObjects);
+                d["fx"] = EventObjects(io);
                 if (io.rotateObject != null) d["rot"] = EV(io.rotateObject.localEulerAngles);
             }
             else

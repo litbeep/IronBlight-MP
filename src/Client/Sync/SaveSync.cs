@@ -593,10 +593,24 @@ namespace IronBlightMP.Sync
             try { return JsonNode.Parse(data)?["sceneName"]?.GetValue<string>(); } catch { return null; }
         }
 
+        // A client in a catch-up round loads the OLDER blob, so the log is trimmed only after its replay went out.
+        private static float _trimAt = -1f;
+
+        private static void TrimLog()
+        {
+            if (_trimAt < 0f) return;
+            ChangeLog.TrimBefore(_trimAt);
+            _trimAt = -1f;
+        }
+
         private static bool SetHostBlob(byte[] data, string src)
         {
-            if (src == "load") { ChangeLog.Clear(); VisualHistory.Clear(); }   // host loaded a save: the world was reset
-            else if (src == "autosave") ChangeLog.TrimBefore(LastSaveAt);   // changes before that SaveGame are in the blob
+            if (src == "load") { ChangeLog.Clear(); VisualHistory.Clear(); _trimAt = -1f; }   // host loaded a save: the world was reset
+            else if (src == "autosave")
+            {
+                _trimAt = LastSaveAt;   // changes before that SaveGame are in the blob
+                if (!(_hActive && _hCatchUp && !_hClientReady)) TrimLog();
+            }
             string h = Sha(data);
             if (h == _hostHash) return false;
             _hostBlob = data; _hostHash = h; _hostScene = SceneOf(data); _hostBlobAt = Now;
@@ -690,6 +704,7 @@ namespace IronBlightMP.Sync
         private static void HostStartCatchUp()
         {
             if (_hostBlob == null) return;
+            TrimLog();
             _pulledAt = Now;
             _hId++; _hSince = Now; _hActive = true; _hLocalLoading = false; _hAwaitScene = false; _hCatchUp = true;
             _hHostReady = true; _hExpectClient = true; _hClientReady = false;
@@ -764,6 +779,7 @@ namespace IronBlightMP.Sync
             _hClientReady = true;
             Log($"LoadReady #{id} from client");
             if (_hCatchUp) { ChangeLog.SendReplay(peerId); VisualHistory.SendReplay(peerId); DebrisSnapshot.Send(peerId); }
+            TrimLog();
             HostTryRelease();
         }
 
@@ -775,6 +791,7 @@ namespace IronBlightMP.Sync
         private static void HostRelease(string timeoutReason)
         {
             if (!_hActive) return;
+            TrimLog();
             if (timeoutReason != null) Warn($"round #{_hId} released on {timeoutReason} (hostReady={_hHostReady} clientReady={_hClientReady})");
             _hActive = false;
             if (CoopNet.HasPeer)
@@ -785,7 +802,7 @@ namespace IronBlightMP.Sync
             Log($"LoadRelease #{_hId} sent");
             ElevatorSync.OnLoadReleased();
             if (_hLocalLoading) { _hLocalLoading = false; EndLoading("release"); }
-            else { WorldSync.NotifySceneLoaded(); SceneSync.Recheck(); }
+            else { WorldSync.ForgetSent(); SceneSync.Recheck(); }   // catch-up: the host reloaded nothing, so no grace window (it would drop the host's own changes)
         }
 
         // ================= client: receive blob =================
