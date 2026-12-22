@@ -195,6 +195,11 @@ namespace IronBlightMP.Net
                     byte kind = reader.GetByte();
                     int state = reader.GetInt();
                     var worldKind = (Sync.WorldSync.Kind)kind;
+                    if (worldKind == Sync.WorldSync.Kind.BreakReq)
+                    {
+                        if (isHost) Sync.BreakableSync.ApplyRemote(guid, worldKind, state, peerId, replay: false);
+                        break;
+                    }
                     if (worldKind == Sync.WorldSync.Kind.SwitchReq || worldKind == Sync.WorldSync.Kind.MiscReq)
                     {
                         if (isHost) Sync.WorldSync.HandleRequest(peerId, guid, kind);
@@ -202,12 +207,13 @@ namespace IronBlightMP.Net
                     }
                     if (isHost && (worldKind == Sync.WorldSync.Kind.PuzzleSwitch || worldKind == Sync.WorldSync.Kind.Misc
                         || (worldKind >= Sync.WorldSync.Kind.SwitchOwn && worldKind <= Sync.WorldSync.Kind.MiscSet)
-                        || worldKind == Sync.WorldSync.Kind.TriggerSet || worldKind == Sync.WorldSync.Kind.TriggerRun)) break;
+                        || worldKind == Sync.WorldSync.Kind.TriggerSet || worldKind == Sync.WorldSync.Kind.TriggerRun
+                        || worldKind == Sync.WorldSync.Kind.BreakHit || worldKind == Sync.WorldSync.Kind.BreakSet)) break;
                     if (isHost)
                     {   // a client's change: part of the host world now, but not when it comes from another campaign's world
                         if (Sync.SaveSync.CampaignMatch) Sync.ChangeLog.RecordWorld(guid, kind, state, false);
                         else Sync.SaveSync.NoteGateDrop("ObjectState (not recorded)");
-                        if (worldKind == Sync.WorldSync.Kind.Trigger && Sync.SaveSync.CampaignMatch)
+                        if ((worldKind == Sync.WorldSync.Kind.Trigger || worldKind == Sync.WorldSync.Kind.Broke) && Sync.SaveSync.CampaignMatch)
                             CoopNet.RelayObjectState(guid, kind, state, peerId);
                     }
                     Sync.WorldSync.ApplyRemote(guid, kind, state);

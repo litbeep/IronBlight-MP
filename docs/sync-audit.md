@@ -1,4 +1,4 @@
-# Sync audit (2026-12-21, game v1.08, protocol /28; gap 2 fixed in /29, generator power on a rejoin in /30, gap 1 in /31)
+# Sync audit (2026-12-21, game v1.08, protocol /28; gap 2 fixed in /29, generator power on a rejoin in /30, gap 1 in /31, gap 3 in /32)
 
 What the game keeps as state, compared with what the mod sends. Evidence: **bench** = seen on two instances,
 **code** = read from the mod and the decompiled game, not yet run. Object counts come from the bench `census` command
@@ -18,8 +18,8 @@ What the game keeps as state, compared with what the mod sends. Evidence: **benc
    unchanged-state dedupe, so only the first press per object is sent. Elevator Switches Puzzle, one switch pressed 3 times:
    host 1111, client 1121. `Misc` (214 toggles in Prasnova) has the same path (code). `ChangeLog` gets the same dedupe flag.
    Send the resulting `currentState` / on-off instead of "next".
-3. **Breakables (`DamageableObject` that is not an enemy)** - code. A door, barricade or crate broken by a player or an enemy
-   breaks only on that machine. Prasnova has 136 breakable doors. Crates pick their item at random locally.
+3. **FIXED in /32** (sync-gotchas "Breakables"). **Breakables (`DamageableObject` that is not an enemy)** - bench. A door, barricade or crate broken by a player or an enemy
+   breaks only on that machine. Prasnova has 136 breakable doors. No scene object uses the random crate item (`isSpawnItem`).
 4. **Attachments and cure items stay for the teammate** - bench. `InteractObject` does not go through `TryAddItem` for them, so
    no `ItemPickup` is sent. Backpack upgrades behave the same on purpose. Decide: one owner, or one each?
 5. **Random loot (`ItemSpawnTrigger`)** - code. Prasnova 49, Dormitory 14, Epilogue 1. The first entry rolls an item from that

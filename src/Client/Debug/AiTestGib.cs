@@ -20,6 +20,7 @@ namespace IronBlightMP.Debugging
                 g.isJammed = false; gh.isCocked = true; gh.canFire = true; gh.isReloading = false;
             }
             if (args.TryFloat("damage", out float dmg)) g.damage = dmg;
+            if (args.Bool("shoot", false)) gh.TryShoot();   // the game's own shot, without the input
             if (args.Has("meleegib"))   // a random seed whose next roll passes the game's "> 0.9" melee head burst
             {
                 Hooks.GibDetours.ForceMeleeSeed = 0;

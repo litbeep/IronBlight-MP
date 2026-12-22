@@ -183,7 +183,7 @@ namespace IronBlightMP.Hooks
         }
 
         // Run the game's own TakeDamage (no friendly-fire shim). The interop method would box the floats and crash.
-        internal static void TakeDamageOriginal(DamageableObject target, float damage, float penetrationFactor, bool isFirst, bool isPositionalShake)
+        internal static void TakeDamageOriginal(DamageableObject target, float damage, float penetrationFactor, bool isFirst, bool isPositionalShake, bool isNonRandom = false)
         {
             var original = _dmgOrig;
             if (original == null)
@@ -195,7 +195,8 @@ namespace IronBlightMP.Hooks
                 if (ptr == IntPtr.Zero) return;
                 original = Marshal.GetDelegateForFunctionPointer<DmgTakeDamageDel>(ptr);
             }
-            original(target.Pointer, damage, penetrationFactor, (byte)(isFirst ? 1 : 0), (byte)(isPositionalShake ? 1 : 0), 0, 0, 0, IntPtr.Zero);
+            original(target.Pointer, damage, penetrationFactor, (byte)(isFirst ? 1 : 0), (byte)(isPositionalShake ? 1 : 0),
+                (byte)(isNonRandom ? 1 : 0), 0, 0, IntPtr.Zero);
         }
 
         // Thin shims. Guard against managed exceptions leaking into native code — fail open (run the
@@ -212,10 +213,28 @@ namespace IronBlightMP.Hooks
             byte isFirst, byte isPositionalShake, byte isNonRandom, byte isMelee, byte isSilenced, IntPtr methodInfo)
         {
             bool runOriginal = true;
-            try { runOriginal = DamageableObject_TakeDamage_FriendlyFire_Patch.HandleTakeDamage(new DamageableObject(self), damage); }
+            DamageableObject target = null;
+            try
+            {
+                target = new DamageableObject(self);
+                runOriginal = DamageableObject_TakeDamage_FriendlyFire_Patch.HandleTakeDamage(target, damage);
+            }
             catch (Exception e) { MelonLogger.Error("[combat] DamageableObject.HandleTakeDamage threw: " + e); }
             if (runOriginal && _dmgOrig != null)
-                _dmgOrig(self, damage, penetrationFactor, isFirst, isPositionalShake, isNonRandom, isMelee, isSilenced, methodInfo);
+            {
+                float before = float.NaN;
+                try { runOriginal = BreakableSync.BeforeHit(target, damage, penetrationFactor, isPositionalShake != 0, out before); }
+                catch (Exception e) { before = float.NaN; MelonLogger.Warning("[break] before hit threw: " + e.Message); }
+                if (runOriginal)
+                {
+                    _dmgOrig(self, damage, penetrationFactor, isFirst, isPositionalShake, isNonRandom, isMelee, isSilenced, methodInfo);
+                    if (!float.IsNaN(before))
+                    {
+                        try { BreakableSync.AfterHit(target, before, isFirst != 0, isPositionalShake != 0); }
+                        catch (Exception e) { MelonLogger.Warning("[break] after hit threw: " + e.Message); }
+                    }
+                }
+            }
             if (isMelee != 0) GibDetours.ReseedMelee();   // bench only: right before the game's burst roll
         }
 

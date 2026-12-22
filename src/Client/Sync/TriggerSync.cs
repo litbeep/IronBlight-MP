@@ -6,7 +6,6 @@ using Il2Cpp;
 using Il2CppInterop.Runtime;
 using MelonLoader;
 using UnityEngine;
-using IronBlightMP.Hooks;
 using IronBlightMP.Net;
 
 // Scripted event triggers (NPCEventTrigger): ambushes, objectives, barred doors.
@@ -301,12 +300,8 @@ namespace IronBlightMP.Sync
                     case NPCEventTrigger.EventType.destructible:
                         var data = e.destructibleEventDatas[a.Sub];
                         var dmg = data.damageableObject;
-                        // activeSelf, not InHierarchy: an area streamed out on this machine still has to lose its door
-                        if (dmg != null && dmg.gameObject.activeSelf && dmg.health > 0f)
-                        {
-                            dmg.damageMult = 1f;
-                            CombatDamageDetours.TakeDamageOriginal(dmg, 9999f, 1000f, true, data.isShake);
-                        }
+                        // activeSelf, not InHierarchy: an area streamed out on this machine still has to lose its door (never started = health 0: BreakableSync brings it)
+                        if (dmg != null && dmg.gameObject.activeSelf && (dmg.health > 0f || dmg.objectToDestroy == null)) BreakableSync.Break(dmg, a.Silent);
                         break;
                     case NPCEventTrigger.EventType.doorBreakState:
                         BreakDoor(e);

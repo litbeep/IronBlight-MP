@@ -44,6 +44,11 @@ namespace IronBlightMP.Sync
             Trigger = 16,   // NPCEventTrigger fired (state unused); run by TriggerSync
             TriggerSet = 17, // replay only: which of the trigger's targets are on
             TriggerRun = 18, // replay only: ms since it fired, for the entries still to come
+            // Breakables, run by BreakableSync. 19-21: state = float bits
+            BreakReq = 19,  // client -> host: damage of one hit (sign bit = no sound)
+            BreakHit = 20,  // host -> clients: health left, play the hit (sign bit = with shake)
+            BreakSet = 21,  // host -> clients: health left, silent; also in the replay
+            Broke = 22,     // both ways, final (state unused)
         }
 
         // True while applying a received change, so our own Postfixes don't rebroadcast it.
@@ -584,7 +589,7 @@ namespace IronBlightMP.Sync
                     _replayPresses--;
                 }
             }
-            if (kind == Kind.SwitchReq || kind == Kind.MiscReq) return;
+            if (kind == Kind.SwitchReq || kind == Kind.MiscReq || kind == Kind.BreakReq) return;
             bool press = kind == Kind.PuzzleSwitch || kind == Kind.Misc || (kind >= Kind.SwitchOwn && kind <= Kind.MiscSet);
             bool waitForReplay = !replay && kind != Kind.Generator && ChangeLog.ReplayPending;
             if (OutOfScene && !(waitForReplay && SceneSync.SameScene))
@@ -602,6 +607,11 @@ namespace IronBlightMP.Sync
             if (kind >= Kind.Trigger && kind <= Kind.TriggerRun)
             {
                 TriggerSync.ApplyRemote(guid, kind, state, replay);
+                return;
+            }
+            if (kind >= Kind.BreakHit && kind <= Kind.Broke)
+            {
+                BreakableSync.ApplyRemote(guid, kind, state, peerId: -1, replay: replay);
                 return;
             }
             // Remember what we just applied, so if the local game re-affirms this same state

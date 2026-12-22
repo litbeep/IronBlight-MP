@@ -298,6 +298,22 @@ Consolidated 2026-12-18 from older per-subsystem notes.
 - Not covered: fired while the teammate is in another level; closing an OPEN door through `doorBreakState` on a rejoin is untested; the second
   door-break sound is not played for the teammate.
 
+### Breakables (`Sync/BreakableSync.cs`, `Kind.BreakReq/BreakHit/BreakSet/Broke`; key /32, kill-switch `IBMP_NO_BREAKABLE_SYNC=1`)
+- Synced: every `DamageableObject` with a save guid and an `objectToDestroy` that is not an enemy (doors and bottles: Prasnova 147, Dormitory 64, Epilogue 5).
+  Rats, cockroaches and crows stay local. No scene uses `isSpawnItem`, so there is no random crate loot.
+- The game's rule (`TakeDamage`): random roll x `damageMult`, `health -= dmg`, and it breaks when `dmg >=` the health LEFT. 30 then 36 breaks a
+  100 door. A door at 0 or below ignores hits; `damageMult 0` doors cannot be shot open.
+- The host's health is the truth. A client's hit shows at once and goes to the host as damage (`BreakReq`); the host answers with the health left
+  (`BreakHit` with sound, `BreakSet` silent). A break by anyone is final (`Broke`).
+- **Client copies of enemies do no damage**: only `NPC.AttackDoor` asks for a shake with penetration 1, so the client skips that hit and gets the host's.
+- **Never started copy** (area not streamed in): `col` null and health 0, and `Start()` later resets health. Values wait in `_pending` until `col` is set.
+- Rejoin: never logged. The host sends the live health of everything touched (`_touched`), last in the replay. `Break` itself records the key.
+- Scripted breaks (`TriggerSync`) go through `BreakableSync.Break`. The police barricade has no `objectToDestroy`: only its collider goes off and health
+  becomes -5. It has no synced guid; the trigger replay brings it back down.
+- `PlayAtLocationVaried` takes value params: play the hit sound with a zero-damage `TakeDamageOriginal`.
+- Not covered: sound, shake and debris of hits in a client's first ~4 s after a load (the health is right); hits while the teammate is in another level
+  reach them only through the save or a rejoin.
+
 ## Loot — `Sync/LootSync.cs`
 
 - Backpack inventories are per-player (door keys and single-use key items have ONE owner each; reusable tools and tapes are a shared pool, below); only **world loot** syncs (pickup → `ItemPickup` GUID → peer deactivates).

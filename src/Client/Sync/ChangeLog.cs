@@ -64,6 +64,7 @@ namespace IronBlightMP.Sync
         internal static void RecordWorld(string key, byte kind, int state, bool dedupe)
         {
             if (kind == (byte)WorldSync.Kind.Generator || kind == (byte)WorldSync.Kind.Trigger) return;   // SendReplay reads the live state
+            if (kind >= (byte)WorldSync.Kind.BreakReq && kind <= (byte)WorldSync.Kind.Broke) return;
             if (Disabled || string.IsNullOrEmpty(key)) return;
             try
             {
@@ -193,6 +194,7 @@ namespace IronBlightMP.Sync
                 entries.AddRange(_log);
                 WorldSync.AddPowerEntries(entries);
                 TriggerSync.AddTriggerEntries(entries);
+                BreakableSync.AddBreakEntries(entries);
                 if (entries.Count == 0) { MelonLogger.Msg("[replay] nothing to replay"); return; }
                 CoopNet.SendWorldReplay(peerId, entries);
                 MelonLogger.Msg($"[replay] sent {entries.Count} changes to peer {peerId}");
