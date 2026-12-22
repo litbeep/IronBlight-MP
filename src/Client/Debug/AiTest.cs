@@ -208,10 +208,11 @@ namespace IronBlightMP.Debugging
             ("debris", "debris  (scan of casings/magazines in the scene by kind; client: last snapshot apply result)", a => IronBlightMP.Sync.DebrisSnapshot.Bench()),
             ("keyholders", "keyholders  (single-owner key items: host = the registry-built holders table, client = the last table received)", a => IronBlightMP.Sync.KeyItemSync.BenchHolders()),
             ("lockcheck", "lockcheck [id=<guid>]  (the 'X has the Y' notice the aimed object, or that guid, would show; nothing is pushed)", CmdLockCheck),
+            ("bag", "bag [max=N]  (backpack items and slot limit; max= changes the limit, a full bag refuses pickups)", CmdBag),
             ("track", "track id=<guid> [seconds=2] | get=1  (sample that object every frame: active, pos, scale, renderer centre, camera)", CmdTrack),
             ("take", "take id=<guid>  (InteractionObject.InteractObject natively on that object: the game's own pickup/use path)", CmdTake),
             ("keypool", "keypool [give=kind:value] [remove=kind:value]  (kind 1 door key | 2 tool | 3 cassette; changes the local owned set as if the game did it, then lists it)", CmdKeyPool),
-            ("interact", "interact  (Interaction.Interact(); reports what it was aiming at. Real input: demo step=t@use)", CmdInteract),
+            ("interact", "interact [id=<guid>]  (Interaction.Interact(); reports what it was aiming at, id= aims at that object first. Real input: demo step=t@use)", CmdInteract),
             ("crouch", "crouch on=0|1", CmdCrouch),
             ("god", "god on=0|1", CmdGod),
             ("netstats", "netstats  (LiteNetLib packet and byte counters since start)", CmdNetStats),
@@ -1205,9 +1206,10 @@ namespace IronBlightMP.Debugging
                 rows.Add((d, new Dictionary<string, object>
                 {
                     ["id"] = Sync.LootSync.GuidOf(io.gameObject), ["name"] = io.name, ["pos"] = V(pos), ["dist"] = F(d),
-                    ["active"] = io.gameObject.activeInHierarchy, ["door"] = isDoor, ["open"] = io.isDoorOpen, ["locked"] = io.isLocked,
+                    ["active"] = io.gameObject.activeInHierarchy, ["self"] = io.gameObject.activeSelf, ["door"] = isDoor, ["open"] = io.isDoorOpen, ["locked"] = io.isLocked,
                     ["item"] = isItem ? io.item.itemName : null, ["state"] = io.currentState,
                     ["type"] = io.objectType.ToString(),
+                    ["icon"] = io.mapIcon == null ? null : io.mapIcon.gameObject == io.gameObject ? "self" : io.transform.IsChildOf(io.mapIcon.transform) ? "parent" : "other",
                     ["key"] = io.objectType == InteractionObject.ObjectType.Key ? io.doorKey.ToString()
                             : io.objectType == InteractionObject.ObjectType.puzzleKey ? io.puzzleKeyType.ToString() : null,
                     ["target"] = io.targetObject != null ? io.targetObject.name : null,
@@ -1404,6 +1406,15 @@ namespace IronBlightMP.Debugging
             _trackSamples.Add(s);
         }
 
+        private static Dictionary<string, object> CmdBag(Args args)
+        {
+            var inv = PlayerInventory.instance ?? throw new InvalidOperationException("no PlayerInventory");
+            if (args.Has("max")) inv.maxItems = (int)args.Float("max", inv.maxItems);
+            var names = new List<string>();
+            for (int i = 0; inv.items != null && i < inv.items.Count; i++) names.Add(inv.items[i] != null ? inv.items[i].itemName : null);
+            return new Dictionary<string, object> { ["items"] = names, ["count"] = names.Count, ["max"] = inv.maxItems };
+        }
+
         private static Dictionary<string, object> CmdTake(Args args)
         {
             var io = FindIo(args.ReqStr("id"));
@@ -1423,6 +1434,7 @@ namespace IronBlightMP.Debugging
             // The aim tracker reads Interaction.interactGO: point it at the object like a real look would.
             var it = Interaction.instance;
             if (it != null) it.interactGO = io.gameObject;
+            if (!Sync.KeyItemSync.IsDisabled) Sync.KeyItemSync.NotePress();
             Sync.UnlockSync.OnInteract();
             _interactObjectFn(io.Pointer, 0, 0, IntPtr.Zero);
         }
@@ -1430,6 +1442,13 @@ namespace IronBlightMP.Debugging
         private static Dictionary<string, object> CmdInteract(Args args)
         {
             var it = UnityEngine.Object.FindObjectOfType<Interaction>() ?? throw new InvalidOperationException("no Interaction");
+            if (args.Has("id"))
+            {
+                var aimed = FindIo(args.ReqStr("id"));
+                it.interactGO = aimed.gameObject;
+                it.interactObject = aimed.Cast<IInterractable>();
+                it.isUsing = true;   // the use key is down, or Interact() does nothing
+            }
             var go = it.interactGO;
             string target = go != null ? go.name : null;
             string guid = go != null ? Sync.LootSync.GuidOf(go) : null;

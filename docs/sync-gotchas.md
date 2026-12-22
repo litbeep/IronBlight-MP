@@ -317,6 +317,13 @@ Consolidated 2026-12-18 from older per-subsystem notes.
 ## Loot — `Sync/LootSync.cs`
 
 - Backpack inventories are per-player (door keys and single-use key items have ONE owner each; reusable tools and tapes are a shared pool, below); only **world loot** syncs (pickup → `ItemPickup` GUID → peer deactivates).
+- **Sleeping areas.** Each machine streams areas around its own player, so the peer's copy can be inactive because of a parent. `FindObjectsOfType<T>()` skips it, and until
+  2026-12-22 such loot, keys and pages were back when the area woke. Look a pickup up with `LootSync.FindCopy` (awake copy first, then `activeSelf` under a sleeping parent, only in
+  `SceneSync.LocalScene`). Never treat `activeInHierarchy == false` as "already gone". Pickups never share a guid with another object, and a map icon sits on the item itself (bench, both levels).
+- **Remembered guids end with the loaded world, not with the scene name.** `KeyItemSync._removed` / `JournalSync._worldDone` were cleared on a scene change only: after loading a save in the
+  same level, a key or page taken again stayed on the peer. `OnWorldReset()` (ModEntry, scene initialized) clears them.
+- **The 10 Hz aim poll misses a quick look-and-press**, and the gain then counts as a script grant (copy stays on the peer). `KeyItemSync.NotePress` (the `Interaction.Interact()` prefix) keeps what
+  the key was pressed on; it wins over the polled aim. `Interact()` only acts while `isUsing` is true.
 - Backpack upgrades intentionally not deduped (both players want capacity). Dropped items don't sync yet
   (vanilla dropped-weapon mag-refill bug — careful). Containers (`BoxItems`) untested.
 - **Key items / tools bypass `TryAddItem`** (`Sync/KeyItemSync.cs`): door keys (`ObjectType.Key`, `Player.collectedKeys`)

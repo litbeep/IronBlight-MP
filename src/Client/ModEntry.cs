@@ -361,6 +361,8 @@ public class ModEntry : MelonMod
         Sync.WorldSync.OnWorldReset();
         Sync.TriggerSync.OnWorldReset();
         Sync.BreakableSync.OnWorldReset();
+        Sync.KeyItemSync.OnWorldReset();
+        Sync.JournalSync.OnWorldReset();
         Sync.EjectionSync.ClearOnSceneLoad(); // reset casing/magazine object pools
         Sync.ImpactSync.ClearOnSceneLoad();   // reset impact baseline, prefab cache, and object pool
         Sync.RangedFallback.Clear();   // forget per-enemy ranged stall timers

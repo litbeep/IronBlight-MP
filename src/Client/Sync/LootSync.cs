@@ -50,7 +50,7 @@ namespace IronBlightMP.Sync
         /// <summary>The peer took a world item — remove our copy so it can't be picked up twice.</summary>
         public static void ApplyRemotePickup(string guid, int peerKey = 0)
         {
-            var go = FindByGuid(guid);
+            var go = FindCopy(guid, oss => oss.transform)?.gameObject;
             if (go == null)
             {
                 MelonLogger.Msg($"[loot] remote pickup {guid} — item already gone here");
@@ -65,15 +65,26 @@ namespace IronBlightMP.Sync
             });
         }
 
-        private static GameObject FindByGuid(string guid)
+        /// <summary>
+        /// Our copy of a world item. Each machine streams areas in and out around its own player, so the copy can be
+        /// asleep here (parent off, itself still on) and would be back once the area wakes. An awake copy wins; one that is
+        /// switched off itself is already gone and never returned. Only the scene we play in counts, not one still loading behind it.
+        /// </summary>
+        internal static T FindCopy<T>(string guid, System.Func<ObjectStateSave, T> pick) where T : Component
         {
-            var all = UnityEngine.Object.FindObjectsOfType<ObjectStateSave>();
-            foreach (var oss in all)
+            T asleep = null;
+            foreach (var oss in UnityEngine.Object.FindObjectsOfType<ObjectStateSave>(true))
             {
-                if (oss == null) continue;
-                if (oss.GetGuid() == guid) return oss.gameObject;
+                if (oss == null || oss.gameObject.scene.name != SceneSync.LocalScene || oss.GetGuid() != guid) continue;
+                T copy = pick(oss);
+                if (copy == null) continue;
+                if (copy.gameObject.activeInHierarchy) return copy;
+                if (asleep == null && copy.gameObject.activeSelf) asleep = copy;
             }
-            return null;
+            return asleep;
         }
+
+        internal static InteractionObject FindInteractionCopy(string guid) => FindCopy(guid, oss =>
+            oss.GetComponent<InteractionObject>() ?? oss.GetComponentInChildren<InteractionObject>(true));
     }
 }

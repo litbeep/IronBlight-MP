@@ -58,6 +58,9 @@ namespace IronBlightMP.Sync
         private static IntPtr _lastSwapper, _lastPlayer;
         private static string _lastScene;
 
+        /// <summary>A loaded scene restores its pages from the save, the same level again included.</summary>
+        internal static void OnWorldReset() => _worldDone.Clear();
+
         private static void Reset()
         {
             if (_pending.Count == 0 && !_wasConnected && !_sendSet && _lastSwapper == IntPtr.Zero) return;
@@ -97,7 +100,6 @@ namespace IronBlightMP.Sync
                 string scene = UnityEngine.SceneManagement.SceneManager.GetActiveScene().name;
                 if (sw.Pointer != _lastSwapper || player.Pointer != _lastPlayer || scene != _lastScene)
                 {
-                    if (scene != _lastScene) _worldDone.Clear();
                     _lastSwapper = sw.Pointer; _lastPlayer = player.Pointer; _lastScene = scene;
                     _settleAt = t + SettleSeconds;
                     _sendSet = true;
@@ -167,9 +169,8 @@ namespace IronBlightMP.Sync
             if (string.IsNullOrEmpty(guid) || !SceneSync.SameScene || !_worldDone.Add(guid)) return;
             try
             {
-                var io = FindByGuid(guid);
-                if (io == null || !io.gameObject.activeInHierarchy
-                    || io.gameObject.scene.name != SceneSync.LocalScene) return;
+                var io = LootSync.FindInteractionCopy(guid);
+                if (io == null) return;
                 var go = io.gameObject;
                 PickupAbsorb.Begin(go, srcKey, () =>
                 {
@@ -297,17 +298,6 @@ namespace IronBlightMP.Sync
             // englishLabel is a localization ID (READ_LORE_11_HEADER): resolve it, else fall back to the asset name.
             try { s = KeyItemSync.Localize(r.englishLabel?.Trim()); } catch { }
             return !string.IsNullOrEmpty(s) ? s : r.name;
-        }
-
-        private static InteractionObject FindByGuid(string guid)
-        {
-            foreach (var oss in UnityEngine.Object.FindObjectsOfType<ObjectStateSave>())
-            {
-                if (oss == null || oss.GetGuid() != guid) continue;
-                var io = oss.GetComponent<InteractionObject>() ?? oss.GetComponentInChildren<InteractionObject>(true);
-                if (io != null) return io;
-            }
-            return null;
         }
 
         /// <summary>Bench (AiTest journal): owned pages in order, index, open state, queued names.</summary>

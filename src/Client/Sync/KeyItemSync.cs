@@ -48,6 +48,7 @@ namespace IronBlightMP.Sync
 
         private static Candidate _cand;
         private static bool _hasCand;
+        private static Candidate? _pressed;   // what the use key was pressed on: the aim can move on before the next tick sees the gain
 
         private static Dictionary<(byte, int), int> _owned = new Dictionary<(byte, int), int>();
         private static bool _haveBaseline;
@@ -220,9 +221,6 @@ namespace IronBlightMP.Sync
                 string scene = UnityEngine.SceneManagement.SceneManager.GetActiveScene().name;
                 IntPtr pp = player.Pointer, hp = handler.Pointer;
                 bool rebase = !_haveBaseline || pp != _lastPlayer || hp != _lastHandler || scene != _lastScene;
-                // A (re)loaded scene restores its objects from the save: forget earlier removals so the
-                // same GUID can sync again.
-                if (scene != _lastScene) _removed.Clear();
                 _lastPlayer = pp; _lastHandler = hp; _lastScene = scene;
 
                 var snap = Snapshot(player, handler);
@@ -232,6 +230,7 @@ namespace IronBlightMP.Sync
                     _owned = snap;
                     _haveBaseline = true;
                     _hasCand = false;
+                    _pressed = null;
                     _tapeUses = 0;
                     if (CoopNet.IsHost) { _dirty = true; _holdersDirty = true; }
                     else { _needReq = true; _snapFresh = _snapEntries != null; _holdingsDirty = true; }
@@ -265,29 +264,45 @@ namespace IronBlightMP.Sync
             }
         }
 
+        /// <summary>A loaded scene restores its objects from the save, the same level again included: the same GUID can be taken again.</summary>
+        internal static void OnWorldReset() => _removed.Clear();
+
+        /// <summary>The local player uses what they aim at. A quick look-and-press can fall between two ticks.</summary>
+        internal static void NotePress()
+        {
+            _pressed = AimedItem() ?? _pressed;
+        }
+
         private static void TrackAim()
+        {
+            var aimed = AimedItem();
+            if (aimed == null) return;
+            _cand = aimed.Value;
+            _hasCand = true;
+        }
+
+        private static Candidate? AimedItem()
         {
             var inter = Interaction.instance;
             var go = inter != null ? inter.interactGO : null;
-            if (go == null) return;
+            if (go == null) return null;
             var io = go.GetComponent<InteractionObject>() ?? go.GetComponentInParent<InteractionObject>();
-            if (io == null) return;
+            if (io == null) return null;
 
             byte kind; int value;
             if (io.objectType == InteractionObject.ObjectType.Key) { kind = 1; value = (int)io.doorKey; }
             else if (io.objectType == InteractionObject.ObjectType.puzzleKey) { kind = 2; value = (int)io.puzzleKeyType; }
             else if (io.objectType == InteractionObject.ObjectType.casette) { kind = KindCassette; value = 0; }
-            else return;
+            else return null;
 
             string guid = LootSync.GuidOf(io.gameObject);
-            if (string.IsNullOrEmpty(guid)) return;
+            if (string.IsNullOrEmpty(guid)) return null;
 
-            _cand = new Candidate
+            return new Candidate
             {
                 Guid = guid, Kind = kind, Value = value,
                 Name = DisplayName(io, kind, value), Time = UnityEngine.Time.time,
             };
-            _hasCand = true;
         }
 
         private static Dictionary<(byte, int), int> Snapshot(Player player, PuzzleKeyHandler handler)
@@ -376,11 +391,12 @@ namespace IronBlightMP.Sync
 
         private static bool OnGained(byte kind, int value)
         {
-            if (_hasCand && _cand.Kind == kind && _cand.Value == value
-                && UnityEngine.Time.time - _cand.Time < CandidateWindow
-                && !string.IsNullOrEmpty(_cand.Guid))
+            bool Fits(Candidate x) => x.Kind == kind && x.Value == value && UnityEngine.Time.time - x.Time < CandidateWindow;
+            bool pressed = _pressed.HasValue && Fits(_pressed.Value);
+            if (pressed || (_hasCand && Fits(_cand)))
             {
-                var c = _cand;
+                var c = pressed ? _pressed.Value : _cand;
+                _pressed = null;
                 _hasCand = false;
                 _removed.Add(c.Guid);
                 if (Linked) CoopNet.SendKeyItemPickup(c.Guid, c.Kind, c.Value, c.Name);
@@ -1064,7 +1080,9 @@ namespace IronBlightMP.Sync
         /// <summary>Interaction.Interact prefix: the player pressed use on whatever they aim at.</summary>
         internal static void OnInteract()
         {
-            if (Disabled || !CoopNet.IsRunning || !Linked) return;
+            if (Disabled || !CoopNet.IsRunning) return;
+            NotePress();
+            if (!Linked) return;
             var go = Interaction.instance != null ? Interaction.instance.interactGO : null;
             if (go == null) return;
             string msg = LockNoticeFor(go, out _);
@@ -1194,7 +1212,7 @@ namespace IronBlightMP.Sync
 
             string shown = name;
             _announced[(kind, value)] = UnityEngine.Time.time;
-            InteractionObject io = FindByGuid(guid);
+            InteractionObject io = LootSync.FindInteractionCopy(guid);
             if (io != null)
             {
                 try
@@ -1233,23 +1251,12 @@ namespace IronBlightMP.Sync
             }
             else
             {
-                MelonLogger.Msg($"[keyitem] remote pickup {guid} — no active copy here (already gone, or another scene)");
+                MelonLogger.Msg($"[keyitem] remote pickup {guid} — no copy here (already gone, or another scene)");
             }
 
             if (string.IsNullOrWhiteSpace(shown) || Localize(shown) == null) shown = HumanizeKey(kind, value);
             _names[(kind, value)] = shown;
             CoopMessages.Push($"{PlayerSync.PeerName(srcKey, "Your teammate")} picked up the {shown}");
-        }
-
-        private static InteractionObject FindByGuid(string guid)
-        {
-            foreach (var oss in UnityEngine.Object.FindObjectsOfType<ObjectStateSave>())
-            {
-                if (oss == null || oss.GetGuid() != guid) continue;
-                var io = oss.GetComponent<InteractionObject>() ?? oss.GetComponentInChildren<InteractionObject>(true);
-                if (io != null) return io;
-            }
-            return null;
         }
     }
 }
