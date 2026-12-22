@@ -195,6 +195,7 @@ namespace IronBlightMP.Sync
                 WorldSync.AddPowerEntries(entries);
                 TriggerSync.AddTriggerEntries(entries);
                 BreakableSync.AddBreakEntries(entries);
+                UnlockSync.AddHideEntries(entries);
                 if (entries.Count == 0) { MelonLogger.Msg("[replay] nothing to replay"); return; }
                 CoopNet.SendWorldReplay(peerId, entries);
                 MelonLogger.Msg($"[replay] sent {entries.Count} changes to peer {peerId}");
@@ -295,11 +296,13 @@ namespace IronBlightMP.Sync
                         if (map == null)
                         {
                             map = new Dictionary<string, ObjectStateSave>();
-                            foreach (var oss in UnityEngine.Object.FindObjectsOfType<ObjectStateSave>())
+                            foreach (var oss in UnityEngine.Object.FindObjectsOfType<ObjectStateSave>(true))
                             {
                                 if (oss == null) continue;
                                 string g = oss.GetGuid();
-                                if (!string.IsNullOrEmpty(g) && !map.ContainsKey(g)) map[g] = oss;
+                                if (!string.IsNullOrEmpty(g) && (!map.TryGetValue(g, out var existing)
+                                    || (!existing.gameObject.activeInHierarchy && oss.gameObject.activeInHierarchy)))
+                                    map[g] = oss;
                             }
                         }
                         if (map.TryGetValue(e.Key, out var o) && o != null && HideOne(o, e.Kind)) hide++; else skipped++;

@@ -91,6 +91,19 @@ namespace IronBlightMP.Sync
             }
         }
 
+        /// <summary>Finish one in-flight pickup before a save captures its world object.</summary>
+        internal static void Finish(GameObject go)
+        {
+            for (int i = _active.Count - 1; i >= 0; i--)
+            {
+                var entry = _active[i];
+                if (entry.Go != go) continue;
+                _active.RemoveAt(i);
+                Complete(entry);
+                return;
+            }
+        }
+
         /// <summary>Scene load / session end: finish every in-flight entry (only live objects are touched).</summary>
         public static void Clear()
         {

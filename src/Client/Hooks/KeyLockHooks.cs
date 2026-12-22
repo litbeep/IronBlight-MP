@@ -14,6 +14,8 @@ namespace IronBlightMP.Hooks
         {
             try { Sync.KeyItemSync.OnInteract(); }
             catch (System.Exception e) { MelonLogger.Warning("[keyitem] lock notice threw: " + e.Message); }
+            try { Sync.UnlockSync.OnInteract(); }
+            catch (System.Exception e) { MelonLogger.Warning("[unlock] interact observer threw: " + e.Message); }
         }
     }
 }

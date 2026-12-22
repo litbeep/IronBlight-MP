@@ -74,6 +74,10 @@ namespace IronBlightMP.Sync
         /// <summary>True while a coordinated load is in flight on this machine (or the host round is open).
         /// SceneSync does not "follow" the teammate meanwhile.</summary>
         public static bool Loading => _localLoading || _hActive;
+        /// <summary>THIS machine's world is being replaced (false on a host while a client catches up).</summary>
+        internal static bool LocalLoading => _localLoading;
+        internal static int WorldRound => CoopNet.IsHost ? _hId : _cId;
+        internal static bool IsStaleClientWorld(int world) => CoopNet.IsHost && world < _hReloadId;
 
         /// <summary>A client profile capture (SaveGame + copy) is in flight.</summary>
         public static bool CaptureBusy => _capStage != 0;
@@ -423,8 +427,9 @@ namespace IronBlightMP.Sync
             if (f == v) return;
             f = v; CampaignEpoch++;
             Log($"campaign epoch {CampaignEpoch}: {what} -> {CShort(v)}");
-            // Invalidate the old epoch's queued journal/key state NOW, before any packet of the new epoch is accepted.
+            // Invalidate the old epoch's queued shared inventory state before accepting packets for the new epoch.
             try { JournalSync.OnCampaignEpoch(CampaignEpoch); } catch (Exception e) { Warn("journal epoch reset threw: " + e.Message); }
+            try { UnlockSync.OnCampaignEpoch(CampaignEpoch); } catch (Exception e) { Warn("unlock epoch reset threw: " + e.Message); }
             try { KeyItemSync.OnCampaignEpoch(CampaignEpoch); } catch (Exception e) { Warn("keypool epoch reset threw: " + e.Message); }
         }
         private static string _hostCampaign { get => _hostCampaignV; set => SetCamp(ref _hostCampaignV, value, "host campaign"); }       // host: campaign of the world being played
@@ -640,7 +645,7 @@ namespace IronBlightMP.Sync
         }
 
         // ================= host: coordinated load rounds =================
-        private static int _hId;
+        private static int _hId, _hReloadId;
         private static bool _hActive, _hLocalLoading, _hAwaitScene, _hHostReady, _hClientReady, _hExpectClient;
         private static float _hSince, _hSceneAt;
         private static bool _hCatchUp;   // the open round is a catch-up (rejoin): replay the change log after LoadReady
@@ -688,6 +693,7 @@ namespace IronBlightMP.Sync
             WatchMatch();
             bool peer = CoopNet.HasPeer;
             _hId++; _hSince = Now; _hActive = true; _hLocalLoading = true; _hAwaitScene = true; _hSceneAt = 0f; _hCatchUp = false;
+            _hReloadId = _hId;
             _hHostReady = false; _hExpectClient = peer; _hClientReady = !peer;
             if (peer) _pulledAt = Now;
             CutsceneSync.OnLoadStarted();
@@ -707,6 +713,7 @@ namespace IronBlightMP.Sync
             TrimLog();
             _pulledAt = Now;
             _hId++; _hSince = Now; _hActive = true; _hLocalLoading = false; _hAwaitScene = false; _hCatchUp = true;
+            UnlockSync.OnLoadStarted(reloadsWorld: false);
             _hHostReady = true; _hExpectClient = true; _hClientReady = false;
             SendBlobIfNeeded(force: true);
             SendLoadBegin(_hId, _hostHash, _hostScene ?? "", true);
@@ -1044,6 +1051,8 @@ namespace IronBlightMP.Sync
             set
             {
                 _lastSaveAt = value;
+                try { UnlockSync.FinishHidesBeforeHostSave(); }
+                catch (Exception e) { Warn("finishing unlock hides before save threw: " + e.Message); }
                 ChangeLog.CaptureSwitchesAtSave(value);
             }
         }
@@ -1055,6 +1064,7 @@ namespace IronBlightMP.Sync
         /// downed player, an unfinished save, and when vanilla just saved.</summary>
         public static void OnLevelExit(string target)
         {
+            UnlockSync.OnLevelExit();
             if (Disabled || !CoopNet.IsRunning || Loading) return;
             string from = SceneSync.LocalScene;
             if (string.IsNullOrEmpty(from) || from == "MainMenu" || string.IsNullOrEmpty(target) || target == "MainMenu" || from == target) return;
@@ -1128,9 +1138,10 @@ namespace IronBlightMP.Sync
         /// <summary>The profile that belongs to host save <paramref name="sha"/> (same campaign only); else the most recent
         /// profile of the same campaign; else the legacy player.json if it is the same campaign; else none (a clean start
         /// on the host's fresh player state). Logs which was chosen and why.</summary>
-        private static JsonObject ChooseProfile(string sha, string campaign, out string scene)
+        private static JsonObject ChooseProfile(string sha, string campaign, out string scene, out bool exact)
         {
             scene = null;
+            exact = false;
             try
             {
                 string f = null, how = null; JsonObject prof = null;
@@ -1138,7 +1149,13 @@ namespace IronBlightMP.Sync
                 {
                     var own = TryReadProfile(ProfileFile(sha));
                     if (own == null) { }
-                    else if (ProfCampaign(own) == campaign) { f = ProfileFile(sha); prof = own; how = "this save's own"; }
+                    else if (ProfCampaign(own) == campaign)
+                    {
+                        f = ProfileFile(sha); prof = own; how = "this save's own";
+                        exact = !own.ContainsKey("_sha") || (own["_sha"] is JsonValue stamp
+                            && stamp.TryGetValue<string>(out string capturedSha)
+                            && string.Equals(capturedSha, sha, StringComparison.Ordinal));
+                    }
                     else Log($"profile {Short(sha)} is campaign {CShort(ProfCampaign(own))}, the save is {CShort(campaign)} - not used");
                 }
                 if (f == null && Directory.Exists(ProfilesDir))
@@ -1173,7 +1190,8 @@ namespace IronBlightMP.Sync
                 Log($"itemSpawnTriggers: {spawnTriggers} entries - RISK: keyed by Unity instanceID, may differ between processes");
                 int applied = 0; bool ownPos = false;
                 _cCampaign = ReadCampaign(hostBlob);
-                var profile = ChooseProfile(sha, _cCampaign, out string profScene);
+                var profile = ChooseProfile(sha, _cCampaign, out string profScene, out bool exactProfile);
+                bool sharedUnlocks = !UnlockSync.IsDisabled;
                 if (profile != null)
                 {
                     ownPos = profScene != null && profScene == hostScene;
@@ -1181,17 +1199,57 @@ namespace IronBlightMP.Sync
                     {
                         if (kv.Key.StartsWith("_") || !SaveKeys.IsPlayerKey(kv.Key)) continue;
                         if (SaveKeys.PositionKeys.Contains(kv.Key) && !ownPos) continue;
+                        if (sharedUnlocks && (kv.Key == "playerAttachments" || kv.Key == "obtainedCureNames")) continue;
                         host[kv.Key] = Clone(kv.Value);
                         applied++;
                     }
                     // isInElevator travels with the position; an older profile without it must not inherit the host's flag
                     if (ownPos && !profile.ContainsKey("isInElevator")) host["isInElevator"] = false;
                 }
+                if (sharedUnlocks)
+                {
+                    if (exactProfile && profile != null && !profile.ContainsKey("_unlocks"))
+                    {
+                        MergeLegacyUnlocks(host, profile, "playerAttachments");
+                        MergeLegacyUnlocks(host, profile, "obtainedCureNames");
+                    }
+                    if (host["playerActiveAttachments"] is JsonArray active)
+                    {
+                        var owned = UnlockNames(host["playerAttachments"] as JsonArray);
+                        for (int i = active.Count - 1; i >= 0; i--)
+                            if (!TryUnlockName(active[i], out string name) || !owned.Contains(name)) active.RemoveAt(i);
+                    }
+                }
                 Log($"merge: host world '{hostScene}' + own profile ({(profile == null ? "none" : applied + " player keys")}), position from {(ownPos ? "client's own" : "host")}");
                 byte[] merged = System.Text.Encoding.UTF8.GetBytes(host.ToJsonString());
                 return WriteMergedSlot(merged);
             }
             catch (Exception e) { Warn("merge threw: " + e); return false; }
+        }
+
+        private static bool TryUnlockName(JsonNode node, out string name)
+        {
+            name = null;
+            return node is JsonValue value && value.TryGetValue(out name) && !string.IsNullOrEmpty(name);
+        }
+
+        private static HashSet<string> UnlockNames(JsonArray array)
+        {
+            var names = new HashSet<string>(StringComparer.Ordinal);
+            if (array != null)
+                foreach (var node in array)
+                    if (TryUnlockName(node, out string name)) names.Add(name);
+            return names;
+        }
+
+        private static void MergeLegacyUnlocks(JsonObject host, JsonObject profile, string key)
+        {
+            if (profile[key] is not JsonArray own || own.Count == 0) return;
+            var merged = host[key] as JsonArray ?? new JsonArray();
+            var names = UnlockNames(merged);
+            foreach (var node in own)
+                if (TryUnlockName(node, out string name) && names.Add(name)) merged.Add(name);
+            if (merged.Parent == null) host[key] = merged;
         }
 
         private static bool WriteMergedSlot(byte[] merged)
@@ -1274,13 +1332,14 @@ namespace IronBlightMP.Sync
                 prof["_campaign"] = _capCampaign ?? "";
                 _profile = prof; _profileScene = scene; _profileAt = DateTime.Now;
                 prof["_sha"] = _capSha;
+                prof["_unlocks"] = 1;
                 string json = prof.ToJsonString();
                 File.WriteAllText(ProfilePath, json);   // "latest" copy (legacy fallback / OnWelcome)
                 Directory.CreateDirectory(ProfilesDir);
                 File.WriteAllText(ProfileFile(_capSha), json);
                 PruneProfiles(10);
                 if (_capWantSha == _capSha) _capWantSha = null;
-                Log($"own-player profile captured ({prof.Count - 4} keys, scene '{scene}', campaign {CShort(_capCampaign)}, health={prof["health"]}) -> profiles/{Short(_capSha)}.json");
+                Log($"own-player profile captured ({prof.Count - 5} keys, scene '{scene}', campaign {CShort(_capCampaign)}, health={prof["health"]}) -> profiles/{Short(_capSha)}.json");
             }
             catch (Exception e) { Warn("profile capture threw: " + e.Message); _capRetryAt = Now + 3f; }
             _capStage = 0;
@@ -1308,7 +1367,12 @@ namespace IronBlightMP.Sync
         }
 
         // ================= overlay / freeze =================
-        private static void BeginLocalLoading() { _localLoading = true; _overlay = 1f; }
+        private static void BeginLocalLoading()
+        {
+            _localLoading = true;
+            _overlay = 1f;
+            UnlockSync.OnLoadStarted(reloadsWorld: true);
+        }
 
         private static void EndLoading(string why)
         {

@@ -192,12 +192,17 @@ namespace IronBlightMP.Debugging
             ("census", "census  (stateful objects in this scene that the mod has no hook on: triggers, puzzles, breakables)", CmdCensus),
             ("elevator", "elevator [power=0|1] [press=1]  (elevator sync bench: lights on/off, press the first button natively; returns ElevatorSync state)", CmdElevator),
             ("savegame", "savegame [trigger=0|1]  (SaveSystem.SaveGame through the detour, as the game would)", a => new Dictionary<string, object> { ["called"] = SaveDetours.CallSaveGame(a.Bool("trigger", false)) }),
+            ("loadsave", "loadsave  (host: load the latest save again, as the death menu does; the client follows)", a => new Dictionary<string, object> { ["called"] = SaveDetours.CallOnContinue(true, viaDetour: true) }),
             ("lastinv", "lastinv [call=1] [slot=N]  (MainMenu.lastLevelName / slotToLoad (slot= sets it); call=1 runs Player.LoadLastSceneInventory())", a => { var r = new Dictionary<string, object>(); try { r["lastLevelName"] = MainMenu.instance?.lastLevelName; if (a.Has("slot")) MainMenu.instance.slotToLoad = a.Int("slot", -1); r["slotToLoad"] = MainMenu.instance?.slotToLoad; r["latestPath"] = SaveSystem.GetLatestValidSavePath(); } catch (Exception e) { r["lastLevelName"] = "err " + e.Message; } if (a.Bool("call", false)) { Player.instance.LoadLastSceneInventory(); r["called"] = true; } return r; }),
             ("keyvis", "keyvis  (Player.collectedKeys and which backpack key objects are shown; refresh=1 calls Player.SetKeys first)", CmdKeyVis),
             ("locks", "locks [radius=500]  (PuzzleLocks: guid, pos, unlocked, key types)", CmdLocks),
             ("keystate", "keystate  (PuzzleKeyHandler: currentLock, currentKeyType, isPreventUse, key usage table)", CmdKeyState),
             ("usekey", "usekey type=<KeyType int>  (sets currentKeyType, calls PuzzleKeyHandler.TryUnlockForward)", CmdUseKey),
             ("journal", "journal  (owned journal pages, index, open state, pending)", a => IronBlightMP.Sync.JournalSync.BenchJournal()),
+            ("unlocks", "unlocks  (owned attachments and cures, world copies, pending and counters)", a => CmdUnlocks()),
+            ("unlockwake", "unlockwake id=<guid> on=0|1  (switch the parent of that attachment or cure off or on, as streaming does)", CmdUnlockWake),
+            ("endingcures", "endingcures  (the cures the ending would read now, what the save file alone holds, and the ending objects that are on)", CmdEndingCures),
+            ("unlockgive", "unlockgive kind=1|2 value=<int or enum name>  (grant an attachment or cure locally)", CmdUnlockGive),
             ("changelog", "changelog  (host: logged changes since the last save; client: last replay result)", a => IronBlightMP.Sync.ChangeLog.Bench()),
             ("visuals", "visuals  (host: recorded decal/impact/gib-decal packets by kind; all: active DecalProjectors; client: last replay result)", a => IronBlightMP.Sync.VisualHistory.Bench()),
             ("debris", "debris  (scan of casings/magazines in the scene by kind; client: last snapshot apply result)", a => IronBlightMP.Sync.DebrisSnapshot.Bench()),
@@ -1418,6 +1423,7 @@ namespace IronBlightMP.Debugging
             // The aim tracker reads Interaction.interactGO: point it at the object like a real look would.
             var it = Interaction.instance;
             if (it != null) it.interactGO = io.gameObject;
+            Sync.UnlockSync.OnInteract();
             _interactObjectFn(io.Pointer, 0, 0, IntPtr.Zero);
         }
 

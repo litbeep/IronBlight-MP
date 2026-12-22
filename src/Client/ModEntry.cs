@@ -257,6 +257,7 @@ public class ModEntry : MelonMod
         Hooks.SaveDetours.TryInstall(); // native detours: SaveSystem.SaveGame/GetSlotPath/..., MainMenu.OnContinue (save sync)
         Hooks.MenuDetours.TryInstall(); // native detour: MainMenu.OnMainMenu (quit-to-menu -> lobby return)
         Hooks.CassetteDetours.TryInstall(); // native detour: Player.UseCassette (tape-recorder save -> host save)
+        Hooks.CureDetours.TryInstall();    // native detour: share live cure ownership with the ending
         Sync.SaveSync.Tick();       // co-op save mirroring + coordinated load state machine
         Sync.DifficultySync.Tick(); // host: 1 Hz diff/mod broadcast; client: mirror files + enforce Player flags
         UI.MainMenuButton.Tick();
@@ -270,6 +271,7 @@ public class ModEntry : MelonMod
         Sync.BreakableSync.Tick();
         Sync.ElevatorSync.Tick();         // elevator moves, state sync, exit rule
         Sync.JournalSync.Tick();          // journal pages -> shared + notice
+        Sync.UnlockSync.Tick();           // shared weapon attachments and cures
         Sync.ChangeLog.Tick();            // host change log: replay to a rejoined client
         Sync.DebrisSnapshot.Tick();       // host casing/mag snapshot: spawn for a rejoined client
         Sync.VisualHistory.Tick();        // host decal/impact history: replay to a rejoined client
@@ -349,6 +351,7 @@ public class ModEntry : MelonMod
         KeepRunningInBackground(); // re-assert; the game may reset it on scene loads
         PlayerSync.ClearAvatars(); // drop stale dolls; they respawn from incoming transforms
         Sync.PickupAbsorb.Clear();    // finish in-flight pickup absorbs
+        Sync.UnlockSync.OnSceneInitialized();
         Sync.LocalShadowSync.Clear(); // drop the local shadow body; it respawns in the new scene
         Sync.MeleeProxy.ClearAll("scene change");
         Sync.EnemySync.Clear();    // drop stale enemy mirrors; they re-resolve from incoming state

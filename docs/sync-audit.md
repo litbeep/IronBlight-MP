@@ -1,4 +1,4 @@
-# Sync audit (2026-12-21, game v1.08, protocol /28; gap 2 fixed in /29, generator power on a rejoin in /30, gap 1 in /31, gap 3 in /32)
+# Sync audit (2026-12-21, game v1.08, protocol /28; gap 2 fixed in /29, generator power on a rejoin in /30, gap 1 in /31, gap 3 in /32, gap 4 in /33)
 
 What the game keeps as state, compared with what the mod sends. Evidence: **bench** = seen on two instances,
 **code** = read from the mod and the decompiled game, not yet run. Object counts come from the bench `census` command
@@ -20,7 +20,7 @@ What the game keeps as state, compared with what the mod sends. Evidence: **benc
    Send the resulting `currentState` / on-off instead of "next".
 3. **FIXED in /32** (sync-gotchas "Breakables"). **Breakables (`DamageableObject` that is not an enemy)** - bench. A door, barricade or crate broken by a player or an enemy
    breaks only on that machine. Prasnova has 136 breakable doors. No scene object uses the random crate item (`isSpawnItem`).
-4. **Attachments and cure items stay for the teammate** - bench. `InteractObject` does not go through `TryAddItem` for them, so
+4. **FIXED in /33** (sync-gotchas "Attachments and cures"; both players get it). **Attachments and cure items stay for the teammate** - bench. `InteractObject` does not go through `TryAddItem` for them, so
    no `ItemPickup` is sent. Backpack upgrades behave the same on purpose. Decide: one owner, or one each?
 5. **Random loot (`ItemSpawnTrigger`)** - code. Prasnova 49, Dormitory 14, Epilogue 1. The first entry rolls an item from that
    player's own health/ammo, so each player gets different loot, with runtime objects the other side does not have.
@@ -29,8 +29,7 @@ What the game keeps as state, compared with what the mod sends. Evidence: **benc
 8. **Bicycles** - code. 4 in Prasnova. The rider is not shown on a bike and the bike does not move for the teammate.
 
 ## Decide, then maybe sync
-- **Endings**: `MultipleEndingObjectManager` reads the obtained cures from each player's own save, so two players can see
-  different endings.
+- **Endings**: the cures are shared since /33. The playtime that also picks the ending is still each player's own (code, not compared).
 - **Pressure puzzle**: every valve turn is sent (since /29), but each side runs its own gauge and hold timer (code).
 
 ## Fine as local

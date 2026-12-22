@@ -5,7 +5,7 @@ namespace IronBlightMP.Net
     {
         /// <summary>Connection key — clients must present this to be accepted (also a coarse
         /// version gate: bump it on breaking protocol changes so mismatched builds bounce).</summary>
-        public const string Key = "ironblight-mp/32";
+        public const string Key = "ironblight-mp/33";
 
         /// <summary>Default listen/connect port for direct LiteNetLib connections.</summary>
         public const int DefaultPort = 47600;
@@ -83,5 +83,7 @@ namespace IronBlightMP.Net
         CutsceneTime = 34,    // host → client: ~1 Hz cutscene timeline heartbeat (name, idx, elapsed, timeScale) for catch-up/drift correction
         ElevatorRequest = 64, // client → host: carKey, fromFloorKey, toFloorKey (strings); a departure the host validates (Sync/ElevatorSync.cs)
         ElevatorState = 65,   // host → client: epoch, rev, phase, flags, carKey, floorKey, fromKey, elapsed (key /28)
+        UnlockPickup = 66,    // either way, reliable: world round, guid, kind (1 attachment, 2 cure), value, name, sourceKey
+        UnlockSet = 67,       // either way, reliable: world round, attachment count and values, cure count and values
     }
 }

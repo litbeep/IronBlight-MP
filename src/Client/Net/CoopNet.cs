@@ -289,6 +289,7 @@ namespace IronBlightMP.Net
             ResetMyPlayerId();
             IronBlightMP.Sync.NpcRangeTrigger.ClearCaches();
             IronBlightMP.Sync.SaveSync.OnNetStopped();   // restore the real save folder before RemoteKey clears
+            Sync.UnlockSync.OnSessionEnded();
             RemoteKey = null;
             IronBlightMP.Sync.PlayerSync.ResetSession(); // drop avatars + re-arm join notices next session
             _host = null; _client = null; _steam = _steamHost = false;   // IsHost / IsClient are false from here on
@@ -688,6 +689,35 @@ namespace IronBlightMP.Net
             w.Put((byte)PacketType.KeyPoolDelta);
             w.Put(token); w.Put(seq); w.Put(kind); w.Put(value); w.Put(delta);
             Either(w, true);
+        }
+
+        internal static void SendUnlockPickup(string guid, byte kind, int value, string name, int sourceKey = 0, int exceptPeerId = -1)
+        {
+            if (!_running || Sync.SaveSync.Loading) return;
+            var w = new NetDataWriter();
+            w.Put((byte)PacketType.UnlockPickup);
+            w.Put(Sync.SaveSync.WorldRound);
+            w.Put(guid ?? "");
+            w.Put(kind);
+            w.Put(value);
+            w.Put(name ?? "");
+            w.Put(sourceKey);
+            Deliver(w, true, exceptPeerId);
+        }
+
+        internal static void SendUnlockSet(System.Collections.Generic.HashSet<int> attachments,
+            System.Collections.Generic.HashSet<int> cures, int toPeerId = -1)
+        {
+            if (!_running || Sync.SaveSync.Loading) return;
+            var w = new NetDataWriter();
+            w.Put((byte)PacketType.UnlockSet);
+            w.Put(Sync.SaveSync.WorldRound);
+            w.Put(attachments.Count);
+            foreach (int value in attachments) w.Put(value);
+            w.Put(cures.Count);
+            foreach (int value in cures) w.Put(value);
+            if (IsHost && toPeerId >= 0) SendToPeer(toPeerId, w);
+            else Deliver(w, true, -1);
         }
 
         public static void SendKeyPoolReq()

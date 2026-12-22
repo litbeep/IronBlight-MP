@@ -420,6 +420,20 @@ Consolidated 2026-12-18 from older per-subsystem notes.
   pickup caught up on reconnect, duplicate copy skipped. Not tested: real E press, opening the journal on the receiver,
   Steam, 3+ peers.
 
+### Attachments and cures (`Sync/UnlockSync.cs`, `UnlockPickup` = 66, `UnlockSet` = 67; key /33, kill-switch `IBMP_NO_UNLOCK_SYNC=1`)
+- Decision (2026-12-22): one pickup gives it to BOTH players and the world copy goes for both. Active attachments stay each player's own choice. Backpack upgrades stay one each.
+- Game: `Player.attachments` is filled inline in `InteractObject` (nothing to hook), `obtainedCures` by `ObtainCureItem` (value param: never call it; add to the list + `ActivateCureItems()`). Neither shrinks in play. A load
+  replaces the lists: read them live, 4 s settle.
+- **Pickup signal = the item's layer turning 22** on an aimed object, not list growth: a second copy of an owned type is taken too and must go on the peer.
+- Lists are a union (`UnlockSet` on link, rebase, growth). Grant and world hide are one queue entry, drained before a host save and at a level exit, so a save has both or neither.
+- **Rollback**: a union would bring back what an older save took away. Nothing is accepted or sent while `SaveSync.Loading`, and a client packet names its load round (older than the host's last real load = ignored).
+  A host catch-up is not a load of its world: its pickups count, and go out again after the release (`_afterRound`).
+- **Save merge**: `playerAttachments` / `obtainedCureNames` come from the host's save, not the client's profile. Exception: the exact profile of that save from an older build (no `_unlocks` stamp) adds its own once.
+- Rejoin: `_taken` (guids since the host's scene load) is added to every replay, never logged. `ChangeLog.Apply` now also hides copies in streamed-out areas.
+- **Ending**: the epilogue reads the cures from the save FILE. `Hooks/CureDetours.cs` (native, `GetObtainedCuresFromSave`) adds the live shared list, so a file that missed the last cure does not matter. Do not call
+  `MultipleEndingObjectManager.ActivateObjects` again: it ends in `NPCManager.SpawnNPCS()`. The ending also depends on playtime, not compared here.
+- Not covered: a pickup while the players are in different levels leaves the copy in the other one; a cure that arrives after the epilogue started does not change the ending.
+
 ### Pickup absorb (`Sync/PickupAbsorb.cs`)
 - Vanilla: a picked-up world item flies to the player over a fixed ~0.35 s, ease-in-out, ending at a point ~1.2-1.4 m
   behind / below the camera, no scale change, then `SetActive(false)`. Measured with the bench: `track id=<guid>`, then

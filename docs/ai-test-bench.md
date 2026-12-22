@@ -83,3 +83,6 @@ each, `-Priority BelowNormal`, `-Prefer slow|fast`. `-FpsCap 0` turns all of it 
 
 `breakables [name=<part>] [all=1]` lists doors, bottles and other breakables with health, centre and size. `breakhit key=<guid> [amount=10] [n=1] [random=1]` hits one through the game's `TakeDamage`; `breakwake key= on=0|1` streams its area out or in; `doorattack id=<npc> key=` lets an enemy attack a door (AI on, `alert` it first); `breaksync` shows the sync counters.
 Real input at a door: `demo step=eb1` draws a gun (`eq1` fails when equipment is off), stand about 2.4 m away (below 1.6 m the game refuses to shoot), `gun ready=1`, `demo step=t@fire`; `demo step=t@kick` kicks from 1 m.
+
+`unlocks` lists owned attachments and cures and every world copy; `unlockgive kind=1|2 value=<name>` grants one as a script would; `unlockwake id= on=0|1` switches the parent of a copy; `endingcures` shows the cures the ending would
+read, the save file alone, and the ending objects that are on. `loadsave` (host) loads the latest save again, as after a death: use it to test rollbacks.

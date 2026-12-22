@@ -33,6 +33,7 @@ namespace IronBlightMP.Net
 
         private static bool IsCampaignGated(PacketType t) =>
             t == PacketType.JournalPickup || t == PacketType.JournalSet || t == PacketType.KeyItemPickup || t == PacketType.KeyPoolDelta
+            || t == PacketType.UnlockPickup || t == PacketType.UnlockSet
             || t == PacketType.KeyPoolReq || t == PacketType.KeyPoolState || t == PacketType.KeyHoldings || t == PacketType.KeyHolders
             || t == PacketType.KeyDrop || t == PacketType.ItemPickup
             || t == PacketType.ElevatorRequest || t == PacketType.ElevatorState;   // ItemPickup hides by guid with no scene check
@@ -454,6 +455,32 @@ namespace IronBlightMP.Net
                     var jNames = new System.Collections.Generic.List<string>(jCount);
                     for (int i = 0; i < jCount; i++) jNames.Add(reader.GetString());
                     Sync.JournalSync.OnSet(peerId, jNames, fromHost: !isHost);
+                    break;
+                }
+                case PacketType.UnlockPickup:
+                {
+                    int world = reader.GetInt();
+                    string guid = reader.GetString();
+                    byte kind = reader.GetByte();
+                    int value = reader.GetInt();
+                    string name = reader.GetString();
+                    int source = reader.GetInt();
+                    Sync.UnlockSync.OnPickup(world, isHost || source == 0 ? peerId : source, guid, kind, value, name,
+                        exceptPeer: isHost ? peerId : -1);
+                    break;
+                }
+                case PacketType.UnlockSet:
+                {
+                    int world = reader.GetInt();
+                    int attachmentCount = reader.GetInt();
+                    if (attachmentCount < 0 || attachmentCount > Sync.UnlockSync.MaxSetValues) break;
+                    var attachments = new System.Collections.Generic.List<int>(attachmentCount);
+                    for (int i = 0; i < attachmentCount; i++) attachments.Add(reader.GetInt());
+                    int cureCount = reader.GetInt();
+                    if (cureCount < 0 || cureCount > Sync.UnlockSync.MaxSetValues) break;
+                    var cures = new System.Collections.Generic.List<int>(cureCount);
+                    for (int i = 0; i < cureCount; i++) cures.Add(reader.GetInt());
+                    Sync.UnlockSync.OnSet(world, peerId, attachments, cures, fromHost: !isHost);
                     break;
                 }
                 case PacketType.KeyPoolDelta:
