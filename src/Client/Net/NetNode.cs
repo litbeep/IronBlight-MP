@@ -193,7 +193,7 @@ namespace IronBlightMP.Net
             {
                 bool reliable = deliveryMethod == DeliveryMethod.ReliableOrdered || deliveryMethod == DeliveryMethod.ReliableUnordered;
                 bool lost = _simLoss > 0 && _simRng.Next(100) < _simLoss;
-                if (lost && !reliable) return;
+                if (lost && (!reliable || _simLoss >= 100)) return;   // 100 % = a dead link, else a reliable packet only comes later
                 long due = NowMs() + _simMin + _simRng.Next(_simMax - _simMin + 1) + (lost ? 250 : 0);
                 if (!reliable && _simReorder > 0 && _simRng.Next(100) < _simReorder) due += 60 + _simRng.Next(120);   // arrives after later packets
                 if (deliveryMethod == DeliveryMethod.ReliableOrdered) { if (due < _lastDue) due = _lastDue; _lastDue = due; }

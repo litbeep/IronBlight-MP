@@ -568,8 +568,8 @@ namespace IronBlightMP.Net
                 }
                 case PacketType.LoadBegin:
                 {
-                    int id = reader.GetInt(); string hash = reader.GetString(); string scene = reader.GetString(); bool catchUp = reader.GetBool();
-                    if (!isHost) Sync.SaveSync.OnLoadBegin(id, hash, scene, catchUp);
+                    int id = reader.GetInt(); string hash = reader.GetString(); string scene = reader.GetString(); bool catchUp = reader.GetBool(); string world = reader.GetString();
+                    if (!isHost) Sync.SaveSync.OnLoadBegin(id, hash, scene, catchUp, world);
                     break;
                 }
                 case PacketType.LoadRequest:

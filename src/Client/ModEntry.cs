@@ -281,6 +281,7 @@ public class ModEntry : MelonMod
         Sync.DebrisSnapshot.Tick();       // host casing/mag snapshot: spawn for a rejoined client
         Sync.VisualHistory.Tick();        // host decal/impact history: replay to a rejoined client
         Sync.KeyItemSync.Tick();          // key/tool pickups -> hide for peers + notice
+        Sync.LiveBag.Tick();              // client: record the bag for a rejoin (after this frame's key reports)
         Hooks.FacingDetours.TryInstall();
         Hooks.MeleeDetours.TryInstall();       // native detours on Player.ZombieBite/ZombiePunch (stand-in melee)
         Sync.MeleeProxy.HostTick();            // host: impact timeline for melee on a stand-in

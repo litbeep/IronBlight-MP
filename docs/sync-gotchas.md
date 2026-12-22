@@ -494,9 +494,22 @@ Consolidated 2026-12-18 from older per-subsystem notes.
   `ItemPickup` carries the round since /37 and the host ignores an old one.
 - An empty gun: `TryAddItem` writes the magazine only when ammo > 0, so the taker's last magazine of that gun type came back. `LootSync.ClearEmptyDropAmmo` sets it to 0.
 - Swapping a melee weapon before any weapon was drawn: the game throws in `DropMelee` (no `GunHandler`) and the item stays, so no pickup is sent (`TryAddItem_Broadcast`).
-- Known limit: a rejoining client gets its bag as of the last host save, like everything it carries. Something it dropped after that save is then in its bag AND on the ground.
 - Items left in another level are gone after a load, as in the original (a save holds the objects of one level).
 - Bench: `drops`, `dropitem`, `droppkt`, `pickuppkt`, `bagforget`, `myhp`. The bench saves have a full host bag (11 of 8): pickups then fail for that reason. A weapon can be drawn only ~40 s after a load (`isBusy`).
+
+### The bag over a rejoin (`Sync/LiveBag.cs`, key /38, kill-switch `IBMP_NO_LIVE_BAG=1`, client side only)
+- A catch-up load brings the host's last save, but the host's world has run on. The client therefore keeps its bag as it is now in `<co-op folder>/livebag.json`: polled 4x/s, written on change, so a killed client has it too.
+  `MergeAndStage` lays it over the profile in a catch-up round only. A real reload uses the profile of that save, as before.
+- It holds what `SaveGame` writes from plain fields: items, reserve and loaded ammo (melee durability is the same field), backpack, quick slots, active attachments, door keys, tools. Health, sickness and position still come from the save's profile.
+- **World id:** the host makes a random id per world load and sends it in `LoadBegin`. A copy from another id does not count, so a host that reloaded or started a New Campaign meanwhile gives the save's bag. Host saves and level changes keep the id.
+- **Leaving freezes the copy.** What the client does alone afterwards never reached the host. After a lost link the copy goes back to the state at the host's last packet; quitting after 5 s without a packet counts as a lost link too.
+- **Door keys and single-use tools are taken out after a leave:** the host took them over (`HostOnPeerLeft`) or has used them since.
+- The bag is empty between a scene load and `Player.LoadSaveLastPart`. Recording waits for that hook, or the copy would be an empty bag.
+- A profile captured while away (rejoin in the same process after a host save) gets the live bag too (`_away`), or a later reload of that save would bring back the bag from the time alone.
+- Known limits: up to 0.25 s before a crash or link loss is open; a host stalled > 5 s while the client quits counts as a dead link; if the host saved within about a second before the link broke, a later reload of that save can lack the client's keys.
+- Bench: `livebag`; `netsim on=1 loss=100` on both sides is a dead link (below 100 a reliable packet only comes later). The slot limit falls back to 8 on a load, so set `bag max=30` again or pickups fail.
+  Verified 2026-12-22 on two local instances: drop, pickup, ammo and durability after the save; killed client; dead link; host saves, reloads or changes level meanwhile; keys, also used up by the host; level change; switch off.
+  Not tested: Steam, 3+ players, a catch-up load without a leave.
 
 ### Enemy loot (`Sync/EnemyLoot.cs`, `NpcLoot` = 72; same key and switch)
 - `NPC.Die` rolls `dropRate` and switches one child of `itemDropList` on; soldiers also get `soldierMophineDrop` when the local player is below 22 % health. In v1.08 only police and soldiers carry anything (pistol or shotgun ammo, morphine).

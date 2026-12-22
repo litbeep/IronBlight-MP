@@ -881,6 +881,10 @@ namespace IronBlightMP.Sync
             return (_singleUse ?? KnownSingleUse).Contains(type);
         }
 
+        /// <summary>A PuzzleKey.KeyType name as the save writes it: is that tool single-use?</summary>
+        internal static bool IsSingleUseName(string name) =>
+            Enum.TryParse<PuzzleKey.KeyType>(name, out var type) && IsSingleUse((int)type);
+
         private static void RefreshKeys(Player player)
         {
             try { player.SetKeys(); }

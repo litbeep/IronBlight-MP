@@ -221,6 +221,7 @@ namespace IronBlightMP.Debugging
             ("changelog", "changelog  (host: logged changes since the last save; client: last replay result)", a => IronBlightMP.Sync.ChangeLog.Bench()),
             ("visuals", "visuals  (host: recorded decal/impact/gib-decal packets by kind; all: active DecalProjectors; client: last replay result)", a => IronBlightMP.Sync.VisualHistory.Bench()),
             ("debris", "debris  (scan of casings/magazines in the scene by kind; client: last snapshot apply result)", a => IronBlightMP.Sync.DebrisSnapshot.Bench()),
+            ("livebag", "livebag  (client's live bag: away, world, file, history, the kept copy and the bag as it is now)", a => IronBlightMP.Sync.LiveBag.Bench()),
             ("keyholders", "keyholders  (single-owner key items: host = the registry-built holders table, client = the last table received)", a => IronBlightMP.Sync.KeyItemSync.BenchHolders()),
             ("lockcheck", "lockcheck [id=<guid>]  (the 'X has the Y' notice the aimed object, or that guid, would show; nothing is pushed)", CmdLockCheck),
             ("bag", "bag [max=N]  (backpack items and slot limit; max= changes the limit, a full bag refuses pickups)", CmdBag),

@@ -236,6 +236,9 @@ namespace IronBlightMP.Net
         private static bool _watchHost;
         private static float _hostSilence;
 
+        /// <summary>Client: realtimeSinceStartup of the last packet from the host.</summary>
+        internal static float LastHostPacket => _hostRx;
+
         internal static void NoteHostPacket() { _hostRx = UnityEngine.Time.realtimeSinceStartup; _watchHost = true; }
 
         private static void WatchHost()
@@ -275,6 +278,7 @@ namespace IronBlightMP.Net
         public static void Stop()
         {
             if (!_running) return;
+            IronBlightMP.Sync.LiveBag.OnNetStopped();    // while HasPeer still tells whether the link was up
             IronBlightMP.Sync.ElevatorSync.OnSessionEnding();   // a rider must end up outside before the session goes
             SendLeave();                 // notify peers before we close…
             _host?.Flush();              // …and force the reliable leave out before the socket tears down
