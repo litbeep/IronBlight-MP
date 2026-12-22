@@ -41,6 +41,9 @@ namespace IronBlightMP.Sync
             MiscOwn = 13,   // same, when the host can't find the object (-1)
             SwitchSet = 14, // replay only: resting index, applied without events
             MiscSet = 15,   // replay only: resting mask, applied without events
+            Trigger = 16,   // NPCEventTrigger fired (state unused); run by TriggerSync
+            TriggerSet = 17, // replay only: which of the trigger's targets are on
+            TriggerRun = 18, // replay only: ms since it fired, for the entries still to come
         }
 
         // True while applying a received change, so our own Postfixes don't rebroadcast it.
@@ -596,6 +599,11 @@ namespace IronBlightMP.Sync
             }
             // The waiting replay is older than this change: run it behind the replay, or the replay would undo it.
             if (!replay && kind != Kind.Generator && ChangeLog.QueueBehindReplay(guid, kindByte, state)) return;
+            if (kind >= Kind.Trigger && kind <= Kind.TriggerRun)
+            {
+                TriggerSync.ApplyRemote(guid, kind, state, replay);
+                return;
+            }
             // Remember what we just applied, so if the local game re-affirms this same state
             // (e.g. an auto-close re-fires ToggleDoor) we don't echo it straight back.
             _lastState[guid + ":" + (int)kind] = state;

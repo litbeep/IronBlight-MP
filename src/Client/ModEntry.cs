@@ -266,6 +266,7 @@ public class ModEntry : MelonMod
         Sync.CutsceneSync.Tick();         // finish a deferred cutscene PLAY on a just-activated manager
         Sync.SceneSync.Tick();            // host: 3 s authoritative-scene heartbeat
         Sync.WorldSync.Tick();            // broadcast puzzle-lock unlocks (was a TryUnlock postfix)
+        Sync.TriggerSync.Tick();          // delayed entries of the teammate's event triggers
         Sync.ElevatorSync.Tick();         // elevator moves, state sync, exit rule
         Sync.JournalSync.Tick();          // journal pages -> shared + notice
         Sync.ChangeLog.Tick();            // host change log: replay to a rejoined client
@@ -354,6 +355,7 @@ public class ModEntry : MelonMod
         Sync.WorldSync.NotifySceneLoaded(); // start the "ignore load-restore" grace window
         Sync.ChangeLog.OnWorldReset();      // switches/toggles are back at their defaults
         Sync.WorldSync.OnWorldReset();
+        Sync.TriggerSync.OnWorldReset();
         Sync.EjectionSync.ClearOnSceneLoad(); // reset casing/magazine object pools
         Sync.ImpactSync.ClearOnSceneLoad();   // reset impact baseline, prefab cache, and object pool
         Sync.RangedFallback.Clear();   // forget per-enemy ranged stall timers

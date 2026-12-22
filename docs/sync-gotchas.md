@@ -281,6 +281,23 @@ Consolidated 2026-12-18 from older per-subsystem notes.
 - The pump flag needs nothing: its lock is saved and `UnlockByLoadGame` fires the event again.
 - Not covered: a pump that is RUNNING on the host during the rejoin (the client sees the generator on and the pump off).
 
+### Scripted event triggers (`Sync/TriggerSync.cs`, `Kind.Trigger`; key /31, kill-switch `IBMP_NO_TRIGGER_SYNC=1`)
+- `NPCEventTrigger.OnTriggerEnter` starts one coroutine per entry (sound, wait 0-120 s, one action). Whoever walks in runs the game's own code;
+  the teammate gets `Trigger` and runs only the SHARED entries from a small scheduler (their copy may be inactive). Shared = `objectActivate`
+  (unless the target holds a `TutorialStopInput`, `Camera`, `CutsceneManager` or `Canvas`), `destructible`, `doorBreakState`. Talk, looks,
+  moves and hand shake stay with the player who entered; a trigger with nothing shared (talk lines) stays fully local.
+- **A trigger that switches itself off cancels its own later entries** (the coroutines live on it). 11 Prasnova triggers rely on it, e.g.
+  "6th Division Trigger 1" never switches off "Trigger 2". `Cancelled` copies that rule. An entry with wait 0 runs at once, without a yield.
+- Both walk in together: the later one still gets their own talk/look (`RunOwnEntries`, within 10 s).
+- **Lift bottom ("Tower Deactivate Trigger")** switches enemy groups off. Skipped while the teammate is in the same level (`Withheld`).
+- Rejoin: never logged. The host sends its live state per fired trigger (`TriggerSet` mask, `TriggerRun` elapsed ms), so items taken since stay gone.
+  `hasTriggered` is not saved by the game, and some targets have no save component.
+- An event during a coordinated load is not sent: the save restore still follows and would undo it on that machine only.
+- The "City Enter" cutscene has its own body, which can set off triggers (it reaches the boat ones). It is not the local player, so nothing is sent; it runs on
+  both machines anyway. Bench trap: waking the Army Arrival group during that intro starts the boat ending, with or without this sync.
+- Not covered: fired while the teammate is in another level; closing an OPEN door through `doorBreakState` on a rejoin is untested; the second
+  door-break sound is not played for the teammate.
+
 ## Loot — `Sync/LootSync.cs`
 
 - Backpack inventories are per-player (door keys and single-use key items have ONE owner each; reusable tools and tapes are a shared pool, below); only **world loot** syncs (pickup → `ItemPickup` GUID → peer deactivates).

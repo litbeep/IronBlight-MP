@@ -375,6 +375,15 @@ namespace IronBlightMP.Net
             SendToPeer(peerId, w);
         }
 
+        /// <summary>Host: pass a client's world change on to the other clients.</summary>
+        internal static void RelayObjectState(string guid, byte kind, int state, int exceptPeerId)
+        {
+            if (!_running || !IsHost || string.IsNullOrEmpty(guid)) return;
+            var w = new NetDataWriter();
+            w.Put((byte)PacketType.ObjectState); w.Put(guid); w.Put(kind); w.Put(state);
+            ToAllExcept(exceptPeerId, w, true);
+        }
+
         /// <summary>Host: one batched enemy snapshot (unreliable; the transport may reorder it, the receiver drops stale ones).</summary>
         public static void SendNpcSnapshot(NetDataWriter w)
         {

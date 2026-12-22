@@ -201,11 +201,14 @@ namespace IronBlightMP.Net
                         break;
                     }
                     if (isHost && (worldKind == Sync.WorldSync.Kind.PuzzleSwitch || worldKind == Sync.WorldSync.Kind.Misc
-                        || (worldKind >= Sync.WorldSync.Kind.SwitchOwn && worldKind <= Sync.WorldSync.Kind.MiscSet))) break;
+                        || (worldKind >= Sync.WorldSync.Kind.SwitchOwn && worldKind <= Sync.WorldSync.Kind.MiscSet)
+                        || worldKind == Sync.WorldSync.Kind.TriggerSet || worldKind == Sync.WorldSync.Kind.TriggerRun)) break;
                     if (isHost)
                     {   // a client's change: part of the host world now, but not when it comes from another campaign's world
                         if (Sync.SaveSync.CampaignMatch) Sync.ChangeLog.RecordWorld(guid, kind, state, false);
                         else Sync.SaveSync.NoteGateDrop("ObjectState (not recorded)");
+                        if (worldKind == Sync.WorldSync.Kind.Trigger && Sync.SaveSync.CampaignMatch)
+                            CoopNet.RelayObjectState(guid, kind, state, peerId);
                     }
                     Sync.WorldSync.ApplyRemote(guid, kind, state);
                     break;

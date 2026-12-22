@@ -182,6 +182,22 @@ namespace IronBlightMP.Hooks
             catch (Exception e) { MelonLogger.Error("[native] GunHandler.SpawnWallBloodDecal install failed: " + e); return true; }
         }
 
+        // Run the game's own TakeDamage (no friendly-fire shim). The interop method would box the floats and crash.
+        internal static void TakeDamageOriginal(DamageableObject target, float damage, float penetrationFactor, bool isFirst, bool isPositionalShake)
+        {
+            var original = _dmgOrig;
+            if (original == null)
+            {
+                IntPtr ptr = NativeHooks.ResolveNative(
+                    typeof(DamageableObject), nameof(DamageableObject.TakeDamage),
+                    new Type[] { typeof(float), typeof(float), typeof(bool), typeof(bool), typeof(bool), typeof(bool), typeof(bool) },
+                    "DamageableObject.TakeDamage");
+                if (ptr == IntPtr.Zero) return;
+                original = Marshal.GetDelegateForFunctionPointer<DmgTakeDamageDel>(ptr);
+            }
+            original(target.Pointer, damage, penetrationFactor, (byte)(isFirst ? 1 : 0), (byte)(isPositionalShake ? 1 : 0), 0, 0, 0, IntPtr.Zero);
+        }
+
         // Thin shims. Guard against managed exceptions leaking into native code — fail open (run the
         // original) so a stray error degrades to vanilla behavior instead of an AV.
         private static void NpcDetour(IntPtr self, float damage, IntPtr methodInfo)

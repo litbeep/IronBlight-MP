@@ -1,4 +1,4 @@
-# Sync audit (2026-12-21, game v1.08, protocol /28; gap 2 fixed in /29, generator power on a rejoin in /30)
+# Sync audit (2026-12-21, game v1.08, protocol /28; gap 2 fixed in /29, generator power on a rejoin in /30, gap 1 in /31)
 
 What the game keeps as state, compared with what the mod sends. Evidence: **bench** = seen on two instances,
 **code** = read from the mod and the decompiled game, not yet run. Object counts come from the bench `census` command
@@ -6,7 +6,7 @@ What the game keeps as state, compared with what the mod sends. Evidence: **benc
 
 ## Gaps, most important first
 
-1. **Scripted event triggers (`NPCEventTrigger`)** - bench. Prasnova 84, Dormitory 28, Epilogue 12. No hook at all. They
+1. **FIXED in /31** (sync-gotchas "Scripted event triggers"). **Scripted event triggers (`NPCEventTrigger`)** - bench. Prasnova 84, Dormitory 28, Epilogue 12. No hook at all before /31. They
    switch on ambush groups, drop the tree, start the army arrival, advance the boat repair and swap map objectives. Only the
    player who walks in gets the event; the doll does not set it off on the other side (tried both ways).
    - Entered by the client: its ambush enemies exist only there (client 42 alive, host 37) and stand still, because
