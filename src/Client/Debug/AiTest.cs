@@ -206,6 +206,7 @@ namespace IronBlightMP.Debugging
             ("lootzoneenter", "lootzoneenter name=<zone> [health=N] [item=<prefab>]  (the local player enters it; item = also spawn that one, a well-stocked player rolls nothing)", CmdLootZoneEnter),
             ("lootzoneset", "lootzoneset name=<zone> | all=1 on=0|1  (toggle zones)", CmdLootZoneSet),
             ("lootzoneroll", "lootzoneroll health=N  (override roll health for physics entries, -1 to clear)", CmdLootZoneRoll),
+            ("killzones", "killzones [vanilla=1]  (run the game's kill-all before reporting zones and the host's run)", CmdKillZones),
             ("newcampaign", "newcampaign  (host: New Campaign from here, the client is pulled in)", CmdNewCampaign),
             ("unlocks", "unlocks  (owned attachments and cures, world copies, pending and counters)", a => CmdUnlocks()),
             ("unlockwake", "unlockwake id=<guid> on=0|1  (switch the parent of that attachment or cure off or on, as streaming does)", CmdUnlockWake),
@@ -867,7 +868,7 @@ namespace IronBlightMP.Debugging
                     ["id"] = rows[i].id, ["name"] = s.name, ["pos"] = V(s.transform.position),
                     ["dist"] = pp.HasValue ? F(rows[i].dist) : null, ["prefab"] = s.npcPrefab != null ? s.npcPrefab.name : null,
                     ["variant"] = variant, ["spawned"] = s.isSpawned, ["alive"] = s.npcInstance != null && !SafeIsDead(s.npcInstance),
-                    ["startDead"] = s.isStartDead, ["wave"] = s.isWaveNPC,
+                    ["startDead"] = s.isStartDead, ["wave"] = s.isWaveNPC, ["noKillAll"] = s.dontKillOnKillAll,
                 });
             }
             return new Dictionary<string, object> { ["spawners"] = list };

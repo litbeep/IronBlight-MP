@@ -807,6 +807,12 @@ namespace IronBlightMP.Sync
             if (!downed) _savedBaseColors.Clear();
         }
 
+        internal static void CollectAvatars(List<Transform> into)
+        {
+            foreach (var a in _avatars.Values)
+                if (a.Go != null) into.Add(a.Go.transform);
+        }
+
         public static void PopulatePlayerTargets(List<Transform> targets)
         {
             targets.Clear();

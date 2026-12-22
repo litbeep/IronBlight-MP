@@ -486,6 +486,20 @@ Consolidated 2026-12-18 from older per-subsystem notes.
 - Bench: `lootzones [pool=1]`, `lootzoneenter name= [item=<prefab>] [health=N]`, `lootzoneset`, `lootzoneroll`, `newcampaign`. Verified 2026-12-22 on two local instances: entry by either side, both at once, real physics,
   pickups, reload, older and unstamped saves, rejoin, link loss, both levels, New Campaign, repair off. Not tested: Steam, 3+ players, the Epilogue's one zone, a real E press.
 
+### "Kill Zombies" zones (`Sync/KillZoneSync.cs`, `Hooks/KillZoneDetours.cs`, `KillZone` = 70; key /36, kill-switch `IBMP_NO_KILLZONE_SYNC=1`, set it on both sides)
+- Three `TriggerObjectActivator` with `isKillAllZombies` in the Prasnova police station: basement (always on) and two exits (on from the army event until 120 s after it). Not once-only.
+- **Every soldier spawn runs the same kill**: `NPCSpawner.SpawnNPC` starts the routine itself, without `NPCManager.KillAllZombies`, and sets `Player.isArmyHere` (zombie spawners stay empty from then on).
+  The first soldiers come 2.5 s after the exit zone, and a client's mirrored soldier spawn kills its copies too. Hence the detour on the routine's `MoveNext`, first step only.
+- Decision (2026-12-22): whoever walks in, the host runs the kill for both. Spared: zombies within 40 m of a player who is somewhere else, and alert ones chasing that player. "Somewhere else" = more than 40 m from the
+  last zone entered (zones are 17-32 m apart); before any zone was entered, everyone. Same rule for soldier spawns and for every later entry.
+- The game never kills soldiers or spawners with `dontKillOnKillAll` (15 in Prasnova, the station's own zombies among them, which spawn when a player comes near). They outlive a run by design.
+- `KillZoneSync` copies the game's loop (one per frame, `killDelay` after 5), minus corpses: the original calls `Die` on them again. A zombie playing dead skips `AnimateDeath`, so `EnemyHost.OnSilentKill` announces it.
+- A zone entered while a load is in flight is remembered and run after the release, if the player still stands in it. Players in different levels: the game's own kill. The same condition as the enemy mirroring
+  decides (`SceneSync.Apart`): a client that mirrors must never run the routine, or it loses copies the host keeps alive.
+- Spared zombies are gone after the next load once the army is there (`isArmyHere`). Accepted.
+- Bench: `killzones`, `spawners` field `noKillAll`; walk in for real with `tp at=-76.86,-35.02,-369.99`. Verified 2026-12-22 on two local instances: either side walks in, both there, chaser, playing dead, soldier spawn, real army arrival,
+  second entry, rejoin, load inside a zone, reload during a run, AI on with 80-140 ms delay and 2% loss, different levels, switch off. Not tested: Steam, 3+ players. `killzones vanilla=1` = the debug menu's "Kill ALL Enemies" (spares nobody).
+
 ### Pickup absorb (`Sync/PickupAbsorb.cs`)
 - Vanilla: a picked-up world item flies to the player over a fixed ~0.35 s, ease-in-out, ending at a point ~1.2-1.4 m
   behind / below the camera, no scale change, then `SetActive(false)`. Measured with the bench: `track id=<guid>`, then

@@ -1,4 +1,4 @@
-# Sync audit (2026-12-21, game v1.08, protocol /28; gap 2 fixed in /29, generator power on a rejoin in /30, gap 1 in /31, gap 3 in /32, gap 4 in /33, gap 5 in /35)
+# Sync audit (2026-12-21, game v1.08, protocol /28; gap 2 fixed in /29, generator power on a rejoin in /30, gap 1 in /31, gap 3 in /32, gap 4 in /33, gap 5 in /35, gap 6 in /36)
 
 What the game keeps as state, compared with what the mod sends. Evidence: **bench** = seen on two instances,
 **code** = read from the mod and the decompiled game, not yet run. Object counts come from the bench `census` command
@@ -25,7 +25,8 @@ What the game keeps as state, compared with what the mod sends. Evidence: **benc
 5. **FIXED in /35** (sync-gotchas "Random loot zones"). **Random loot (`ItemSpawnTrigger`)** - code. Prasnova 49, Dormitory 14, Epilogue 1. The first entry rolls an item from that
    player's own health/ammo, so each player gets different loot, with runtime objects the other side does not have.
    Rarely seen: a bug in the original game switches every trigger off once a save is loaded (`game-bugs.md`, 1).
-6. **"Kill Zombies" zones** - code. 3 in Prasnova (army arrival area). `NPCManager.KillAllZombies` runs only for the player who enters.
+6. **FIXED in /36** (sync-gotchas "Kill Zombies" zones). **"Kill Zombies" zones** - bench. 3 in Prasnova (police station). `NPCManager.KillAllZombies` ran only for the player who enters:
+   the client's 28 copies died, all 28 lived on at the host. Every soldier spawn starts the same kill.
 7. **Dropped items** - known gap (see sync-gotchas "Loot").
 8. **Bicycles** - code. 4 in Prasnova. The rider is not shown on a bike and the bike does not move for the teammate.
 

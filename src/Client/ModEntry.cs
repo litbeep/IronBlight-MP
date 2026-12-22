@@ -251,6 +251,7 @@ public class ModEntry : MelonMod
         if (System.Environment.GetEnvironmentVariable("IBMP_NO_FLASHLIGHT") != "1")
             Sync.FlashlightSync.Tick();   // broadcast local flashlight on/off + flicker; drive remote doll beams
         Sync.NPC_Update_Patch.HostRetargetTick(); // host: re-assert co-op targets + ranged stall fallback (was an NPC.Update postfix)
+        Hooks.KillZoneDetours.TryInstall(); // native detour on the kill-all-zombies routine; before a mirrored soldier can spawn
         EnemySync.UpdateMirrors();  // client: interpolate mirrored enemies
         Sync.ReviveSystem.Tick();   // hold-to-revive a downed teammate
         Sync.DownedState.Tick();    // both-down: fade + reload last autosave
@@ -273,6 +274,7 @@ public class ModEntry : MelonMod
         Sync.JournalSync.Tick();          // journal pages -> shared + notice
         Sync.UnlockSync.Tick();           // shared weapon attachments and cures
         Sync.LootZoneSync.Tick();
+        Sync.KillZoneSync.Tick();         // "kill zombies" zones: the host's run
         Sync.ChangeLog.Tick();            // host change log: replay to a rejoined client
         Sync.DebrisSnapshot.Tick();       // host casing/mag snapshot: spawn for a rejoined client
         Sync.VisualHistory.Tick();        // host decal/impact history: replay to a rejoined client

@@ -1629,7 +1629,7 @@ namespace IronBlightMP.Debugging
             {
                 try
                 {
-                    mgr.KillAllZombies();
+                    Sync.KillZoneSync.RunVanilla(mgr);
                     SetStatus("Killed all zombies in scene.");
                 }
                 catch (Exception e)

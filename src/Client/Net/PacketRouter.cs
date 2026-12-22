@@ -37,7 +37,8 @@ namespace IronBlightMP.Net
             || t == PacketType.KeyPoolReq || t == PacketType.KeyPoolState || t == PacketType.KeyHoldings || t == PacketType.KeyHolders
             || t == PacketType.KeyDrop || t == PacketType.ItemPickup   // ItemPickup hides by guid with no scene check
             || t == PacketType.ElevatorRequest || t == PacketType.ElevatorState
-            || t == PacketType.LootZoneRoll || t == PacketType.LootZoneState;
+            || t == PacketType.LootZoneRoll || t == PacketType.LootZoneState
+            || t == PacketType.KillZone;
 
         private static void Dispatch(PacketType type, int peerId, bool isHost, NetDataReader reader,
                                      Action<NetDataWriter, bool> reply, Action<string> log)
@@ -595,6 +596,7 @@ namespace IronBlightMP.Net
                 case PacketType.ElevatorState: if (!isHost) Sync.ElevatorSync.OnState(reader); break;
                 case PacketType.LootZoneRoll: if (isHost) Sync.LootZoneSync.OnRoll(reader, peerId); break;
                 case PacketType.LootZoneState: if (!isHost) Sync.LootZoneSync.OnState(reader); break;
+                case PacketType.KillZone: if (isHost) Sync.KillZoneSync.OnRequest(reader); break;
                 case PacketType.LoadDeny:
                 {
                     string why = reader.GetString();

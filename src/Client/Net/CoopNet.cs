@@ -774,6 +774,7 @@ namespace IronBlightMP.Net
         }
 
         internal static void SendLootZoneRoll(NetDataWriter w) { if (ClientConnected) ToServer(w, true); }
+        internal static void SendKillZone(NetDataWriter w) { if (ClientConnected) ToServer(w, true); }
 
         internal static void SendLootZoneState(NetDataWriter w, int peerId)
         {

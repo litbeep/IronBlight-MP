@@ -241,6 +241,13 @@ namespace IronBlightMP.Sync
             Announce(r, npc, playSfx, startDead, killAll);
         }
 
+        /// <summary>A kill that skipped AnimateDeath (the enemy was faking death): announce it before Add does, with a sound.</summary>
+        internal static void OnSilentKill(NPC npc)
+        {
+            var r = Find(npc);
+            if (r != null && !r.Dead && r.SeenAlive) Announce(r, npc, false, false, true);
+        }
+
         private static void Announce(Rec r, NPC npc, bool playSfx, bool startDead, bool killAll)
         {
             var t = npc.transform;
