@@ -535,6 +535,22 @@ Consolidated 2026-12-18 from older per-subsystem notes.
 - Bench: `killzones`, `spawners` field `noKillAll`; walk in for real with `tp at=-76.86,-35.02,-369.99`. Verified 2026-12-22 on two local instances: either side walks in, both there, chaser, playing dead, soldier spawn, real army arrival,
   second entry, rejoin, load inside a zone, reload during a run, AI on with 80-140 ms delay and 2% loss, different levels, switch off. Not tested: Steam, 3+ players. `killzones vanilla=1` = the debug menu's "Kill ALL Enemies" (spares nobody).
 
+### Bicycles (`Sync/BikeSync.cs`, `Sync/DollBike.cs`, `Sync/DollWeaponRigBike.cs`, `Sync/BikeSound.cs`, `Hooks/BikeDetours.cs`; `BikeRequest` = 73, `BikeState` = 74; key /39, kill-switch `IBMP_NO_BIKE_SYNC=1`, set it on both sides)
+- Prasnova only, one bike per `BikeColor`, so the colour is the key. The host owns the table colour -> rider + parked place and sends it on every change and every 2 s. A client's get-on waits for the host's answer (one round trip);
+  if both press at once, one rides and the other can go on.
+- The game DESTROYS the world bike ~0.6 s after `HopOnBike` and makes a new one from `bikePrefabs` inside `HopOffBike` (same guid). A bike ridden by the teammate is not destroyed here: collider, NavMeshObstacle and interaction are
+  off and it follows the doll. So the host's save holds it at the place where the client rides.
+- `InteractObject` sets `io.enabled = false` right AFTER `HopOnBike` returns: a refused get-on is switched on again in the next Tick.
+- World bike pose = (player transform, `bikeParent.rotation`); the player transform is 1.15 m above the feet. The rider's pose (rotation, steer, speed, lamp, pedalling, braking, crash counter) rides in the `PlayerTransform` tail behind
+  stance bit 5; `yaw` stays the camera yaw and turns the head.
+- In the world bike the front wheel is a sibling of the handlebar. `DollBike` hangs it under the bar for the ride and puts it back. Rear wheel, crank and pedals are one mesh with the frame and do not turn.
+- Ticks run between a level's objects appearing and `OnSceneWasInitialized`: never lock during a load, or the new bike stays disabled for a rider of the old world.
+- Grip targets are the bones of the game's first-person bike hands, cloned without renderers. Tune the rider with `IBMP_BIKE_POSE="hipY,hipZ,lean,bend,ankleUp,ankleBack,pedalSide,crankRadius"`.
+- Sounds are our own FMOD instances (P/Invoke `fmodstudio`): `AudioManager.Stop(name)` stops every instance of a name, the local rider's too. The event GUID is read from the `Sound` object's memory.
+- A rider who goes down is taken off the bike; the get-off hop gives `canMove` back, so it is taken away again.
+- As in the original: a save made while the HOST rides does not hold that bike, it is back at its first place after a load. The +20 % enemy speed against a rider looks at the host's own ride only.
+- Bench: `bikes [tree=1]`, `take id=<bike guid>` (get on), `bikeride v= h= speed=`, `bikeoff`. Get off is refused above speed 2.
+
 ### Pickup absorb (`Sync/PickupAbsorb.cs`)
 - Vanilla: a picked-up world item flies to the player over a fixed ~0.35 s, ease-in-out, ending at a point ~1.2-1.4 m
   behind / below the camera, no scale change, then `SetActive(false)`. Measured with the bench: `track id=<guid>`, then

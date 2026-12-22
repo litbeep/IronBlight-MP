@@ -302,6 +302,15 @@ namespace IronBlightMP.Sync
                 _model.localPosition = lp;
             }
 
+            /// <summary>Put the model back at its own height (a rider is not grounded on its feet).</summary>
+            public void ResetGround()
+            {
+                if (!_haveBaseY || _model == null) return;
+                var lp = _model.localPosition;
+                lp.y = _baseLocalY;
+                _model.localPosition = lp;
+            }
+
             private static readonly int HashWalkBack = Animator.StringToHash("Standard Walk Back");
             private readonly DollRelaxedArms _relaxed;
             private bool _moving;

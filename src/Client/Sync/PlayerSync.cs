@@ -32,6 +32,7 @@ namespace IronBlightMP.Sync
             public bool IsPlayerModel;                 // first-person player-body clone (else soldier)
             public PlayerBodyModel.Driver Driver;      // drives the `Player` controller (player model only)
             public DollWeaponRig Weapon;               // held weapon + arm IK (player model only)
+            public DollBike Bike;                      // set once the peer has been on a bicycle
 
             // Weapon & shot effects
             public Transform MuzzleTransform;
@@ -163,6 +164,11 @@ namespace IronBlightMP.Sync
         public const byte StanceMoving = 1 << 2;
         public const byte StanceRiding = 1 << 3;
         public const byte StanceLowHealth = 1 << 4;
+        public const byte StanceBike = 1 << 5;
+
+        // The game drops canCrashSoundPlay for a moment on each crash; counted every frame, sent with the pose.
+        private static bool _couldCrash = true;
+        private static byte _crashCount;
 
         // Dev only. IBMP_DEMO_WALK=1: broadcast a 3 m circle around our feet (doll walks forward).
         // IBMP_DEMO_WALK=stances: scripted phases (walk, strafes, back, diagonal, crouch, sprint, idle, turn)
@@ -259,6 +265,14 @@ namespace IronBlightMP.Sync
             var p = Player.instance;
             if (p == null) return; // not in-game (menu/loading)
 
+            var bm = BicycleMovement.instance;
+            if (bm != null)
+            {
+                bool canCrash = bm.canCrashSoundPlay;
+                if (_couldCrash && !canCrash) _crashCount++;
+                _couldCrash = canCrash;
+            }
+
             if (Time.time - _lastSend < SendInterval) return;
             _lastSend = Time.time;
 
@@ -288,6 +302,25 @@ namespace IronBlightMP.Sync
                 if (pm.isMoving) stance |= StanceMoving;
             }
 
+            BikePose? bike = null;
+            if (pm != null && pm.isBikeMode && !BikeSync.IsDisabled && bm != null)
+            {
+                stance &= unchecked((byte)~(StanceCrouch | StanceSprint | StanceMoving));
+                stance |= StanceBike;
+                var visual = bm.activeVisual;
+                bike = new BikePose
+                {
+                    Color = (byte)bm.currentBikeColor,
+                    Euler = bm.bikeParent.eulerAngles,
+                    Steer = bm.currentSteer,
+                    Speed = bm.currentSpeed,
+                    Light = visual != null && visual.bikeLight != null ? visual.bikeLight.intensity : 0f,
+                    Pedalling = DollBike.Pedalling(bm),
+                    Braking = !bm.canBrakeSoundPlay,
+                    Crash = _crashCount,
+                };
+            }
+
             if (!DemoWalk && ElevatorSync.LocalRideCar(out Transform car))
             {
                 pos = ElevatorSync.ToCar(car, pos);
@@ -308,11 +341,11 @@ namespace IronBlightMP.Sync
 
             if (WeaponSync.DemoActive) { pitch = WeaponSync.DemoPitch(); yaw += WeaponSync.DemoYaw(); }
             if (p.health < 0.22f * p.baseHealth) stance |= StanceLowHealth;
-            CoopNet.SendLocalTransform(pos.x, pos.y, pos.z, yaw, stance, pitch);
+            CoopNet.SendLocalTransform(pos.x, pos.y, pos.z, yaw, stance, pitch, bike);
         }
 
         /// <summary>Apply a received remote transform, spawning the avatar on first sight.</summary>
-        public static void ApplyRemoteTransform(int key, float x, float y, float z, float yaw, byte stance = 0, float pitch = 0f)
+        public static void ApplyRemoteTransform(int key, float x, float y, float z, float yaw, byte stance = 0, float pitch = 0f, BikePose? bike = null)
         {
             if (Player.instance == null) return;
             if (SceneSync.Apart) { ClearAvatars(); return; }
@@ -357,6 +390,8 @@ namespace IronBlightMP.Sync
             a.TargetYaw = yaw;
             a.TargetPitch = pitch;
             a.Stance = stance;
+            if (bike.HasValue && a.Bike == null) a.Bike = new DollBike(key);
+            a.Bike?.Set(bike);
             if (riding && car == null) return;
 
             if (riding)
@@ -547,7 +582,8 @@ namespace IronBlightMP.Sync
                     worldDelta = tr.position - prevPos;
                     moveDist = worldDelta.magnitude;
                 }
-                tr.rotation = Quaternion.Slerp(tr.rotation, Quaternion.Euler(0f, a.TargetYaw, 0f), dt * 12f);
+                bool onBike = a.Bike != null && a.Bike.Refresh();
+                tr.rotation = Quaternion.Slerp(tr.rotation, Quaternion.Euler(0f, onBike ? a.Bike.Yaw : a.TargetYaw, 0f), dt * 12f);
 
                 // Smooth look pitch and aim the flashlight beam (the body stays upright).
                 a.Pitch = Mathf.LerpAngle(a.Pitch, a.TargetPitch, dt * 12f);
@@ -561,7 +597,11 @@ namespace IronBlightMP.Sync
                 bool isMovingExplicit = (a.Stance & StanceMoving) != 0;
                 bool isMoving = isMovingExplicit || a.SmoothSpeed > 0.2f;
 
-                if (a.Driver != null)
+                if (a.Driver != null && onBike)
+                {
+                    a.Driver.Update(dt, Vector3.zero, tr.eulerAngles.y, false, false, false);
+                }
+                else if (a.Driver != null)
                 {
                     Vector3 wv = worldDelta / dt;
                     if (DemoStancesRx) DemoStanceRx(tr.eulerAngles.y, ref wv, ref isMovingExplicit, ref isSprinting, ref isCrouch);
@@ -725,14 +765,41 @@ namespace IronBlightMP.Sync
         {
             foreach (var a in _avatars.Values)
             {
-                if (a.Go == null || a.Driver == null) continue;
-                try { a.Driver.RestoreBoneScale(); a.Driver.GroundFeet(Time.deltaTime); a.Driver.RelaxArms(a.Weapon != null ? a.Weapon.ArmsBusy : 0f); } catch (Exception) { }
-                if (a.Weapon != null)
+                if (a.Go == null) continue;
+                bool onBike = false;
+                try { onBike = a.Bike != null && a.Bike.Refresh(); }
+                catch (Exception e) { MelonLogger.Warning("[bike] rider check: " + e.Message); }
+                if (a.Driver != null)
                 {
-                    try { a.Weapon.LateTick(Time.deltaTime, a.Pitch, a.Driver.Downed || ReviveSystem.RemoteDowned); FollowMuzzle(a); }
+                    try
+                    {
+                        a.Driver.RestoreBoneScale();
+                        if (onBike) a.Driver.ResetGround();
+                        else
+                        {
+                            a.Driver.GroundFeet(Time.deltaTime);
+                            a.Driver.RelaxArms(a.Weapon != null ? a.Weapon.ArmsBusy : 0f);
+                        }
+                    }
+                    catch (Exception) { }
+                }
+                if (a.Driver != null && a.Weapon != null)
+                {
+                    try
+                    {
+                        a.Weapon.LateTick(Time.deltaTime, a.Pitch, a.Driver.Downed || ReviveSystem.RemoteDowned);
+                        FollowMuzzle(a);
+                        if (!onBike) a.Weapon.BikeOff(Time.deltaTime);
+                    }
                     catch (Exception e) { MelonLogger.Warning("[weapon] LateTick: " + e.Message); }
                 }
+                if (onBike)
+                {
+                    try { a.Bike.LateTick(Time.deltaTime, a.Go.transform, a.Weapon, a.TargetYaw, a.Pitch); }
+                    catch (Exception e) { MelonLogger.Warning("[bike] LateTick: " + e.Message); }
+                }
             }
+            DollBike.EndFrame();
         }
 
         /// <summary>Keep the muzzle-flash anchor on the held gun's barrel tip while a gun is shown.</summary>
@@ -745,6 +812,7 @@ namespace IronBlightMP.Sync
         /// <summary>Destroy all avatars — call on scene load so they respawn in the new scene.</summary>
         public static void ClearAvatars()
         {
+            DollBike.Silence();
             foreach (var a in _avatars.Values)
                 if (a.Go != null) UnityEngine.Object.Destroy(a.Go);
             _avatars.Clear();

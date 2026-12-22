@@ -253,6 +253,7 @@ public class ModEntry : MelonMod
         Sync.NPC_Update_Patch.HostRetargetTick(); // host: re-assert co-op targets + ranged stall fallback (was an NPC.Update postfix)
         Hooks.KillZoneDetours.TryInstall(); // native detour on the kill-all-zombies routine; before a mirrored soldier can spawn
         Hooks.DropDetours.TryInstall();
+        Hooks.BikeDetours.TryInstall();   // native detour on BicycleMovement.HopOnBike (bike ownership)
         EnemySync.UpdateMirrors();  // client: interpolate mirrored enemies
         Sync.ReviveSystem.Tick();   // hold-to-revive a downed teammate
         Sync.DownedState.Tick();    // both-down: fade + reload last autosave
@@ -276,6 +277,7 @@ public class ModEntry : MelonMod
         Sync.UnlockSync.Tick();           // shared weapon attachments and cures
         Sync.LootZoneSync.Tick();
         Sync.DropSync.Tick();
+        Sync.BikeSync.Tick();
         Sync.KillZoneSync.Tick();         // "kill zombies" zones: the host's run
         Sync.ChangeLog.Tick();            // host change log: replay to a rejoined client
         Sync.DebrisSnapshot.Tick();       // host casing/mag snapshot: spawn for a rejoined client
@@ -376,6 +378,7 @@ public class ModEntry : MelonMod
         Sync.SceneSync.NotifyLocalScene(sceneName); // tell the peer which scene we're now in
         Sync.LootZoneSync.OnSceneInitialized();
         Sync.DropSync.OnSceneInitialized();
+        Sync.BikeSync.OnSceneInitialized();
         Sync.EnemyLoot.OnSceneInitialized();
         Sync.ElevatorSync.OnSceneInit();            // rebuild the elevator index, arm the exit check
         UI.UiProbe.OnScene(sceneName);

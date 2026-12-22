@@ -31,6 +31,10 @@ namespace IronBlightMP.Sync
         private static Animator _anim;
         private static float _smoothSpeed;
         private static PlayerBodyModel.Driver _driver;   // player-body model only
+        private static DollWeaponRig _bikeRig;           // made on the first ride
+        private static BikeHands _bikeHands;
+        private static float _bikePhase;
+        private static bool _onBike;
         private static Vector3 _prevFeet;
         private static bool _havePrev;
         private static readonly int HashMoveSpeed = Animator.StringToHash("MoveSpeed");
@@ -86,12 +90,20 @@ namespace IronBlightMP.Sync
             // Face the camera's horizontal heading (the Player transform doesn't yaw with the mouse in FPS).
             float yaw = t.eulerAngles.y;
             if (Camera.main != null) yaw = Camera.main.transform.eulerAngles.y;
+
+            var pmd = PlayerMovement.instance;
+            var bm = BicycleMovement.instance;
+            _onBike = _driver != null && !BikeSync.IsDisabled && pmd != null && pmd.isBikeMode && bm != null && bm.bikeParent != null;
+            if (_onBike) yaw = bm.bikeParent.eulerAngles.y;
             _shadow.transform.rotation = Quaternion.Euler(0f, yaw, 0f);
 
             // Drive locomotion from the local movement state (same blend-tree thresholds as the doll).
-            if (_driver != null)
+            if (_onBike)
             {
-                var pmd = PlayerMovement.instance;
+                _driver.Update(fdt, Vector3.zero, yaw, false, false, false);
+            }
+            else if (_driver != null)
+            {
                 bool mv = pmd != null && (pmd.isMoving || pmd.isSprinting);
                 _driver.Update(fdt, feetVel, yaw, mv, pmd != null && pmd.isSprinting, pmd != null && pmd.isCrouch);
             }
@@ -229,7 +241,46 @@ namespace IronBlightMP.Sync
         /// <summary>After the Animator: undo the player-body clips' scale-0 head/arm keys.</summary>
         public static void LateTick()
         {
-            try { if (_shadow != null && _driver != null) { _driver.RestoreBoneScale(); _driver.GroundFeet(Time.deltaTime); _driver.RelaxArms(0f); } } catch (Exception) { }
+            try
+            {
+                if (_shadow == null || _driver == null) return;
+                _driver.RestoreBoneScale();
+                _bikeRig?.UndoBones();
+                if (_onBike)
+                {
+                    _driver.ResetGround();
+                    RideTick(Time.deltaTime);
+                    return;
+                }
+                _driver.GroundFeet(Time.deltaTime);
+                _driver.RelaxArms(0f);
+                _bikeRig?.BikeOff(Time.deltaTime);
+            }
+            catch (Exception) { }
+        }
+
+        private static void RideTick(float dt)
+        {
+            var bm = BicycleMovement.instance;
+            var visual = bm != null ? bm.activeVisual : null;
+            if (visual == null || visual.hands == null || _anim == null) return;
+            var hands = visual.hands.transform;
+            if (_bikeHands == null || _bikeHands.Root != hands) _bikeHands = BikeHands.From(hands);
+            if (_bikeHands == null) return;
+            if (_bikeRig == null) _bikeRig = new DollWeaponRig(_anim.transform, _shadow.transform, DollWeaponRig.LocalShadowKey);
+
+            _bikePhase = DollBike.Advance(_bikePhase, dt, DollBike.Pedalling(bm), bm.currentSpeed, bm);
+            var rot = bm.bikeParent.rotation;
+            var look = Camera.main != null ? Camera.main.transform.eulerAngles : rot.eulerAngles;
+            _bikeRig.BikeTick(dt, new BikeFrame
+            {
+                Pos = bm.transform.position,
+                Rot = rot,
+                Hands = _bikeHands,
+                Phase = _bikePhase,
+                HeadYaw = Mathf.DeltaAngle(rot.eulerAngles.y, look.y),
+                HeadPitch = Mathf.DeltaAngle(0f, look.x),
+            });
         }
 
         /// <summary>Destroy the shadow body — call on scene load so it respawns from the new scene's prefabs.</summary>
@@ -239,6 +290,9 @@ namespace IronBlightMP.Sync
             _shadow = null;
             _anim = null;
             _driver = null;
+            _bikeRig = null;
+            _bikeHands = null;
+            _onBike = false;
             _havePrev = false;
             _smoothSpeed = 0f;
             _flashlightExcluded = false;

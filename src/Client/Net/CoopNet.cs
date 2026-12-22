@@ -296,6 +296,7 @@ namespace IronBlightMP.Net
             Sync.UnlockSync.OnSessionEnded();
             Sync.LootZoneSync.OnSessionEnded();
             Sync.DropSync.OnSessionEnded();
+            Sync.BikeSync.OnSessionEnded();
             Sync.EnemyLoot.OnSessionEnded();
             RemoteKey = null;
             IronBlightMP.Sync.PlayerSync.ResetSession(); // drop avatars + re-arm join notices next session
@@ -359,11 +360,20 @@ namespace IronBlightMP.Net
             Deliver(w, false, exceptPeerId);
         }
 
-        public static void SendLocalTransform(float x, float y, float z, float yaw, byte stance = 0, float pitch = 0f)
+        public static void SendLocalTransform(float x, float y, float z, float yaw, byte stance = 0, float pitch = 0f, in Sync.BikePose? bike = null)
         {
             if (!_running) return;
             var w = new NetDataWriter();
             w.Put((byte)PacketType.PlayerTransform); w.Put(x); w.Put(y); w.Put(z); w.Put(yaw); w.Put(stance); w.Put(pitch);
+            if ((stance & Sync.PlayerSync.StanceBike) != 0 && bike.HasValue)
+            {
+                var b = bike.Value;
+                w.Put(b.Color);
+                w.Put(b.Euler.x); w.Put(b.Euler.y); w.Put(b.Euler.z);
+                w.Put(b.Steer); w.Put(b.Speed); w.Put(b.Light);
+                w.Put((byte)((b.Pedalling ? 1 : 0) | (b.Braking ? 2 : 0)));
+                w.Put(b.Crash);
+            }
             Either(w, false); // frequent position update — unreliable
         }
 
@@ -787,6 +797,14 @@ namespace IronBlightMP.Net
         }
 
         internal static void SendKillZone(NetDataWriter w) { if (ClientConnected) ToServer(w, true); }
+
+        internal static void SendBikeRequest(NetDataWriter w) { if (ClientConnected) ToServer(w, true); }
+
+        internal static void SendBikeState(NetDataWriter w)
+        {
+            if (!_running || !IsHost) return;
+            ToAll(w, true);
+        }
 
         internal static void SendLootZoneState(NetDataWriter w, int peerId)
         {

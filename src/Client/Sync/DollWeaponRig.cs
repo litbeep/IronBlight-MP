@@ -85,6 +85,9 @@ namespace IronBlightMP.Sync
         private const float PalmBack = 0.045f;   // wrist is this far behind the grip point along the fingers
         private const float PalmOut = 0.03f;     // ...and this far away from the gun (palm thickness)
 
+        /// <summary>The local shadow body's rig: no peer, so it is never looked up by key.</summary>
+        internal const int LocalShadowKey = -1000;
+
         public DollWeaponRig(Transform modelRoot, Transform root, int key)
         {
             _root = root;
@@ -98,7 +101,7 @@ namespace IronBlightMP.Sync
             _rMid = B("mixamorig:RightHandMiddle1"); _rThumb = B("mixamorig:RightHandThumb1");
             _lArm = B("mixamorig:LeftArm"); _lFore = B("mixamorig:LeftForeArm"); _lHand = B("mixamorig:LeftHand");
             _lMid = B("mixamorig:LeftHandMiddle1"); _lThumb = B("mixamorig:LeftHandThumb1");
-            _rigs[key] = this;
+            if (key != LocalShadowKey) _rigs[key] = this;
             MelonLogger.Msg($"[weapon] rig for peer {key}: bones R={(_rArm != null && _rFore != null && _rHand != null)} L={(_lArm != null && _lFore != null && _lHand != null)} spine={(_spine != null)}/{(_spine1 != null)}/{(_spine2 != null)} head={(_head != null)}");
         }
 
@@ -111,13 +114,7 @@ namespace IronBlightMP.Sync
         /// <summary>LateUpdate entry: <paramref name="pitch"/> is the peer's look pitch in degrees (+ = down).</summary>
         public void LateTick(float dt, float pitch, bool downed = false)
         {
-            // Undo last frame's bone edits that the Animator did not already overwrite.
-            for (int i = 0; i < _touched.Count; i++)
-            {
-                var tc = _touched[i];
-                if (tc.T != null && Quaternion.Angle(tc.T.localRotation, tc.Set) < 0.01f) tc.T.localRotation = tc.Orig;
-            }
-            _touched.Clear();
+            UndoBones();
             if (dt <= 0f) dt = 0.016f;
             if (_root != null)
             {
@@ -166,6 +163,19 @@ namespace IronBlightMP.Sync
 
             try { Pose(dt, pitch); }
             catch (Exception e) { MelonLogger.Warning("[weapon] pose: " + e.Message); }
+        }
+
+        /// <summary>Undo last frame's bone edits that the Animator did not already overwrite.</summary>
+        internal void UndoBones()
+        {
+            for (int i = 0; i < _touched.Count; i++)
+            {
+                var tc = _touched[i];
+                if (tc.T != null && Quaternion.Angle(tc.T.localRotation, tc.Set) < 0.01f) tc.T.localRotation = tc.Orig;
+            }
+            _touched.Clear();
+            if (_hipsTouched && _hips != null && (_hips.localPosition - _hipsSet).sqrMagnitude < 1e-10f) _hips.localPosition = _hipsOrig;
+            _hipsTouched = false;
         }
 
         private void Pose(float dt, float pitch)

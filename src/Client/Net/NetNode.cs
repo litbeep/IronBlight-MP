@@ -93,6 +93,7 @@ namespace IronBlightMP.Net
                 else { _assigned.Remove(peer.Id); CoopNet.ClearRejectedPeer(peer.Id); }
                 Log($"peer disconnected: {info.Reason}");
                 if (_isHost) Sync.KeyItemSync.HostOnPeerLeft(peer.Id);   // before RemovePeer: the name is still known
+                if (_isHost) Sync.BikeSync.HostOnPeerLeft(peer.Id);
                 Sync.PlayerSync.RemovePeer(peer.Id);   // instant avatar removal + "left" notice
             };
 

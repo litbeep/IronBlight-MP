@@ -1,4 +1,4 @@
-# Sync audit (2026-12-21, game v1.08, protocol /28; gap 2 fixed in /29, generator power on a rejoin in /30, gap 1 in /31, gap 3 in /32, gap 4 in /33, gap 5 in /35, gap 6 in /36, gap 7 in /37)
+# Sync audit (2026-12-21, game v1.08, protocol /28; gap 2 fixed in /29, generator power on a rejoin in /30, gap 1 in /31, gap 3 in /32, gap 4 in /33, gap 5 in /35, gap 6 in /36, gap 7 in /37, gap 8 in /39)
 
 What the game keeps as state, compared with what the mod sends. Evidence: **bench** = seen on two instances,
 **code** = read from the mod and the decompiled game, not yet run. Object counts come from the bench `census` command
@@ -29,7 +29,7 @@ What the game keeps as state, compared with what the mod sends. Evidence: **benc
    the client's 28 copies died, all 28 lived on at the host. Every soldier spawn starts the same kill.
 7. **FIXED in /37** (sync-gotchas "Dropped items" and "Enemy loot"). **Dropped items and enemy loot** - bench. A dropped item existed only for the player who dropped it. Each machine rolled its own loot for police
    and soldiers (2 of 3 corpses differed), and both players could take it. The audit had missed the enemy loot.
-8. **Bicycles** - code. 4 in Prasnova. The rider is not shown on a bike and the bike does not move for the teammate.
+8. **FIXED in /39** (sync-gotchas "Bicycles"). **Bicycles** - bench. 4 in Prasnova. The rider was not shown on a bike and the bike did not move for the teammate.
 
 ## Decide, then maybe sync
 - **Endings**: the cures are shared since /33. The playtime that also picks the ending is still each player's own (code, not compared).

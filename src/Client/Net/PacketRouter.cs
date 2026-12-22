@@ -38,7 +38,8 @@ namespace IronBlightMP.Net
             || t == PacketType.KeyDrop || t == PacketType.ItemPickup   // ItemPickup hides by guid with no scene check
             || t == PacketType.ElevatorRequest || t == PacketType.ElevatorState
             || t == PacketType.LootZoneRoll || t == PacketType.LootZoneState
-            || t == PacketType.KillZone || t == PacketType.ItemDrop;
+            || t == PacketType.KillZone || t == PacketType.ItemDrop
+            || t == PacketType.BikeRequest || t == PacketType.BikeState;
 
         private static void Dispatch(PacketType type, int peerId, bool isHost, NetDataReader reader,
                                      Action<NetDataWriter, bool> reply, Action<string> log)
@@ -110,6 +111,7 @@ namespace IronBlightMP.Net
                 case PacketType.PlayerLeave:
                 {
                     if (isHost) Sync.KeyItemSync.HostOnPeerLeft(peerId);   // before RemovePeer: the name is still known
+                    if (isHost) Sync.BikeSync.HostOnPeerLeft(peerId);
                     Sync.PlayerSync.RemovePeer(peerId);   // instant, no heartbeat-timeout wait
                     if (!isHost && peerId == 0) { CoopNet.HostLeft(); CoopNet.ResetMyPlayerId(); Sync.EnemySync.OnDisconnected(); }   // Steam has no other notice of a host that quit
                     break;
@@ -189,7 +191,21 @@ namespace IronBlightMP.Net
                     float yaw = reader.GetFloat();
                     byte stance = reader.AvailableBytes >= 1 ? reader.GetByte() : (byte)0;
                     float pitch = reader.AvailableBytes >= 4 ? reader.GetFloat() : 0f;
-                    Sync.PlayerSync.ApplyRemoteTransform(peerId, x, y, z, yaw, stance, pitch);
+                    Sync.BikePose? bike = null;
+                    if ((stance & Sync.PlayerSync.StanceBike) != 0 && reader.AvailableBytes >= 27)
+                    {
+                        var b = new Sync.BikePose { Color = reader.GetByte() };
+                        b.Euler = new UnityEngine.Vector3(reader.GetFloat(), reader.GetFloat(), reader.GetFloat());
+                        b.Steer = reader.GetFloat();
+                        b.Speed = reader.GetFloat();
+                        b.Light = reader.GetFloat();
+                        byte flags = reader.GetByte();
+                        b.Pedalling = (flags & 1) != 0;
+                        b.Braking = (flags & 2) != 0;
+                        b.Crash = reader.GetByte();
+                        if (float.IsFinite(b.Euler.x + b.Euler.y + b.Euler.z + b.Steer + b.Speed + b.Light)) bike = b;
+                    }
+                    Sync.PlayerSync.ApplyRemoteTransform(peerId, x, y, z, yaw, stance, pitch, bike);
                     break;
                 }
                 case PacketType.ObjectState:
@@ -602,6 +618,8 @@ namespace IronBlightMP.Net
                 case PacketType.LootZoneState: if (!isHost) Sync.LootZoneSync.OnState(reader); break;
                 case PacketType.ItemDrop: Sync.DropSync.OnPacket(reader, peerId, isHost); break;
                 case PacketType.KillZone: if (isHost) Sync.KillZoneSync.OnRequest(reader); break;
+                case PacketType.BikeRequest: if (isHost) Sync.BikeSync.OnRequest(reader, peerId); break;
+                case PacketType.BikeState: if (!isHost) Sync.BikeSync.OnState(reader); break;
                 case PacketType.LoadDeny:
                 {
                     string why = reader.GetString();
