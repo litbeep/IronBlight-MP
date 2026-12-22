@@ -196,6 +196,7 @@ namespace IronBlightMP.Net
                     byte kind = reader.GetByte();
                     int state = reader.GetInt();
                     var worldKind = (Sync.WorldSync.Kind)kind;
+                    if (worldKind == Sync.WorldSync.Kind.ButtonSet) break;   // only valid inside a WorldReplay
                     if (worldKind == Sync.WorldSync.Kind.BreakReq)
                     {
                         if (isHost) Sync.BreakableSync.ApplyRemote(guid, worldKind, state, peerId, replay: false);

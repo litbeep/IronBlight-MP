@@ -240,8 +240,23 @@ Consolidated 2026-12-18 from older per-subsystem notes.
 - **`ToggleDoor` on a locked/sealed door only unlocks or rattles** (never opens), and `isOnlyOpen` + open skips the
   toggle. The shim reads the pre-state, runs the original, and broadcasts only if `isAnimating` is set after the call
   (target from the pre-call `isDoorOpen`). Applying `Door` open on a still-locked door calls `UnlockDoor(false)` first.
+- **Doors and locks in a sleeping area** (peer's copy off because of a parent): apply the change at once, do not queue it. The swing is LeanTween only and finishes on an
+  inactive object, `SaveSystem.LoadObjectState` toggles sleeping doors itself, and a host save reads the state from the copy. Look copies up with `WorldSync.FindCopy`
+  (awake copy first, then a sleeping one, only in `SceneSync.LocalScene`: both big levels use the same guids). Area streaming owns no door or lock (0 of 203 / 233); the sleeping ones
+  are story variants: Prasnova 3c3634ac, Dormitory 16e2a811 (sealed), Epilogue 28d3d208, bc0c41e0, 4a5446be, d4bfac9e.
+- **`isOpenAtStart` doors open in `Start`, on every load, whatever the save says** (Epilogue endings). `originalPos == zero` = `Start` never ran. For such a copy `ApplyRemote` never toggles: open = nothing
+  to do, close = clear the flag (`_closedBeforeStart` remembers it). On a rejoin the host sends a close from its live state for each of these doors that is closed (`AddClosedDoorEntries`).
+- **Both players use a door in the same moment**: `isDoorOpen` flips at the END of the swing, so the peer's "open" looked like a new change to a door already opening; a second `ToggleDoor` turned
+  it twice as far and left it marked closed. `ApplyRemote` skips a door that is `isAnimating`.
+- **A host save during a swing holds the old door state** (autosaves too). `ChangeLog.CaptureSwitchesAtSave` stamps each press whose door is still `isAnimating` with the time of that save
+  (`Entry.MovingAt`) and `TrimBefore` keeps it until a later save; a new level drops it (the big levels share guids). Stamp the entry, not a set: a trigger save may write no file.
+- Limit: a press in the opposite direction during a swing is lost.
 - **`PressButton(bool)`** (gate buttons; NOT elevator buttons, see Elevators) is a native detour -> `Kind.Button` (9), no `StateChanged` dedupe
   (presses repeat; the game guards the target move itself). Protocol /21.
+- **Gate buttons over a rejoin (key /34).** A button moves its gate once: from where the gate stands, by `targetObjectMoveOffset`, unless `isButtonActivated`. The save holds the gate's position (mid-way if it
+  is moving) but not that flag, so a rejoined client could move the gate a second time on its side only. `HandlePressButton` remembers where each used button's gate ends (`_gateEnds`); the replay sends it as
+  `Kind.ButtonSet` (float bits: end point measured along the move direction), and the client stops a running gate tween, sets the flag and the position. Replay only: refused live in `PacketRouter`.
+  Only one such button exists: Dormitory 10f2cdfa. The host loading a save loses the flag too, on both players alike, as in the vanilla game.
 - **Identity**: gates, barricades, elevator doors have no `ObjectStateSave`, and many buttons share a PARENT's guid.
   `KeyOf(io)` uses the guid only if that `ObjectStateSave` maps back to this object, else a path key
   `p:scene|name#k/...` (k = ordinal among same-name siblings, inactive included). `FindIo` resolves either form.

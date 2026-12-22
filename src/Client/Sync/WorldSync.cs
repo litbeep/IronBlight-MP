@@ -49,6 +49,7 @@ namespace IronBlightMP.Sync
             BreakHit = 20,  // host -> clients: health left, play the hit (sign bit = with shake)
             BreakSet = 21,  // host -> clients: health left, silent; also in the replay
             Broke = 22,     // both ways, final (state unused)
+            ButtonSet = 23, // replay only: float bits of the used button's gate endpoint along its move direction
         }
 
         // True while applying a received change, so our own Postfixes don't rebroadcast it.
@@ -68,10 +69,12 @@ namespace IronBlightMP.Sync
         private static readonly List<Press> _presses = new List<Press>();
         private static int _replayPresses;
         private static readonly HashSet<int> _ranOnce = new HashSet<int>();   // single-state buttons pressed here since the scene load
+        private static readonly Dictionary<int, (InteractionObject Io, Vector3 End)> _gateEnds = new Dictionary<int, (InteractionObject Io, Vector3 End)>();
+        private static readonly HashSet<int> _closedBeforeStart = new HashSet<int>();   // isOpenAtStart doors a close reached before their Start
 
         // Its own press hid it: a second press must not wait for the reset that brings it back.
         private static bool Consumed(InteractionObject io) => io.maxStates <= 1 && !io.gameObject.activeSelf && _ranOnce.Contains(io.GetInstanceID());
-        internal static void OnWorldReset() => _ranOnce.Clear();
+        internal static void OnWorldReset() { _ranOnce.Clear(); _gateEnds.Clear(); _closedBeforeStart.Clear(); }
 
         // Grace window after a scene load during which we ignore state changes (they're the game
         // restoring the save, not player interactions).
@@ -161,6 +164,42 @@ namespace IronBlightMP.Sync
             }
         }
 
+        // Host, rejoin replay: Start opens an isOpenAtStart door on every load, whatever the save says, so send the closed ones.
+        internal static void AddClosedDoorEntries(List<ChangeLog.Entry> list)
+        {
+            foreach (var io in UnityEngine.Object.FindObjectsOfType<InteractionObject>(true))
+            {
+                try
+                {
+                    if (!InLocalScene(io) || io.objectType != InteractionObject.ObjectType.Door || io.isDoorOpen || io.isAnimating) continue;
+                    if (io.isOpenAtStart ? io.originalPos == Vector3.zero : !_closedBeforeStart.Contains(io.GetInstanceID())) continue;
+                    string key = KeyOf(io);
+                    if (string.IsNullOrEmpty(key)) continue;
+                    list.Add(new ChangeLog.Entry { Type = ChangeLog.TypeWorld, Key = key, Kind = (byte)Kind.Door, State = 0 });
+                }
+                catch (System.Exception e) { MelonLogger.Warning($"[replay] door snapshot threw: {e.Message}"); }
+            }
+        }
+
+        internal static void AddPressedButtonEntries(List<ChangeLog.Entry> list)
+        {
+            foreach (var gate in _gateEnds.Values)
+            {
+                try
+                {
+                    var io = gate.Io;
+                    if (!InLocalScene(io)) continue;
+                    string key = KeyOf(io);
+                    if (string.IsNullOrEmpty(key)) continue;
+                    var offset = io.targetObjectMoveOffset;
+                    if (offset.sqrMagnitude < 1e-6f) continue;
+                    int state = System.BitConverter.SingleToInt32Bits(Vector3.Dot(gate.End, offset.normalized));
+                    list.Add(new ChangeLog.Entry { Type = ChangeLog.TypeWorld, Key = key, Kind = (byte)Kind.ButtonSet, State = state });
+                }
+                catch (System.Exception e) { MelonLogger.Warning($"[replay] button snapshot threw: {e.Message}"); }
+            }
+        }
+
         // ---- Send side ----
 
         // Identity of an InteractionObject on the wire. Gates/barricades/elevator doors have NO
@@ -172,7 +211,7 @@ namespace IronBlightMP.Sync
         {
             if (io == null) return null;
             var oss = io.GetComponent<ObjectStateSave>()
-                   ?? io.GetComponentInParent<ObjectStateSave>()
+                   ?? io.GetComponentInParent<ObjectStateSave>(true)
                    ?? io.GetComponentInChildren<ObjectStateSave>(true);
             if (oss != null)
             {
@@ -265,8 +304,8 @@ namespace IronBlightMP.Sync
             return cur != null ? cur.GetComponent<InteractionObject>() : null;
         }
 
-        internal static InteractionObject FindIo(string key, bool includeInactive = false) =>
-            key.StartsWith("p:") ? FindByPath(key) : FindByGuid(key, includeInactive);
+        internal static InteractionObject FindIo(string key) =>
+            key.StartsWith("p:") ? FindByPath(key) : FindCopy(key, oss => oss.interactionObject ?? oss.GetComponent<InteractionObject>());
 
         // Last state we broadcast (or applied) per object+kind. The game re-calls state methods
         // like ToggleDoor periodically (auto-close/obstacle re-checks) with an UNCHANGED state; without
@@ -315,7 +354,20 @@ namespace IronBlightMP.Sync
 
         // Runs BEFORE the original. Presses can repeat with the same "state", so no dedupe; echo is
         // blocked by Suppress and the game guards the target move itself.
-        public static void HandlePressButton(InteractionObject io) => Broadcast(io, Kind.Button, 0, dedupe: false);
+        public static void HandlePressButton(InteractionObject io)
+        {
+            try
+            {
+                if (io != null)
+                {
+                    var target = io.targetObject;
+                    if (target != null && !io.isButtonActivated && !io.isAnimatingTargetObject)
+                        _gateEnds[io.GetInstanceID()] = (io, target.position + io.targetObjectMoveOffset);
+                }
+            }
+            catch (System.Exception e) { MelonLogger.Warning($"[world] record button gate threw: {e.Message}"); }
+            Broadcast(io, Kind.Button, 0, dedupe: false);
+        }
 
         public static void HandleUnlockDoor(InteractionObject io) => Broadcast(io, Kind.Unlock, 0);
 
@@ -425,7 +477,7 @@ namespace IronBlightMP.Sync
             var own = isSwitch ? Kind.SwitchOwn : Kind.MiscOwn;
             try
             {
-                var io = FindIo(key, includeInactive: true);
+                var io = FindIo(key);
                 if (!InLocalScene(io))
                 {
                     CoopNet.SendObjectStateTo(peerId, key, (byte)own, PlainStep);
@@ -578,6 +630,7 @@ namespace IronBlightMP.Sync
         public static void ApplyRemote(string guid, byte kindByte, int state, bool replay = false)
         {
             var kind = (Kind)kindByte;
+            if (kind == Kind.ButtonSet && !replay) return;
             if (kind == Kind.Generator && state == 0 && !CoopNet.IsHost)
             {   // off: neither the snapshot a rejoin replay still holds nor a replayed press still waiting may turn it on again
                 if (!replay) ChangeLog.PowerWentOff(guid);
@@ -633,7 +686,7 @@ namespace IronBlightMP.Sync
                 return;
             }
 
-            var io = FindIo(guid, includeInactive: kind == Kind.Unlock);
+            var io = FindIo(guid);
             if (io == null)
             {
                 MelonLogger.Warning($"[world] remote change for unknown object {guid} (kind={kindByte})");
@@ -649,8 +702,15 @@ namespace IronBlightMP.Sync
                 {
                     case Kind.Door:
                         bool wantOpen = state != 0;
+                        // Start opens this door unless a close arrives first.
+                        if (io.isOpenAtStart && !io.isDoorOpen && io.originalPos == Vector3.zero)
+                        {
+                            if (!wantOpen) { io.isOpenAtStart = false; _closedBeforeStart.Add(io.GetInstanceID()); }
+                            break;
+                        }
                         if (wantOpen && io.isLocked) io.UnlockDoor(false); // peer opened it, so it is unlocked there
-                        if (io.isDoorOpen != wantOpen)
+                        // isDoorOpen flips at the end of the swing: a moving door that is not there yet is already on its way (both used it at once).
+                        if (io.isDoorOpen != wantOpen && !io.isAnimating)
                             io.ToggleDoor(false, !wantOpen, 1f, true, true); // forceClose when closing
                         break;
                     case Kind.Unlock:       io.UnlockDoor(true); break;
@@ -661,6 +721,7 @@ namespace IronBlightMP.Sync
                     case Kind.Pump:         io.ActivatePump(); break;
                     case Kind.Seal:         io.SetTargetAsTransform(); break;
                     case Kind.Button:       io.PressButton(true); break;
+                    case Kind.ButtonSet:    SetUsedButton(io, state); break;
                 }
                 MelonLogger.Msg($"[world] applied remote {kind} on {guid} (state={state})");
             }
@@ -671,10 +732,27 @@ namespace IronBlightMP.Sync
             finally { Suppress = wasSuppressedBeforeApply; }
         }
 
+        private static void SetUsedButton(InteractionObject io, int state)
+        {
+            var target = io.targetObject;
+            if (target == null) return;
+            // A press during the load grace window may still be moving the gate.
+            if (io.isAnimatingTargetObject)
+            {
+                LeanTween.cancel(target.gameObject);
+                io.isAnimatingTargetObject = false;
+            }
+            io.isButtonActivated = true;
+            var dir = io.targetObjectMoveOffset.normalized;
+            float value = System.BitConverter.Int32BitsToSingle(state);
+            var position = target.position;
+            target.position = position + dir * (value - Vector3.Dot(position, dir));
+        }
+
         private static void ApplyRemotePress(string key, Kind kind, int state, bool replay, bool waitForReplay)
         {
             if (string.IsNullOrEmpty(key)) return;
-            var io = FindIo(key, includeInactive: true);
+            var io = FindIo(key);
             if (!InLocalScene(io))
             {
                 MelonLogger.Warning($"[world] remote {kind} for unknown local object {key}");
@@ -818,37 +896,21 @@ namespace IronBlightMP.Sync
             else io.miscTween = null;
         }
 
-        // Prefer active mappings. Streaming can leave the ObjectStateSave asleep too.
-        private static InteractionObject FindByGuid(string guid, bool includeInactive)
+        // Sleeping copies still hold state; the scene check matters because both big levels reuse guids.
+        private static T FindCopy<T>(string guid, System.Func<ObjectStateSave, T> pick) where T : Component
         {
-            var io = FindByGuid(guid, UnityEngine.Object.FindObjectsOfType<ObjectStateSave>());
-            if (io != null || !includeInactive) return io;
-            return FindByGuid(guid, UnityEngine.Object.FindObjectsOfType<ObjectStateSave>(true));
+            T first = null;
+            foreach (var oss in UnityEngine.Object.FindObjectsOfType<ObjectStateSave>(true))
+            {
+                if (oss == null || oss.GetGuid() != guid || oss.gameObject.scene.name != SceneSync.LocalScene) continue;
+                var found = pick(oss);
+                if (found == null) continue;
+                if (found.gameObject.activeInHierarchy) return found;
+                if (first == null) first = found;
+            }
+            return first;
         }
 
-        private static InteractionObject FindByGuid(string guid, Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppArrayBase<ObjectStateSave> all)
-        {
-            foreach (var oss in all)
-            {
-                if (oss == null) continue;
-                if (oss.GetGuid() != guid) continue;
-                // Several objects can share a parent's guid; prefer one that actually has an InteractionObject.
-                var io = oss.interactionObject ?? oss.GetComponent<InteractionObject>();
-                if (io != null) return io;
-            }
-            return null;
-        }
-
-        private static PuzzleLock FindPuzzleByGuid(string guid)
-        {
-            var all = UnityEngine.Object.FindObjectsOfType<ObjectStateSave>();
-            foreach (var oss in all)
-            {
-                if (oss == null) continue;
-                if (oss.GetGuid() == guid && oss.puzzleLock != null)
-                    return oss.puzzleLock;
-            }
-            return null;
-        }
+        private static PuzzleLock FindPuzzleByGuid(string guid) => FindCopy(guid, oss => oss.puzzleLock);
     }
 }

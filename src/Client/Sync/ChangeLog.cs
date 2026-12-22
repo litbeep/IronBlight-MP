@@ -32,6 +32,7 @@ namespace IronBlightMP.Sync
             public byte Kind;
             public int State;
             public bool Pending;
+            public float MovingAt = -1f;   // door press: time of the last host save during its swing
         }
 
         private static readonly List<Entry> _log = new List<Entry>();
@@ -124,7 +125,7 @@ namespace IronBlightMP.Sync
             {
                 try
                 {
-                    var io = WorldSync.FindIo(key, includeInactive: true);
+                    var io = WorldSync.FindIo(key);
                     if (io == null) continue;
                     _switchesAtSave[key] = new Entry
                     {
@@ -137,6 +138,18 @@ namespace IronBlightMP.Sync
             foreach (var e in _log)
                 if (e.Type == TypeWorld && e.Kind == (byte)WorldSync.Kind.PuzzleSwitch && !e.Pending
                     && _switchesAtSave.ContainsKey(e.Key)) _coveredSwitches.Add(e);
+
+            // isDoorOpen flips at the end of the swing, so this save still holds the old state.
+            foreach (var e in _log)
+            {
+                if (e.Type != TypeWorld || e.Kind != (byte)WorldSync.Kind.Door || t - e.T >= 10f) continue;
+                try
+                {
+                    var io = WorldSync.FindIo(e.Key);
+                    if (io != null && io.isAnimating) e.MovingAt = t;
+                }
+                catch (Exception ex) { MelonLogger.Warning($"[replay] capture door on {e.Key} threw: {ex.Message}"); }
+            }
         }
 
         private static void Add(Entry e)
@@ -156,8 +169,8 @@ namespace IronBlightMP.Sync
         /// again, since the save doesn't hold them. Also drops a capture of the scene we just left.</summary>
         internal static void OnWorldReset()
         {
+            _log.RemoveAll(e => e.MovingAt >= 0f || (e.Type == TypeWorld && e.Kind == (byte)WorldSync.Kind.PuzzleSwitch));
             _baseline.Clear(); _switchesAtSave.Clear(); _coveredSwitches.Clear(); _switchSaveAt = -1f;
-            _log.RemoveAll(e => e.Type == TypeWorld && e.Kind == (byte)WorldSync.Kind.PuzzleSwitch);
         }
 
         internal static void Clear()
@@ -178,7 +191,7 @@ namespace IronBlightMP.Sync
                 _switchSaveAt = -1f;
             }
             int n = _log.RemoveAll(e => e.Type == TypeWorld && e.Kind == (byte)WorldSync.Kind.PuzzleSwitch
-                ? captured && _coveredSwitches.Contains(e) : e.T < t);
+                ? captured && _coveredSwitches.Contains(e) : e.T < t && e.MovingAt < t);
             if (captured) _coveredSwitches.Clear();
             if (n > 0) MelonLogger.Msg($"[replay] trimmed {n} entries covered by the host save ({_log.Count} left)");
         }
@@ -193,6 +206,8 @@ namespace IronBlightMP.Sync
                 var entries = new List<Entry>(_baseline.Values);
                 entries.AddRange(_log);
                 WorldSync.AddPowerEntries(entries);
+                WorldSync.AddClosedDoorEntries(entries);
+                WorldSync.AddPressedButtonEntries(entries);
                 TriggerSync.AddTriggerEntries(entries);
                 BreakableSync.AddBreakEntries(entries);
                 UnlockSync.AddHideEntries(entries);

@@ -199,6 +199,9 @@ namespace IronBlightMP.Debugging
             ("keystate", "keystate  (PuzzleKeyHandler: currentLock, currentKeyType, isPreventUse, key usage table)", CmdKeyState),
             ("usekey", "usekey type=<KeyType int>  (sets currentKeyType, calls PuzzleKeyHandler.TryUnlockForward)", CmdUseKey),
             ("journal", "journal  (owned journal pages, index, open state, pending)", a => IronBlightMP.Sync.JournalSync.BenchJournal()),
+            ("doors", "doors [name=<part>]  (every door, sleeping ones too: awake, started, open, locked, yaw)", CmdDoors),
+            ("doorlocks", "doorlocks  (every PuzzleLock, sleeping ones too: unlocked, its door, what onUnlock calls)", CmdDoorLocks),
+            ("areawake", "areawake key=<key from doors or doorlocks> on=0|1  (switch the area around it off or on, as streaming does)", CmdAreaWake),
             ("unlocks", "unlocks  (owned attachments and cures, world copies, pending and counters)", a => CmdUnlocks()),
             ("unlockwake", "unlockwake id=<guid> on=0|1  (switch the parent of that attachment or cure off or on, as streaming does)", CmdUnlockWake),
             ("endingcures", "endingcures  (the cures the ending would read now, what the save file alone holds, and the ending objects that are on)", CmdEndingCures),
@@ -1212,7 +1215,7 @@ namespace IronBlightMP.Debugging
                     ["icon"] = io.mapIcon == null ? null : io.mapIcon.gameObject == io.gameObject ? "self" : io.transform.IsChildOf(io.mapIcon.transform) ? "parent" : "other",
                     ["key"] = io.objectType == InteractionObject.ObjectType.Key ? io.doorKey.ToString()
                             : io.objectType == InteractionObject.ObjectType.puzzleKey ? io.puzzleKeyType.ToString() : null,
-                    ["target"] = io.targetObject != null ? io.targetObject.name : null,
+                    ["target"] = io.targetObject != null ? io.targetObject.name : null, ["targetPos"] = io.targetObject != null ? V(io.targetObject.position) : null,
                     ["unlocks"] = io.doorToUnlock != null ? io.doorToUnlock.name : null,
                     ["pressed"] = io.isButtonActivated,
                 }));
