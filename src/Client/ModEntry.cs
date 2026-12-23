@@ -256,6 +256,7 @@ public class ModEntry : MelonMod
         Hooks.BikeDetours.TryInstall();   // native detour on BicycleMovement.HopOnBike (bike ownership)
         Hooks.BikeChaseDetours.TryInstall(); // native detour on NPC.GetAgentSpeed (speed-up against a rider, per target)
         Hooks.TankDetours.TryInstall();
+        Hooks.NoiseDetours.TryInstall();  // native detours: every noise an enemy can hear, and the bush and debris sounds behind some of it
         EnemySync.UpdateMirrors();  // client: interpolate mirrored enemies
         Sync.ReviveSystem.Tick();   // hold-to-revive a downed teammate
         Sync.DownedState.Tick();    // both-down: fade + reload last autosave

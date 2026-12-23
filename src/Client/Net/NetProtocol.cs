@@ -5,7 +5,7 @@ namespace IronBlightMP.Net
     {
         /// <summary>Connection key — clients must present this to be accepted (also a coarse
         /// version gate: bump it on breaking protocol changes so mismatched builds bounce).</summary>
-        public const string Key = "ironblight-mp/44";
+        public const string Key = "ironblight-mp/45";
 
         /// <summary>Default listen/connect port for direct LiteNetLib connections.</summary>
         public const int DefaultPort = 47600;
@@ -95,5 +95,6 @@ namespace IronBlightMP.Net
         PlayTime = 75,          // host -> client, reliable: live playtime (-1 not in gameplay), ending scene ("" none), ending time (Sync/PlaytimeSync.cs)
         TankEvent = 76,         // host to clients, reliable: the host's last reload round, kind, position, then sound name and range flag, slow duration, or group on/off
         EnemyGroups = 77,       // either way, reliable: world (host: its last reload; client: its round), count and group keys; host lists active groups, client requests activation
+        Noise = 78,             // client to host, reliable: world round, position, radius, multiplier
     }
 }

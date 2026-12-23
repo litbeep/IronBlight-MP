@@ -216,6 +216,7 @@ namespace IronBlightMP.Debugging
             ("tanks", "tanks [bias=1]  (tank state and sync counters; bias checks input restoration)", CmdTanks),
             ("failload", "failload  (client: the next coordinated load fails before it leaves the old world)", a => { SaveSync.DebugFailStage = true; return new Dictionary<string, object> { ["armed"] = true }; }),
             ("enemygroups", "enemygroups  (enemy group activation and sync counters)", CmdEnemyGroups),
+            ("noises", "noises [saveroom=0|1] [silencer=0|1] [make=radius] [fall=speed] [hunt=0|1]  (recent noise and sync counters)", CmdNoises),
             ("pickuppkt", "pickuppkt guid=<id> [round=N]  (send an ItemPickup packet)", CmdPickupPacket),
             ("myhp", "myhp [v=N]  (set this player's health directly)", CmdMyHp),
             ("bagforget", "bagforget item=<name>  (remove an item from the bag without dropping it)", CmdBagForget),
@@ -1747,6 +1748,40 @@ namespace IronBlightMP.Debugging
             EnumerateNpcs(_npcBuf);
             for (int i = 0; i < _npcBuf.Count; i++) if (!SafeIsDead(_npcBuf[i])) _traceSeenAlive.Add(NpcId(_npcBuf[i]));
             return new Dictionary<string, object> { ["tracing"] = true, ["hz"] = F(_traceHz), ["file"] = _traceFile };
+        }
+
+        private static Dictionary<string, object> CmdNoises(Args args)
+        {
+            var player = Player.instance;
+            if (args.Has("saveroom"))
+            {
+                if (player == null) throw new InvalidOperationException("No local player");
+                player.isInSaveRoom = args.ReqBool("saveroom");
+            }
+            if (args.Has("silencer"))
+            {
+                var gun = GunHandler.instance;
+                if (gun == null) throw new InvalidOperationException("No local gun handler");
+                gun.hasSilencer = args.ReqBool("silencer");
+            }
+            if (args.TryFloat("make", out float radius))
+            {
+                if (!float.IsFinite(radius)) throw new ArgumentException("make requires a finite radius");
+                if (player == null || !NoiseDetours.BenchMake(player.transform.position, radius))
+                    throw new InvalidOperationException("Local distraction entry unavailable");
+            }
+            if (args.TryFloat("fall", out float speed))
+            {
+                if (!float.IsFinite(speed) || speed < 0f) throw new ArgumentException("fall requires a finite nonnegative speed");
+                var movement = PlayerMovement.instance;
+                if (movement == null) throw new InvalidOperationException("No local player movement");
+                movement.vertSpeed = -speed;
+                movement.playLandSound = true;
+            }
+            if (args.Has("hunt"))   // a hunting tank answers noise with the "Tank Sus" sounds
+                foreach (var entry in TankSync.All())
+                    if (entry.Tank != null) entry.Tank.huntPlayer = args.ReqBool("hunt");
+            return NoiseSync.Bench();
         }
 
         [System.Runtime.InteropServices.UnmanagedFunctionPointer(System.Runtime.InteropServices.CallingConvention.Cdecl)]

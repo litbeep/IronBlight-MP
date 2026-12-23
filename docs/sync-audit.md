@@ -1,4 +1,4 @@
-# Sync audit (2026-12-21, game v1.08, protocol /28; gap 2 fixed in /29, generator power on a rejoin in /30, gap 1 in /31, gap 3 in /32, gap 4 in /33, gap 5 in /35, gap 6 in /36, gap 7 in /37, gap 8 in /39, endings in /40, punch card in /42)
+# Sync audit (2026-12-21, game v1.08, protocol /28; gap 2 fixed in /29, generator power on a rejoin in /30, gap 1 in /31, gap 3 in /32, gap 4 in /33, gap 5 in /35, gap 6 in /36, gap 7 in /37, gap 8 in /39, endings in /40, punch card in /42, noise in /45)
 
 What the game keeps as state, compared with what the mod sends. Evidence: **bench** = seen on two instances,
 **code** = read from the mod and the decompiled game, not yet run. Object counts come from the bench `census` command
@@ -44,13 +44,13 @@ Same evidence labels as above.
     "NPC Wave - Car Battery And Gate Key" (4), "NPC Wave" (12, from "Room Zombies" and "Tank"; not run). If the client enters first, the group exists only there:
     client 27 enemies, host 21. Those enemies stand still, do not attack and take no damage until the host walks through the same trigger. The first audit filed all of these triggers under
     area streaming. The other targets in the three levels are map pictures, sounds and scenery and can stay local.
-11. **Enemies do not hear the client** - bench for gunshots, code for the rest. `Distraction.CreateDistraction` runs only on the machine of the player who makes the noise, and the client's enemies have no AI.
+11. **FIXED in /45** (sync-gotchas "Noise"). **Enemies do not hear the client** - bench for gunshots, code for the rest. `Distraction.CreateDistraction` runs only on the machine of the player who makes the noise, and the client's enemies have no AI.
     Same shot, 12 m behind the same enemy, free line: sound meter 19.5 for the host, 0 for the client. Also: footsteps and landing (`PlayerMovement.HeadBob`, `FixedUpdate`)
-    and the noisy objects (`InteractionObject.isDistracting`: 126 in Prasnova, 10 in Dormitory). Send position, range and the flags to the host and call the original there (value params: native pointer).
+    and the noisy objects (`InteractionObject.isDistracting`: 126 in Prasnova, 10 in Dormitory). Now the client sends position, radius and multiplier, and the host starts `DistractionRoutine` with them.
 12. **The teammate is silent apart from gunshots, bullet impacts and the bicycle** - code. No footsteps, landing, reload, melee swing, kick, healing, coughing or hurt sounds.
 13. **Kicks and healing are not shown on the teammate** - code. The body model has a Kick layer, but no packet carries the kick. Damage and stagger of a kick do reach the host.
 
-Decide: the explored map (`FogOfWarManager`) is each player's own. Not checked: whether the stand-in rustles the 347 bushes (`MultiTagSFXTrigger`) on the other machine.
+Decide: the explored map (`FogOfWarManager`) is each player's own. Checked in /45: the stand-in does rustle the bushes (`MultiTagSFXTrigger`) on the other machine, with sound.
 
 ## Decide, then maybe sync
 - **FIXED in /40** (sync-gotchas "Playtime and the ending"). **Endings** - bench. The cures are shared since /33, but the playtime that also picks the ending was each player's own: different endings near a cut-off, and always

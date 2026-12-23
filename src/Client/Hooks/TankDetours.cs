@@ -173,26 +173,36 @@ namespace IronBlightMP.Hooks
         private static void PlayAtLocation(IntPtr self, IntPtr location, IntPtr soundName, byte longRange, IntPtr transform, IntPtr mi)
         {
             var capture = _capture;
-            if (capture.Tank == IntPtr.Zero)
-            {
-                _origSound(self, location, soundName, longRange, transform, mi);
-                return;
-            }
-
+            byte kind = capture.SoundKind;
             Vector3 pos = default;
             string name = null;
             try
             {
                 if (location != IntPtr.Zero && soundName != IntPtr.Zero)
                 {
-                    pos = *(Vector3*)location;
-                    name = IL2CPP.Il2CppStringToManaged(soundName);
+                    if (capture.Tank == IntPtr.Zero && !NoiseSync.Disabled && TankSync.CanSend && IsSuspenseSound(soundName))
+                        kind = TankSync.Sound;   // unlike UpdateBias, the routine does not stop the cue before
+                    if (kind != 0)
+                    {
+                        pos = *(Vector3*)location;
+                        name = IL2CPP.Il2CppStringToManaged(soundName);
+                    }
                 }
             }
             catch (Exception e) { LogError("PlayAtLocation capture", e); }
             _origSound(self, location, soundName, longRange, transform, mi);
-            try { TankSync.SendSound(capture.SoundKind, pos, name, longRange != 0); }
+            if (kind == 0) return;
+            try { TankSync.SendSound(kind, pos, name, longRange != 0); }
             catch (Exception e) { LogError("PlayAtLocation send", e); }
+        }
+
+        // Played by Distraction's routine while a tank hunts, outside every capture scope.
+        private static bool IsSuspenseSound(IntPtr soundName)
+        {
+            if (IL2CPP.il2cpp_string_length(soundName) != 10) return false;
+            var chars = (char*)IL2CPP.il2cpp_string_chars(soundName);
+            return new ReadOnlySpan<char>(chars, 9).SequenceEqual("Tank Sus ".AsSpan())
+                && chars[9] >= '1' && chars[9] <= '3';
         }
 
         internal static bool PlaySound(string name, Vector3 pos, bool longRange)

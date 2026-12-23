@@ -618,6 +618,19 @@ Consolidated 2026-12-18 from older per-subsystem notes.
 - A group counts only if no area trigger switches it off again; otherwise it would be area streaming. "On" means `activeInHierarchy`: the child is `activeSelf` under its sleeping parent.
 - Nothing is switched on while a level loads (`ChangeLog.WorldSettled`): `LoadGame` destroys active enemies, see "Tank zombies".
 
+### Noise (`Sync/NoiseSync.cs`, `Hooks/NoiseDetours.cs`, `Noise` = 78; key /45, kill-switch `IBMP_NO_NOISE_SYNC=1`, set it on both sides)
+- Every noise that fills an enemy's sound meter goes through `Distraction.CreateDistraction` (native detour); a door only makes enemies look (`CreateLookAtDistraction`, below). It ran only on the machine of the player who made the noise, so the host's enemies never heard the client.
+- **Every machine reports only what its own player does.** The client sends position, radius and multiplier and skips its own routine (its puppets' meters would only pile up and go off once it is alone); the host starts `DistractionRoutine`.
+- **Not every noise may be sent**, some are already made on the host too (measured with a recorder on both sides): a stand-in rustles the 336 bushes of Prasnova like a player, in both directions (`MultiTagSFXTrigger`: ignored, the maker's
+  machine reports it), the debris of a broken door falls on both machines (`CollisionSFX`, 10-13 noises per door), and a noticed corpse (`mustHaveLOS`, `NPCDeadBodyDistraction`) would be on both too (no such object in Dormitory or Prasnova, code only). Doors use `CreateLookAtDistraction` inside `ToggleDoor`, which the host replays.
+- The game's own gate (dead, in a save room, no-clip) looks at the LOCAL player. The client applies it before it sends; the host goes past it, or a client would be silent while the host stands in a save room.
+- `isInstantAlert` has no effect: the game never stores it. An alert comes from `soundMeter > soundMeterMax` in `NPC.Update`; the target is the nearest standing player, as for every alert.
+- Radii: steps 5, sprint 7.5, crouch 0, landing 8/30/40, bush 20, objects 10-35, gun 40, silenced 5 x2; reached are enemies within 3/4 of that, the meter usually gets half (loud shot: +20). Behind walls nothing. Over 20 a tank's `sprintTimer` grows too.
+- Tank steps are no double count with `WantsNoise`: the game counts both for the local player as well. "Tank Sus" sounds played by the routine are forwarded too, as plain sounds: only `UpdateBias` stops the cue before.
+- Some scenery makes the game's own `TryShoot` throw (NullReferenceException in the log) before it gets to the noise: such a shot is silent, for the host too. Hits on enemies are fine.
+- A bush has a cooldown (`isBusy`). A stand-in still rustles it but must neither use the cooldown up (with both players in one bush nobody was heard) nor end it early (one player counted twice); bench case `together`.
+- Not covered: debris of a door whose area sleeps on the host (streaming) makes no noise there.
+
 ### Pickup absorb (`Sync/PickupAbsorb.cs`)
 - Vanilla: a picked-up world item flies to the player over a fixed ~0.35 s, ease-in-out, ending at a point ~1.2-1.4 m
   behind / below the camera, no scale change, then `SetActive(false)`. Measured with the bench: `track id=<guid>`, then
