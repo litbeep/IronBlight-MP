@@ -217,6 +217,8 @@ namespace IronBlightMP.Debugging
             ("failload", "failload  (client: the next coordinated load fails before it leaves the old world)", a => { SaveSync.DebugFailStage = true; return new Dictionary<string, object> { ["armed"] = true }; }),
             ("enemygroups", "enemygroups  (enemy group activation and sync counters)", CmdEnemyGroups),
             ("noises", "noises [saveroom=0|1] [silencer=0|1] [make=radius] [fall=speed] [hunt=0|1]  (recent noise and sync counters)", CmdNoises),
+            ("soundinfo", "soundinfo [name=<part>]  (every named sound: 2D or 3D, one-shot, length, range, live instances)", CmdSoundInfo),
+            ("playersounds", "playersounds [play=<name>] [stop=<name>]  (player sound sync and doll gestures)", CmdPlayerSounds),
             ("pickuppkt", "pickuppkt guid=<id> [round=N]  (send an ItemPickup packet)", CmdPickupPacket),
             ("myhp", "myhp [v=N]  (set this player's health directly)", CmdMyHp),
             ("bagforget", "bagforget item=<name>  (remove an item from the bag without dropping it)", CmdBagForget),

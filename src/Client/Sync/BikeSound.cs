@@ -1,10 +1,9 @@
 using System;
 using System.Collections.Generic;
-using System.Runtime.InteropServices;
 using Il2Cpp;
-using Il2CppInterop.Runtime;
 using MelonLoader;
 using UnityEngine;
+using static IronBlightMP.Sync.FmodSound;
 
 namespace IronBlightMP.Sync
 {
@@ -14,22 +13,6 @@ namespace IronBlightMP.Sync
     /// </summary>
     internal sealed class BikeSound
     {
-        private const string Lib = "fmodstudio";
-        private const int AllowFadeout = 0;
-
-        [StructLayout(LayoutKind.Sequential)]
-        private struct Attributes3D { public Vector3 Position, Velocity, Forward, Up; }
-
-        [DllImport(Lib)] private static extern int FMOD_Studio_System_GetEventByID(IntPtr system, ref Guid id, out IntPtr description);
-        [DllImport(Lib)] private static extern int FMOD_Studio_EventDescription_CreateInstance(IntPtr description, out IntPtr instance);
-        [DllImport(Lib)] private static extern int FMOD_Studio_EventInstance_Set3DAttributes(IntPtr instance, ref Attributes3D attributes);
-        [DllImport(Lib)] private static extern int FMOD_Studio_EventInstance_Start(IntPtr instance);
-        [DllImport(Lib)] private static extern int FMOD_Studio_EventInstance_Stop(IntPtr instance, int mode);
-        [DllImport(Lib)] private static extern int FMOD_Studio_EventInstance_Release(IntPtr instance);
-        [DllImport(Lib)] private static extern int FMOD_Studio_EventInstance_SetVolume(IntPtr instance, float volume);
-        [DllImport(Lib)] private static extern int FMOD_Studio_EventInstance_SetPitch(IntPtr instance, float pitch);
-
-        private static readonly Dictionary<string, Guid> _ids = new Dictionary<string, Guid>();
         private static bool _broken;
 
         private IntPtr _roll, _pedal, _brake;
@@ -142,33 +125,14 @@ namespace IronBlightMP.Sync
 
         private static IntPtr Create(string name)
         {
-            if (_broken || !TryId(name, out var id)) return IntPtr.Zero;
-            var system = Il2CppFMODUnity.RuntimeManager.StudioSystem.handle;
-            if (!Check(FMOD_Studio_System_GetEventByID(system, ref id, out var description), "find " + name)) return IntPtr.Zero;
-            return Check(FMOD_Studio_EventDescription_CreateInstance(description, out var instance), "create " + name) ? instance : IntPtr.Zero;
-        }
-
-        /// <summary>The GUID at the start of the Sound's EventReference, read from the object itself.</summary>
-        private static bool TryId(string name, out Guid id)
-        {
-            if (_ids.TryGetValue(name, out id)) return true;
-            var am = AudioManager.instance;
-            var sounds = am != null ? am.combinedArray : null;
-            if (sounds == null) return false;
-            var field = IL2CPP.GetIl2CppField(Il2CppClassPointerStore<Sound>.NativeClassPtr, "soundEvent");
-            int offset = (int)IL2CPP.il2cpp_field_get_offset(field);
-            for (int i = 0; i < sounds.Length; i++)
+            if (_broken) return IntPtr.Zero;
+            if (!TryId(name, out var id, out bool soundsReady))
             {
-                var sound = sounds[i];
-                if (sound == null || sound.name != name) continue;
-                var bytes = new byte[16];
-                Marshal.Copy(sound.Pointer + offset, bytes, 0, bytes.Length);
-                id = new Guid(bytes);
-                _ids[name] = id;
-                return true;
+                if (soundsReady) Fail($"no sound named '{name}'");
+                return IntPtr.Zero;
             }
-            Fail($"no sound named '{name}'");
-            return false;
+            if (!Check(Find(id, out var description), "find " + name)) return IntPtr.Zero;
+            return Check(FmodSound.Create(description, out var instance), "create " + name) ? instance : IntPtr.Zero;
         }
 
         private static bool Check(int result, string what)

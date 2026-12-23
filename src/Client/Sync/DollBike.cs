@@ -160,7 +160,7 @@ namespace IronBlightMP.Sync
                 parts = new Parts { Bike = bike };
                 _parts[color] = parts;
                 Build(parts, color, bm);
-                BikeSound.OneShot("Hop On Bike", bike.position);
+                Hop("Hop On Bike", bike.position);
             }
             catch (Exception e) { MelonLogger.Warning("[bike] parts for the teammate's bike failed: " + e.Message); }
             return parts;
@@ -280,8 +280,13 @@ namespace IronBlightMP.Sync
         {
             var parts = _parts[color];
             if (parts == null) return;
-            if (parts.Bike != null) BikeSound.OneShot("Hop Off Bike", parts.Bike.position);
+            if (parts.Bike != null) Hop("Hop Off Bike", parts.Bike.position);
             Teardown(color);
+        }
+
+        private static void Hop(string name, Vector3 at)
+        {
+            if (!PeerAudio.PlayAt(name, at, 1.5f, 18f)) BikeSound.OneShot(name, at);
         }
 
         /// <summary>Once a frame after the dolls: drop what went with the scene and hush bikes no doll is feeding.</summary>

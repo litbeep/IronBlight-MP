@@ -111,6 +111,40 @@ namespace IronBlightMP.Sync
 
         public void OnShot() { _kick = 1f; }
 
+        private bool _healMouth, _healing;
+        private float _healTime;
+        internal float HealWeight { get; private set; }
+
+        internal void Heal(bool mouth)
+        {
+            _healing = true;
+            _healMouth = mouth;
+            _healTime = 0f;
+        }
+
+        internal void HealTick(float dt, bool free)
+        {
+            HealWeight = 0f;
+            if (!_healing) return;
+            _healTime += dt;
+            if (!free || _journalW > 0f || _healTime >= 1.4f || _head == null || _rArm == null
+                || _lArm == null || _lFore == null || _lHand == null)
+            {
+                _healing = false;
+                return;
+            }
+
+            float weight = Mathf.Clamp01(Mathf.Min(_healTime, 1.4f - _healTime) / 0.35f);
+            Vector3 target = _healMouth
+                ? _head.position - _root.up * 0.09f + _root.forward * 0.12f
+                : Vector3.Lerp(_rArm.position, _rFore != null ? _rFore.position : _rArm.position, 0.45f)
+                    + _root.forward * 0.10f - _root.right * 0.12f;   // a hand's length short of the arm
+            // The elbow is blended as well, or it would jump at both ends of the gesture.
+            Vector3 elbow = (_lFore.position - (_lArm.position + _lHand.position) * 0.5f).normalized;
+            Vector3 pole = Vector3.Slerp(elbow, (-_root.up - _root.right * 0.6f).normalized, weight);
+            if (SolveArm(_lArm, _lFore, _lHand, Vector3.Lerp(_lHand.position, target, weight), pole)) HealWeight = weight;
+        }
+
         /// <summary>LateUpdate entry: <paramref name="pitch"/> is the peer's look pitch in degrees (+ = down).</summary>
         public void LateTick(float dt, float pitch, bool downed = false)
         {

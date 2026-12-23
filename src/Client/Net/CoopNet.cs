@@ -300,6 +300,7 @@ namespace IronBlightMP.Net
             Sync.LootZoneSync.OnSessionEnded();
             Sync.DropSync.OnSessionEnded();
             Sync.BikeSync.OnSessionEnded();
+            Sync.PlayerSoundSync.OnSessionEnded();
             Sync.EnemyLoot.OnSessionEnded();
             RemoteKey = null;
             IronBlightMP.Sync.PlayerSync.ResetSession(); // drop avatars + re-arm join notices next session
@@ -330,6 +331,19 @@ namespace IronBlightMP.Net
             if (!_running) return;
             var w = new NetDataWriter();
             w.Put((byte)PacketType.WeaponState); w.Put(id); w.Put(flags); w.Put(attach); w.Put(sourceKey);
+            Deliver(w, true, exceptPeerId);
+        }
+
+        public static void SendPlayerSound(byte id, byte op, float pitch, float volume, int sourceKey = -1, int exceptPeerId = -1)
+        {
+            if (!_running) return;
+            var w = new NetDataWriter();
+            w.Put((byte)PacketType.PlayerSound);
+            w.Put(id);
+            w.Put(op);
+            w.Put(pitch);
+            w.Put(volume);
+            w.Put(sourceKey);
             Deliver(w, true, exceptPeerId);
         }
 

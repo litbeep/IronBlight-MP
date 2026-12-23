@@ -631,6 +631,21 @@ Consolidated 2026-12-18 from older per-subsystem notes.
 - A bush has a cooldown (`isBusy`). A stand-in still rustles it but must neither use the cooldown up (with both players in one bush nobody was heard) nor end it early (one player counted twice); bench case `together`.
 - Not covered: debris of a door whose area sleeps on the host (streaming) makes no noise there.
 
+### The teammate's sounds, kick and heal (`Sync/PlayerSoundSync.cs`, `Sync/PeerAudio.cs`, `Sync/FmodSound.cs`, `Hooks/PlayerSoundDetours.cs`, `PlayerSound` = 79; key /46, kill-switch `IBMP_NO_PLAYER_SOUNDS=1`, set it on both sides)
+- **`AudioManager.Play` and `PlayVaried` have no position**; they serve this machine's own player, UI and cutscenes only. A list of names (`PlayerSoundSync.Defs`, its index is the wire id: append only) picks the body sounds. Feet are the exception: NPCs use
+  `PlayAtLocationVaried` with the same names, so steps are caught only inside `PlayerFootstepPlayer.PlaySFX`, `PlayerMovement.SetVerticalSpeed` and `FixedUpdate`.
+- **Most player sounds are 2D events in FMOD** (bench `soundinfo` lists all): no fade and no direction, whatever position they are given. We set the volume of the instance and the pan of its channel group. The group exists only a frame or two after the start, so the instance starts paused.
+  `ChannelGroup.setMode(3D)` gives no left/right difference. Many reloads, eating and drinking are 3D events with a range of 200 m: they get our fade on top.
+- Gunshots and `Hop On/Off Bike` are 2D as well. They are not in the list (the shot packet and the bike state announce them); the receiver plays them with `PeerAudio.PlayAt`, which stays at its place and is not tied to the stand-in: loud shots full up to 10 m, silent at 150 m, silenced 3 to 30 m, hops up to 18 m.
+  With the switch off, or if FMOD refuses, the old way through `AudioManager` is used.
+- Never play a teammate's sound through `AudioManager`: `Stop(name)` ends every instance of that name, so one player's kick would cut the other's off.
+- `Stop` matters for the loops (`Out of Breath`, `Scared Breathe`) and for swings cut off by a hit. The game calls it all the time: only the stop of something that was sent goes out. A loop is renewed every 2 s and ends after 5 s without. One that began while the player was alone stays silent until it starts again.
+- `AudioManager.CheckLOS` returns 1 for a clear line and 0 for a blocked one (value params: native pointer only).
+- Landings are silent in the original too: the sounds it asks for ("Feet Land", "Feet Wood Land") do not exist.
+- Kick: trigger `Kick` on layer 4 of the doll's animator (weight 1, idle state empty), then `KickLand` after 0.93 s, which is the only way out of the kick state. A teammate who goes down in mid-kick gets it at once.
+- A heal has nothing to copy in first person (a health light and a sound): the left-arm gesture is ours (`DollWeaponRig.HealTick`). It is dropped for good on a bicycle, with the journal open or while down.
+- Not sent: tools (`Bolt Cutter`, `Screwdriver` ...), `Pick Up`, dropping items.
+
 ### Pickup absorb (`Sync/PickupAbsorb.cs`)
 - Vanilla: a picked-up world item flies to the player over a fixed ~0.35 s, ease-in-out, ending at a point ~1.2-1.4 m
   behind / below the camera, no scale change, then `SetActive(false)`. Measured with the bench: `track id=<guid>`, then

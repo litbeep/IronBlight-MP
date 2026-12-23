@@ -91,6 +91,37 @@ namespace IronBlightMP.Sync
             return null;
         }
 
+        internal static void ShowKick(int peerKey)
+        {
+            if (!ReviveSystem.RemoteDowned && _avatars.TryGetValue(peerKey, out var avatar))
+                avatar.Driver?.Kick();
+        }
+
+        internal static void ShowHeal(int peerKey, bool mouth)
+        {
+            if (_avatars.TryGetValue(peerKey, out var avatar))
+                avatar.Weapon?.Heal(mouth);
+        }
+
+        internal static Dictionary<string, object> SoundDollBench()
+        {
+            string clip = null;
+            float heal = 0f;
+            foreach (var avatar in _avatars.Values)
+            {
+                if (avatar.Go == null) continue;
+                var animator = avatar.Animator;
+                if (avatar.Driver != null && animator != null && animator.layerCount > 4)
+                {
+                    var clips = animator.GetCurrentAnimatorClipInfo(4);
+                    if (clips != null && clips.Length > 0 && clips[0].clip != null) clip = clips[0].clip.name;
+                }
+                heal = avatar.Weapon?.HealWeight ?? 0f;
+                break;
+            }
+            return new Dictionary<string, object> { ["kickClip"] = clip, ["heal"] = heal };
+        }
+
         /// <summary>Peer key of the avatar that owns this transform (root, Body or Head), or false.</summary>
         public static bool TryGetAvatarPeer(Transform t, out int peerKey)
         {
@@ -787,7 +818,9 @@ namespace IronBlightMP.Sync
                 {
                     try
                     {
-                        a.Weapon.LateTick(Time.deltaTime, a.Pitch, a.Driver.Downed || ReviveSystem.RemoteDowned);
+                        bool downed = a.Driver.Downed || ReviveSystem.RemoteDowned;
+                        a.Weapon.LateTick(Time.deltaTime, a.Pitch, downed);
+                        a.Weapon.HealTick(Time.deltaTime, !onBike && !downed);
                         FollowMuzzle(a);
                         if (!onBike) a.Weapon.BikeOff(Time.deltaTime);
                     }
@@ -980,9 +1013,10 @@ namespace IronBlightMP.Sync
                 try
                 {
                     float pitch = UnityEngine.Random.Range(0.95f, 1.05f);
-                    // 3D spatialized with long range
-                    AudioManager.instance.PlayAtLocationVaried(soundPos, soundName, pitch, 1.0f, true, null);
-                    MelonLogger.Msg($"[sync] AudioManager played '{soundName}' at pos {soundPos}");
+                    // The player's own gun sounds are 2D events: through AudioManager they have no fade and no direction.
+                    bool silenced = soundName.EndsWith(" Silenced", StringComparison.Ordinal);
+                    if (!PeerAudio.PlayAt(soundName, soundPos, silenced ? 3f : 10f, silenced ? 30f : 150f, pitch))
+                        AudioManager.instance.PlayAtLocationVaried(soundPos, soundName, pitch, 1.0f, true, null);
                 }
                 catch (Exception e)
                 {

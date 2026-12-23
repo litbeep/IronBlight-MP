@@ -239,7 +239,37 @@ namespace IronBlightMP.Sync
             private bool _init;
 
             /// <summary>Forces the crouch pose (downed teammate).</summary>
-            public bool Downed;
+            public bool Downed
+            {
+                get => _downed;
+                set
+                {
+                    _downed = value;
+                    if (value) LandKick();
+                }
+            }
+            private bool _downed, _kickPending;
+            private float _kickTime;
+            private static readonly int HashKick = Animator.StringToHash("Kick");
+            private static readonly int HashKickLand = Animator.StringToHash("KickLand");
+
+            public void Kick()
+            {
+                if (Downed || _kickPending || _anim == null || _anim.layerCount <= 4
+                    || !Has(HashKick) || !Has(HashKickLand)) return;
+                _anim.SetLayerWeight(4, 1f);
+                _anim.ResetTrigger(HashKickLand);
+                _anim.SetTrigger(HashKick);
+                _kickTime = 0.93f;   // the game's own time in the kick state
+                _kickPending = true;
+            }
+
+            private void LandKick()
+            {
+                if (!_kickPending) return;
+                _kickPending = false;
+                if (_anim != null) _anim.SetTrigger(HashKickLand);
+            }
 
             public Driver(Animator anim)
             {
@@ -413,6 +443,7 @@ namespace IronBlightMP.Sync
             {
                 if (_anim == null || dt <= 0f) return;
                 if (_anim.runtimeAnimatorController == null) return;
+                if (_kickPending && (_kickTime -= dt) <= 0f) LandKick();
                 if (!_init) { _init = true; _prevYaw = yaw; }
                 crouch |= Downed;
 
