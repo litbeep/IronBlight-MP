@@ -48,6 +48,7 @@ namespace IronBlightMP.Net
             Sync.DifficultySync.Clear();
             Sync.PlaytimeSync.Clear();
             Sync.PressureSync.OnSessionEnded();
+            Sync.PunchCardSync.OnSessionEnded();
         }
         /// <summary>Host: assigned player id for the peer key PlayerSync uses (LiteNetLib peer.Id; Steam: 0 = the one client, id 1).</summary>
         public static int AssignedPlayerId(int peerKey) => _steam ? 1 : (_host != null ? _host.AssignedIdFor(peerKey) : -1);
@@ -656,7 +657,8 @@ namespace IronBlightMP.Net
         public static void SendKeyItemPickup(string guid, byte kind, int value, string name, int sourceKey = 0, int exceptPeerId = -1)
         {
             if (!_running || string.IsNullOrEmpty(guid)) return;
-            if (IsHost) Sync.ChangeLog.RecordHide(guid, Sync.ChangeLog.HideItem);
+            if (IsHost && !Sync.KeyItemSync.IsPunchCard(kind, value))
+                Sync.ChangeLog.RecordHide(guid, Sync.ChangeLog.HideItem);
             var w = new NetDataWriter();
             w.Put((byte)PacketType.KeyItemPickup);
             w.Put(guid); w.Put(kind); w.Put(value); w.Put(name ?? ""); w.Put(sourceKey);

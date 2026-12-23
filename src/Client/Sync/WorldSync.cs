@@ -51,6 +51,8 @@ namespace IronBlightMP.Sync
             Broke = 22,     // both ways, final (state unused)
             ButtonSet = 23, // replay only: float bits of the used button's gate endpoint along its move direction
             Pressure = 24,  // host -> clients: packed operation, pressure and hold timer
+            PunchCard = 25, // host -> clients: packed digits and card state
+            PunchTaken = 26, // client -> host: I took the ejected card (state unused)
         }
 
         // True while applying a received change, so our own Postfixes don't rebroadcast it.
@@ -438,6 +440,8 @@ namespace IronBlightMP.Sync
                 string key = KeyOf(__instance);
                 if (string.IsNullOrEmpty(key)) return true;
                 if (!__instance.isGeneratorActive || !__instance.isPumpGaugeActive) return true;   // no power: vanilla only says so
+                if (PunchCardSync.IsButton(__instance))
+                    return CoopNet.IsHost || !PunchCardSync.Shared || RequestPress(key, Kind.SwitchReq);
                 if (!CoopNet.IsHost) return RequestPress(key, Kind.SwitchReq);
 
                 string group = PuzzleGroup(__instance, key);
@@ -474,6 +478,11 @@ namespace IronBlightMP.Sync
                 return;
             }
             if (string.IsNullOrEmpty(key)) return;
+            if (kind == Kind.PunchTaken)
+            {
+                PunchCardSync.OnCardTaken();
+                return;
+            }
 
             bool isSwitch = kind == Kind.SwitchReq;
             var own = isSwitch ? Kind.SwitchOwn : Kind.MiscOwn;
@@ -488,6 +497,11 @@ namespace IronBlightMP.Sync
                 if (!isSwitch)
                 {
                     io.MiscInteraction();
+                    return;
+                }
+                if (PunchCardSync.IsButton(io))
+                {
+                    PunchCardSync.HostPress(io);
                     return;
                 }
                 if (PressureSync.IsIdleValve(io)) return;
@@ -635,6 +649,8 @@ namespace IronBlightMP.Sync
             var kind = (Kind)kindByte;
             if (kind == Kind.ButtonSet && !replay) return;
             if (kind == Kind.Pressure && (PressureSync.IsDisabled || CoopNet.IsHost)) return;
+            if (kind == Kind.PunchCard && (!PunchCardSync.Shared || !CoopNet.IsClient
+                || (!replay && SaveSync.Loading && !ChangeLog.ReplayPending))) return;
             if (kind == Kind.Generator && state == 0 && !CoopNet.IsHost)
             {   // off: neither the snapshot a rejoin replay still holds nor a replayed press still waiting may turn it on again
                 if (!replay) ChangeLog.PowerWentOff(guid);
@@ -646,12 +662,12 @@ namespace IronBlightMP.Sync
                     _replayPresses--;
                 }
             }
-            if (kind == Kind.SwitchReq || kind == Kind.MiscReq || kind == Kind.BreakReq) return;
+            if (kind == Kind.SwitchReq || kind == Kind.MiscReq || kind == Kind.BreakReq || kind == Kind.PunchTaken) return;
             bool press = kind == Kind.PuzzleSwitch || kind == Kind.Misc || (kind >= Kind.SwitchOwn && kind <= Kind.MiscSet);
             bool waitForReplay = !replay && kind != Kind.Generator && ChangeLog.ReplayPending;
             if (OutOfScene && !(waitForReplay && SceneSync.SameScene))
             {
-                if (kind != Kind.Pressure)
+                if (kind != Kind.Pressure && kind != Kind.PunchCard)
                     MelonLogger.Msg($"[world] dropped remote {kind} on {guid}: not in the teammate's scene (local '{SceneSync.LocalScene}', teammate '{SceneSync.RemoteScene}', loading={SceneSync.LoadingLocally})");
                 return;
             }
@@ -665,6 +681,11 @@ namespace IronBlightMP.Sync
             if (kind == Kind.Pressure)
             {
                 PressureSync.ApplyRemote(guid, state, replay);
+                return;
+            }
+            if (kind == Kind.PunchCard)
+            {
+                PunchCardSync.ApplyRemote(guid, state, replay);
                 return;
             }
             if (kind >= Kind.Trigger && kind <= Kind.TriggerRun)
@@ -831,6 +852,9 @@ namespace IronBlightMP.Sync
             }
         }
 
+        internal static bool RunPunchCardButton(InteractionObject io) =>
+            ExecutePress(new Press { Io = io, Kind = Kind.PunchCard, State = PlainStep }, suppress: true);
+
         private static bool ExecutePress(Press p, bool suppress)
         {
             var io = p.Io;
@@ -849,6 +873,9 @@ namespace IronBlightMP.Sync
                     case Kind.SwitchOwn:
                         if (p.State >= 0 && p.State < io.maxStates)
                             AlignSwitch(io, p.State == 0 ? io.maxStates - 1 : p.State - 1);
+                        StepSwitch(io);
+                        break;
+                    case Kind.PunchCard:
                         StepSwitch(io);
                         break;
                     case Kind.MiscSet:
@@ -877,7 +904,8 @@ namespace IronBlightMP.Sync
             }
             catch (System.Exception e)
             {
-                MelonLogger.Warning($"[world] apply {p.Kind} threw: {e.Message}");
+                if (p.Kind == Kind.PunchCard) PunchCardSync.LogErrorOnce(nameof(RunPunchCardButton), e);
+                else MelonLogger.Warning($"[world] apply {p.Kind} threw: {e.Message}");
                 return false;
             }
             finally

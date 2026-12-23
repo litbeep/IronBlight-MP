@@ -65,7 +65,8 @@ namespace IronBlightMP.Sync
         internal static void RecordWorld(string key, byte kind, int state, bool dedupe)
         {
             if (kind == (byte)WorldSync.Kind.Generator || kind == (byte)WorldSync.Kind.Trigger
-                || kind == (byte)WorldSync.Kind.Pressure) return;   // SendReplay reads the live state
+                || kind == (byte)WorldSync.Kind.Pressure
+                || kind == (byte)WorldSync.Kind.PunchCard) return;   // SendReplay reads the live state
             if (kind >= (byte)WorldSync.Kind.BreakReq && kind <= (byte)WorldSync.Kind.Broke) return;
             if (Disabled || string.IsNullOrEmpty(key)) return;
             try
@@ -213,6 +214,7 @@ namespace IronBlightMP.Sync
                 TriggerSync.AddTriggerEntries(entries);
                 BreakableSync.AddBreakEntries(entries);
                 UnlockSync.AddHideEntries(entries);
+                PunchCardSync.AddEntries(entries);
                 if (entries.Count == 0) { MelonLogger.Msg("[replay] nothing to replay"); return; }
                 CoopNet.SendWorldReplay(peerId, entries);
                 MelonLogger.Msg($"[replay] sent {entries.Count} changes to peer {peerId}");
@@ -241,6 +243,8 @@ namespace IronBlightMP.Sync
         internal static bool QueueBehindReplay(string key, byte kind, int state)
         {
             if (_pending == null) return false;
+            if (kind == (byte)WorldSync.Kind.PunchCard)
+                _pending.RemoveAll(e => e.Type == TypeWorld && e.Kind == kind && e.Key == key);
             _pending.Add(new Entry { Type = TypeWorld, Key = key, Kind = kind, State = state });
             return true;
         }
@@ -317,6 +321,7 @@ namespace IronBlightMP.Sync
                             {
                                 if (oss == null) continue;
                                 string g = oss.GetGuid();
+                                if (g == PunchCardSync.CardGuid && PunchCardSync.IsCard(LootSync.InteractionOf(oss))) continue;
                                 if (!string.IsNullOrEmpty(g) && (!map.TryGetValue(g, out var existing)
                                     || (!existing.gameObject.activeInHierarchy && oss.gameObject.activeInHierarchy)))
                                     map[g] = oss;

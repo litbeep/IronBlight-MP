@@ -1,4 +1,4 @@
-# Sync audit (2026-12-21, game v1.08, protocol /28; gap 2 fixed in /29, generator power on a rejoin in /30, gap 1 in /31, gap 3 in /32, gap 4 in /33, gap 5 in /35, gap 6 in /36, gap 7 in /37, gap 8 in /39, endings in /40)
+# Sync audit (2026-12-21, game v1.08, protocol /28; gap 2 fixed in /29, generator power on a rejoin in /30, gap 1 in /31, gap 3 in /32, gap 4 in /33, gap 5 in /35, gap 6 in /36, gap 7 in /37, gap 8 in /39, endings in /40, punch card in /42)
 
 What the game keeps as state, compared with what the mod sends. Evidence: **bench** = seen on two instances,
 **code** = read from the mod and the decompiled game, not yet run. Object counts come from the bench `census` command
@@ -35,12 +35,14 @@ What the game keeps as state, compared with what the mod sends. Evidence: **benc
 - **FIXED in /40** (sync-gotchas "Playtime and the ending"). **Endings** - bench. The cures are shared since /33, but the playtime that also picks the ending was each player's own: different endings near a cut-off, and always
   the speedrun one for a client that rejoined in the Epilogue with a restarted game.
 - **FIXED in /41** (sync-gotchas "Pressure puzzle"). **Pressure puzzle**: every valve turn was sent (since /29), but each side ran its own gauge and hold timer, and a turn that crossed a reset locked the puzzle up for both (bench).
+- **FIXED in /42** (sync-gotchas "Punch card puzzle"). **Punch card puzzle** - bench. After one reset the teammate's machine was dead until a reload, a rejoin lost the machine's progress, and a
+  Screwdriver with the card's guid led to two cards.
 
 ## Fine as local
 Area streaming (`TriggerObjectActivator`, 1007 in Prasnova), tutorial hints, thunder flicker, rats and crows.
 
 ## Not covered by this audit
-Punch Card flow, soldiers against the client, the host closing the game, the Steam path, 3+ players.
+Soldiers against the client, the host closing the game, the Steam path, 3+ players.
 
 ## Tools
 - `aitest.ps1 host census`: stateful objects in the current scene. `aitest.ps1 host symdump path=<file>`: every game method

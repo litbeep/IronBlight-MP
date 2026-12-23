@@ -57,7 +57,10 @@ namespace IronBlightMP.Sync
         private static float _nextTick;
         private const float TickInterval = 0.1f;   // 10 Hz: the owned-set snapshot allocates; aim lasts far longer
 
-        private static readonly HashSet<string> _removed = new HashSet<string>();
+        private static readonly HashSet<(string, byte, int)> _removed = new HashSet<(string, byte, int)>();
+
+        internal static bool IsPunchCard(byte kind, int value) =>
+            kind == KindTool && value == (int)PuzzleKey.KeyType.PunchCard;
 
         // ---- shared pool state (the host's own owned set is the pool) ----
         private const int MaxCount = 99;
@@ -369,19 +372,37 @@ namespace IronBlightMP.Sync
             _hasCand = true;
         }
 
+        private static bool TryGetItem(InteractionObject io, out byte kind, out int value)
+        {
+            kind = 0;
+            value = 0;
+            if (io == null) return false;
+
+            switch (io.objectType)
+            {
+                case InteractionObject.ObjectType.Key:
+                    kind = KindDoorKey;
+                    value = (int)io.doorKey;
+                    return true;
+                case InteractionObject.ObjectType.puzzleKey:
+                    kind = KindTool;
+                    value = (int)io.puzzleKeyType;
+                    return true;
+                case InteractionObject.ObjectType.casette:
+                    kind = KindCassette;
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
         private static Candidate? AimedItem()
         {
             var inter = Interaction.instance;
             var go = inter != null ? inter.interactGO : null;
             if (go == null) return null;
             var io = go.GetComponent<InteractionObject>() ?? go.GetComponentInParent<InteractionObject>();
-            if (io == null) return null;
-
-            byte kind; int value;
-            if (io.objectType == InteractionObject.ObjectType.Key) { kind = 1; value = (int)io.doorKey; }
-            else if (io.objectType == InteractionObject.ObjectType.puzzleKey) { kind = 2; value = (int)io.puzzleKeyType; }
-            else if (io.objectType == InteractionObject.ObjectType.casette) { kind = KindCassette; value = 0; }
-            else return null;
+            if (!TryGetItem(io, out byte kind, out int value)) return null;
 
             string guid = LootSync.GuidOf(io.gameObject);
             if (string.IsNullOrEmpty(guid)) return null;
@@ -510,7 +531,7 @@ namespace IronBlightMP.Sync
                 var c = pressed ? _pressed.Value : _cand;
                 _pressed = null;
                 _hasCand = false;
-                _removed.Add(c.Guid);
+                if (!IsPunchCard(kind, value)) _removed.Add((c.Guid, kind, value));
                 if (Linked) CoopNet.SendKeyItemPickup(c.Guid, c.Kind, c.Value, c.Name);
                 _names[(kind, value)] = c.Name;
                 MelonLogger.Msg($"[keyitem] local pickup '{c.Name}' kind={c.Kind} value={c.Value} guid={c.Guid} -> {(Linked ? "broadcast" : "not shared (teammate in another campaign's world)")}");
@@ -1356,7 +1377,8 @@ namespace IronBlightMP.Sync
         public static void ApplyRemote(int srcKey, string guid, byte kind, int value, string name)
         {
             if (Disabled) return;
-            if (string.IsNullOrEmpty(guid) || !_removed.Add(guid))
+            bool card = IsPunchCard(kind, value);
+            if (string.IsNullOrEmpty(guid) || (!card && !_removed.Add((guid, kind, value))))
             {
                 // Repeat packet (or a pickup we already handled): ignore entirely.
                 return;
@@ -1364,7 +1386,12 @@ namespace IronBlightMP.Sync
 
             string shown = name;
             _announced[(kind, value)] = UnityEngine.Time.time;
-            InteractionObject io = LootSync.FindInteractionCopy(guid);
+            InteractionObject io = card && !PunchCardSync.MayHideCard() ? null : LootSync.FindCopy(guid, oss =>
+            {
+                var copy = LootSync.InteractionOf(oss);
+                return TryGetItem(copy, out byte copyKind, out int copyValue) && copyKind == kind && copyValue == value
+                    ? copy : null;
+            });
             if (io != null)
             {
                 try

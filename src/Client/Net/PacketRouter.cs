@@ -221,7 +221,8 @@ namespace IronBlightMP.Net
                         if (isHost) Sync.BreakableSync.ApplyRemote(guid, worldKind, state, peerId, replay: false);
                         break;
                     }
-                    if (worldKind == Sync.WorldSync.Kind.SwitchReq || worldKind == Sync.WorldSync.Kind.MiscReq)
+                    if (worldKind == Sync.WorldSync.Kind.SwitchReq || worldKind == Sync.WorldSync.Kind.MiscReq
+                        || worldKind == Sync.WorldSync.Kind.PunchTaken)
                     {
                         if (isHost) Sync.WorldSync.HandleRequest(peerId, guid, kind);
                         break;
@@ -230,7 +231,7 @@ namespace IronBlightMP.Net
                         || (worldKind >= Sync.WorldSync.Kind.SwitchOwn && worldKind <= Sync.WorldSync.Kind.MiscSet)
                         || worldKind == Sync.WorldSync.Kind.TriggerSet || worldKind == Sync.WorldSync.Kind.TriggerRun
                         || worldKind == Sync.WorldSync.Kind.BreakHit || worldKind == Sync.WorldSync.Kind.BreakSet
-                        || worldKind == Sync.WorldSync.Kind.Pressure)) break;
+                        || worldKind == Sync.WorldSync.Kind.Pressure || worldKind == Sync.WorldSync.Kind.PunchCard)) break;
                     if (isHost)
                     {   // a client's change: part of the host world now, but not when it comes from another campaign's world
                         if (Sync.SaveSync.CampaignMatch) Sync.ChangeLog.RecordWorld(guid, kind, state, false);

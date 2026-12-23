@@ -116,7 +116,9 @@ namespace IronBlightMP.Sync
             return asleep;
         }
 
-        internal static InteractionObject FindInteractionCopy(string guid) => FindCopy(guid, oss =>
-            oss.GetComponent<InteractionObject>() ?? oss.GetComponentInChildren<InteractionObject>(true));
+        internal static InteractionObject InteractionOf(ObjectStateSave oss) =>
+            oss.GetComponent<InteractionObject>() ?? oss.GetComponentInChildren<InteractionObject>(true);
+
+        internal static InteractionObject FindInteractionCopy(string guid) => FindCopy(guid, InteractionOf);
     }
 }

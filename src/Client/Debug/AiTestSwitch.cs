@@ -108,6 +108,13 @@ namespace IronBlightMP.Debugging
             return new Dictionary<string, object> { ["locks"] = PressureSync.Bench(pressure, hold) };
         }
 
+        private static Dictionary<string, object> CmdPunchCard(Args args)
+        {
+            if (args.Bool("pickup", false))
+                Net.CoopNet.SendKeyItemPickup(PunchCardSync.CardGuid, 2, (int)PuzzleKey.KeyType.PunchCard, "Punch Card");
+            return new Dictionary<string, object> { ["locks"] = PunchCardSync.Bench() };
+        }
+
         private static Dictionary<string, object> CmdPress(Args args)
         {
             string key = args.ReqStr("key");

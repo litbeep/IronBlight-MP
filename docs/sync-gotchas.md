@@ -309,6 +309,19 @@ Consolidated 2026-12-18 from older per-subsystem notes.
 - **A `Solved` during a load is ignored** until the world has settled: the save restore would undo the effects but leave `hasSolved` set.
 - Not covered: solved by a client alone while the host is in another level; two attempts within one rejoin replay are put right only by the 5 s message.
 
+### Punch card puzzle (`Sync/PunchCardSync.cs`, `Kind.PunchCard`, `Kind.PunchTaken`; key /42, kill-switch `IBMP_NO_PUNCHCARD_SYNC=1`, set it on both sides, each machine is then local)
+- One in the game: Prasnova 050921a0 (`PasscodePuzzleLock`), door lock 96343448. Digit buttons and "Reset Interaction" are puzzle switches with `maxStates` 0. Neither digits nor the "right code" flag are saved.
+- **The host sends the machine's state, not presses**: digits, flag, reset button, card graphic, on every change and every 5 s. The client plays the difference (silently after a load or in a
+  replay), so a lost, late or repeated message does no harm. Before /42 the reset press waited in `_presses` for a button that never woke on the other side and blocked every later digit.
+- **The game turns the reset button on only for the player who takes the card.** The client reports that (`PunchTaken`). Do not derive it from `KeyItemPickup`: the game adds no second card
+  to a bag that still holds one, so no pickup message goes out.
+- 5 digits + reset button on = card taken, off = card still lying there. A digit during the reset slide cancels the game's own clean-up and would leave the button on: the host finishes it.
+- **All cards look alike** (prefab guid 365d780c, and a Prasnova Screwdriver has the same one). `KeyItemSync` compares guid + kind + value, a card pickup is never logged for the replay, and a
+  pickup message hides a card only while the state says "taken" (`MayHideCard`), else a late one would hide the next card.
+- `Player.isPasscodeCorrect` is one flag for the last finished card, on every machine. As in the game: a new wrong code spoils a right card somebody still holds, and a save load clears the flag.
+- Never call `InputDigit(int)` from our code (value param): run the button that calls it.
+- Not covered: machine used by a client alone while the host is in another level; both taking the card in the same instant (both get one); the wrong card shown in the door slot for 2 s.
+
 ### Scripted event triggers (`Sync/TriggerSync.cs`, `Kind.Trigger`; key /31, kill-switch `IBMP_NO_TRIGGER_SYNC=1`)
 - `NPCEventTrigger.OnTriggerEnter` starts one coroutine per entry (sound, wait 0-120 s, one action). Whoever walks in runs the game's own code;
   the teammate gets `Trigger` and runs only the SHARED entries from a small scheduler (their copy may be inactive). Shared = `objectActivate`
@@ -417,8 +430,7 @@ Consolidated 2026-12-18 from older per-subsystem notes.
   Electric Door (PunchCard), Board Socket (CircuitBoard), Pressure Control (PumpGauge), Workshop Alley Door, Connector
   Door. Verified 2026-12-20 with real locks: contested press on the Locked Door (client granted, host refused, unlocked on
   both, pool 0 both), host alone on the Board Socket, client alone on the Workshop Alley Door; 0 errors. The Electric Door
-  ate an unpunched Punch Card without unlocking (host-run = untouched original; it has `punchCardObject` /
-  `failurePasswordLines`, so the card likely has to be punched at the "Punch Card Puzzle" machine first). Pressure Control
+  eats a Punch Card with the wrong code (see "Punch card puzzle"). Pressure Control
   was not reachable by `tp`+`lookat` from 1.5 m offsets.
 - **Cassette tapes (Cassette Saves) share the pool as kind 3** (value 0, count = `Player.cassetteCount`, a plain int at
   +64; field writes + `Player.UpdateCassettes()` for the visuals, never `AddCassette`/`UseCassette`). IDA of
