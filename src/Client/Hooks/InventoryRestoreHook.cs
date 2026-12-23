@@ -16,6 +16,7 @@ namespace IronBlightMP.Hooks
             try { Sync.LootZoneSync.OnWorldRestored(); }
             catch (System.Exception e) { MelonLogger.Warning("[lootzone] world restore threw: " + e.Message); }
             Sync.DropSync.OnWorldRestored();
+            Sync.SaveSync.OnWorldRestored(__instance);
         }
     }
 }

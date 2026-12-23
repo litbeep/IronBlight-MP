@@ -95,6 +95,17 @@ start it is still 0, so a save made in the Epilogue always loads into the speedr
 
 In co-op we leave this as it is; both players see the same ending.
 
+## 4. An item taken right after loading a save comes back
+
+**Status:** not reported. Found 2026-12-23 on v1.08 in the code and seen on two instances with our mod (3 of 5 items taken right after a load were back for the player who took them); not reproduced in a game without our mod.
+
+`SaveSystem.LoadObjectState` does not switch an object on that the save lists as active: it starts `DelayedSetActive`, which waits 1 second and then calls `SetActive(true)` without looking at the object again. An item picked up
+in that second is in the inventory and lies in the world again.
+
+**Suggested fix:** call `SetActive(true)` at once, as is already done for `false`, or skip the call if the object was picked up meanwhile.
+
+In co-op the loading screen now stays until that second is over, so it cannot happen there. If the game fixes it, `SaveSync.WorldUp` can go back to the shorter wait.
+
 ## Also known
 - **A New Campaign started without closing the game keeps the old playtime** (`MainMenu.OnNewGame` never resets `totalPlayTimeSeconds`; seen in the code only). It counts towards the ending.
 - **A swapped melee weapon takes over the new one's durability** (v1.08, two of our instances with the drop sync off, 2026-12-22): a spade with 12 swapped for one with 3 lies on the ground with 3. Not checked without the mod.

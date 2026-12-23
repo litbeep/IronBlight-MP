@@ -974,6 +974,12 @@ at their doll. Kill-switch `IBMP_NO_INVENTORY_SYNC=1`.
     save, also one right after a plain level change, would hold an empty bag.
   - Bench: `python .review/slow-test.py <case...>`; `freeze ms=` stalls the client's main thread in its load.
 
+- **A load is over when the game's restore is, not when the scene is up.** `Player.Start` waits 0.5 s, then `SaveSystem.LoadGame` restores everything in one frame, except that
+  `LoadObjectState` switches objects saved as "on" back on through `DelayedSetActive`, 1 s later (all game time; "off" and positions apply at once). What anybody takes in
+  that second comes back, for the taker too (`docs/game-bugs.md`, 4). The round used to end about 0.5 s after the restore, so an item taken right after a load, or by the host
+  during a rejoin, was there twice. `SaveSync.WorldUp` now holds "host ready" and `LoadReady` until that step has run (`InventoryRestoreHook` marks the restore; 10 s of
+  game time without one = go on). Costs about 0.6 s of black screen. Everything we hide or switch on a loaded world has to come after it: the change log and later live
+  packets do, because they follow `LoadReady`. Tests: `python .review/slow-test.py quick rush`.
 - **Co-op save isolation (whole session, host AND client).** While `CoopSession.Active` every save path getter is
   redirected: `SaveSystem.saveDirectory`, `saveIndexPath`, `modifiersSavePath`, `gameModeSavePath`, `tutorialSavePath`,
   `GetSlotPath`, `ResolveSavePath`, and `FogOfWarManager.DefaultSavePath` (map fog, `FOW<scene>`, 1 MB per scene; it is

@@ -58,11 +58,36 @@ namespace IronBlightMP.Sync
         private const float LoadTimeout = 45f;     // overall per-round safety net
         private const float SceneTimeout = 180f;   // client: limit for its own scene load (the host stops waiting earlier)
         private const float SettleSeconds = 1f;    // after scene init, before saying Ready
+        private const float RestoreSeconds = 1f;   // game time from the save restore to the objects it switches on (SaveSystem.DelayedSetActive)
+        private const float RestoreWait = 10f;     // game time after scene init: no restore seen, go on without it
         private const float BlobWaitSeconds = 10f;
 
         private static float Now => Time.realtimeSinceStartup;
         private static void Log(string m) => MelonLogger.Msg("[save-sync] " + m);
         private static void Warn(string m) => MelonLogger.Warning("[save-sync] " + m);
+
+        // ================= the game's own restore =================
+        private static int _restoredPlayer; private static float _restoredAt, _sceneUpAt;   // game time, like the game's own waits
+
+        /// <summary>End of SaveSystem.LoadGame (InventoryRestoreHook).</summary>
+        internal static void OnWorldRestored(Player player)
+        {
+            if (player == null) return;
+            _restoredPlayer = player.GetInstanceID(); _restoredAt = Time.time;
+        }
+
+        /// <summary>The loaded scene is ready to play in. The game switches every saved object on again a second after its restore:
+        /// whatever anybody takes before that comes back, for the taker too.</summary>
+        private static bool WorldUp(float sceneAt)
+        {
+            var p = Player.instance;
+            if (sceneAt <= 0f || Now - sceneAt < SettleSeconds || p == null) return false;
+            float lastFrame = Time.time - Time.deltaTime;   // coroutines run after our tick: the game's must have run a frame ago
+            if (p.GetInstanceID() == _restoredPlayer) return lastFrame > _restoredAt + RestoreSeconds;
+            if (lastFrame < _sceneUpAt + RestoreWait) return false;
+            Warn($"no save restore seen in {RestoreWait:0} s - going on without it");
+            return true;
+        }
 
         // ================= shared state =================
         private static bool _localLoading;      // this machine is inside a coordinated load (overlay up)
@@ -1152,7 +1177,7 @@ namespace IronBlightMP.Sync
                     break;
                 }
                 case CStage.WaitScene:
-                    if (_cSceneAt > 0f && Now - _cSceneAt >= SettleSeconds && Player.instance != null)
+                    if (WorldUp(_cSceneAt))
                     {
                         _clientCampaign = _cCampaign;   // the world we now stand in
                         LiveBag.OnWorldCommitted(_cWorld);
@@ -1199,6 +1224,7 @@ namespace IronBlightMP.Sync
         public static void OnSceneInitialized(string scene)
         {
             if (Disabled) return;
+            _sceneUpAt = Time.time;
             // Level restores read the inventory from MainMenu.slotToLoad; -1 = the latest save (OnContinue(true) sets it
             // too). Left at 0 every level change would restore the stale slot 0.
             try { if (CoopNet.IsRunning && MainMenu.instance != null) MainMenu.instance.slotToLoad = -1; }
@@ -1776,7 +1802,7 @@ namespace IronBlightMP.Sync
             SelfTestTick();
             if (_hActive)
             {
-                if (_hAwaitScene && _hSceneAt > 0f && now - _hSceneAt >= SettleSeconds && Player.instance != null)
+                if (_hAwaitScene && WorldUp(_hSceneAt))
                 {
                     _hAwaitScene = false; _hHostReady = true;
                     Log($"host ready for round #{_hId}");
