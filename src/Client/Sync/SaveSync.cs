@@ -80,6 +80,12 @@ namespace IronBlightMP.Sync
         /// <summary>The load round of the world we stand in. A client can still act in the old one between LoadBegin and the new scene.</summary>
         internal static int WorldRound => CoopNet.IsHost ? _hId : _cStage is CStage.Capture or CStage.WaitBlob || (_cStage == CStage.WaitScene && _cSceneAt == 0f) ? _cOldId : _cId;
         internal static bool IsStaleClientWorld(int world) => CoopNet.IsHost && world < _hReloadId;
+        /// <summary>Host: the round that last replaced our world. A catch-up raises the round but keeps the world.</summary>
+        internal static int HostWorld => _hReloadId;
+        /// <summary>Client: the host stands in a newer world than we do (our part of its reload failed or is still to come).
+        /// Do not compare for equal rounds: after a failed catch-up ours stays lower for good, in the same world.</summary>
+        internal static bool IsBehindHostWorld(int hostWorld) => WorldRound < hostWorld;
+        internal static bool DebugFailStage;   // bench: the next client load fails before it leaves the old world
 
         /// <summary>A client profile capture (SaveGame + copy) is in flight.</summary>
         public static bool CaptureBusy => _capStage != 0;
@@ -976,7 +982,9 @@ namespace IronBlightMP.Sync
             if (id != _cId || _cStage == CStage.Idle) { Log($"LoadRelease #{id} (no matching local round) ignored"); return; }
             Log($"LoadRelease #{id} - unfreezing");
             ElevatorSync.OnLoadReleased();
+            bool sameWorld = !_cContinued;
             ForgetWorldIfMidLoad("released before our scene was committed");
+            if (sameWorld) _cId = _cOldId;   // the host gave up on us before we left the old world
             _cStage = CStage.Idle;
             EndLoading("release");
         }
@@ -1062,7 +1070,8 @@ namespace IronBlightMP.Sync
                 {
                     if (_blobs.TryGetValue(_cHash, out var data))
                     {
-                        if (!MergeAndStage(data, _cHash)) { ClientAbort("merge failed", true); return; }
+                        bool fail = DebugFailStage; DebugFailStage = false;
+                        if (fail || !MergeAndStage(data, _cHash)) { ClientAbort("merge failed", true); return; }
                         _cStage = CStage.WaitScene; _cAwaitScene = true; _cSceneAt = 0f;
                         _frozen = true;
                         Log($"calling OnContinue(true) on the merged co-op save");

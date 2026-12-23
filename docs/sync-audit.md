@@ -40,7 +40,7 @@ Same evidence labels as above.
    and are not in `NPCManager.npcs`, the two lists `EnemySync` reads. On the host they patrol, on the client they stand frozen at their start position.
    A client's shot at one stays local (`HandleTakeDamage`: no guid, so it is applied to the client's copy only) - code. `TankZombie` patrols, hunts and flees
    from `TankZombie.player`, which is always the local player, so the host's tanks ignore the client - code. Needs a fixed id for each tank and a target choice for `TankZombie`.
-10. **Enemy groups switched on by plain area triggers (`TriggerObjectActivator`)** - bench. Dormitory only, 4 triggers' groups with 18 enemies: "NPC Wave - Before Exiting Building" (2),
+10. **FIXED in /44** (sync-gotchas "Enemy groups from area triggers"). **Enemy groups switched on by plain area triggers (`TriggerObjectActivator`)** - bench. Dormitory only, 4 triggers' groups with 18 enemies: "NPC Wave - Before Exiting Building" (2),
     "NPC Wave - Car Battery And Gate Key" (4), "NPC Wave" (12, from "Room Zombies" and "Tank"; not run). If the client enters first, the group exists only there:
     client 27 enemies, host 21. Those enemies stand still, do not attack and take no damage until the host walks through the same trigger. The first audit filed all of these triggers under
     area streaming. The other targets in the three levels are map pictures, sounds and scenery and can stay local.
@@ -60,7 +60,7 @@ Decide: the explored map (`FogOfWarManager`) is each player's own. Not checked: 
   Screwdriver with the card's guid led to two cards.
 
 ## Fine as local
-Area streaming (`TriggerObjectActivator`, 1007 in Prasnova; the enemy groups in Dormitory are gap 10), tutorial hints, thunder flicker, rats and crows.
+Area streaming (`TriggerObjectActivator`, 1007 in Prasnova; the enemy groups in Dormitory were gap 10), tutorial hints, thunder flicker, rats and crows.
 
 ## Not covered by this audit
 Soldiers against the client, the host closing the game, the Steam path, 3+ players.

@@ -50,7 +50,7 @@ namespace IronBlightMP.Sync
         {
             var w = new NetDataWriter();
             w.Put((byte)PacketType.TankEvent);
-            w.Put(SaveSync.WorldRound);
+            w.Put(SaveSync.HostWorld);
             w.Put(kind);
             w.Put(pos.x); w.Put(pos.y); w.Put(pos.z);
             return w;
@@ -105,7 +105,7 @@ namespace IronBlightMP.Sync
             byte kind = r.GetByte();
             if (kind == GroupState)
             {
-                if (round != SaveSync.WorldRound || EnemySync.Alone || r.AvailableBytes < 13) return;
+                if (SaveSync.IsBehindHostWorld(round) || EnemySync.Alone || r.AvailableBytes < 13) return;
                 r.SkipBytes(12);
                 _hostOnAt = r.GetByte() == 1 ? Time.realtimeSinceStartup : 0f;
                 return;
@@ -117,7 +117,7 @@ namespace IronBlightMP.Sync
             bool applied = false;
             try
             {
-                if (round != SaveSync.WorldRound || EnemySync.Alone || SceneSync.LoadingLocally || r.AvailableBytes < 12) return;
+                if (SaveSync.IsBehindHostWorld(round) || EnemySync.Alone || SceneSync.LoadingLocally || r.AvailableBytes < 12) return;
                 var pos = new Vector3(r.GetFloat(), r.GetFloat(), r.GetFloat());
                 if (!Finite(pos)) return;
                 if (sound)

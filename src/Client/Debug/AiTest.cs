@@ -214,6 +214,8 @@ namespace IronBlightMP.Debugging
             ("bikeride", "bikeride [v=-1..1] [h=-1..1] [speed=N]  (pedal and steer input, held until changed)", CmdBikeRide),
             ("chasespeed", "chasespeed  (host: speed of every living enemy as the game gets it, and with the rider flag off and on)", CmdChaseSpeed),
             ("tanks", "tanks [bias=1]  (tank state and sync counters; bias checks input restoration)", CmdTanks),
+            ("failload", "failload  (client: the next coordinated load fails before it leaves the old world)", a => { SaveSync.DebugFailStage = true; return new Dictionary<string, object> { ["armed"] = true }; }),
+            ("enemygroups", "enemygroups  (enemy group activation and sync counters)", CmdEnemyGroups),
             ("pickuppkt", "pickuppkt guid=<id> [round=N]  (send an ItemPickup packet)", CmdPickupPacket),
             ("myhp", "myhp [v=N]  (set this player's health directly)", CmdMyHp),
             ("bagforget", "bagforget item=<name>  (remove an item from the bag without dropping it)", CmdBagForget),

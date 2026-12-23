@@ -1025,7 +1025,8 @@ namespace IronBlightMP.Sync
             if (sp != null)
             {
                 NPC npc = sp.npcInstance;
-                if (npc == null && spawnIfNeeded)
+                // While a level loads, the mirrors still are the old world's: they would put its enemies into the new one, for good.
+                if (npc == null && spawnIfNeeded && !SceneSync.LoadingLocally && !SaveSync.LoadInFlight)
                 {
                     try { npc = sp.SpawnNPC(); }
                     catch (System.Exception e) { MelonLogger.Warning("[enemy] client mirrored spawn threw: " + e.Message); return null; }

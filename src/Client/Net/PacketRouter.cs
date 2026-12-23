@@ -625,6 +625,7 @@ namespace IronBlightMP.Net
                 case PacketType.BikeRequest: if (isHost) Sync.BikeSync.OnRequest(reader, peerId); break;
                 case PacketType.BikeState: if (!isHost) Sync.BikeSync.OnState(reader); break;
                 case PacketType.TankEvent: if (!isHost) Sync.TankSync.OnEvent(reader); break;
+                case PacketType.EnemyGroups: Sync.EnemyGroupSync.OnPacket(reader, peerId, isHost); break;
                 case PacketType.LoadDeny:
                 {
                     string why = reader.GetString();

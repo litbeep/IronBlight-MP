@@ -530,6 +530,8 @@ Consolidated 2026-12-18 from older per-subsystem notes.
 - Every inventory drop ends in `ItemSpawnManager.SpawnItemInventoryDrop`, which makes the item ~0.3 s later in a closure. The detour sits on that closure (`DisplayClass24_0`, no params): the item, its guid and its ammo exist right
   after it ran. The game saves and loads these items by itself.
 - Records (guid, prefab, scene, place, ammo, taken) live for the session and are sent again after a catch-up load; a real load clears them, because the save holds what it knows. A drop waits until its level is loaded.
+- **Compare rounds with "older than", not "equal".** A catch-up raises the round but the host keeps its world, and after a failed catch-up the client's round stays lower for good in the same world. Client to host:
+  send `WorldRound`, check `IsStaleClientWorld`. Host to client: send `HostWorld` (its last reload), check `IsBehindHostWorld`. A release that comes before the client left its old world puts the old round back.
 - **`SaveSync.WorldRound` on a client is the OLD round until its new scene is up.** The client can still act in the old world after `LoadBegin`; a pickup stamped with the new round would hide the item the save just restored.
   `ItemPickup` carries the round since /37 and the host ignores an old one.
 - An empty gun: `TryAddItem` writes the magazine only when ammo > 0, so the taker's last magazine of that gun type came back. `LootSync.ClearEmptyDropAmmo` sets it to 0.
@@ -608,6 +610,13 @@ Consolidated 2026-12-18 from older per-subsystem notes.
 - Roar, suspense sounds and the slow-down of `Flee` are sent as events; each player is slowed only within 60 m. The client works out the alert music from its mirrors.
 - The lift-bottom trigger does not switch the group off while both players are in the level (`Withheld`, see event triggers).
 - Not covered: a tank killed by a client that was alone in the level stays dead there until the next load.
+
+### Enemy groups from area triggers (`Sync/EnemyGroupSync.cs`, `EnemyGroups` = 77; key /44, kill-switch `IBMP_NO_ENEMYGROUP_SYNC=1`, set it on both sides)
+- Dormitory only: 6 `TriggerObjectActivator` switch on "NPC Wave", "NPC Wave - Before Exiting Building", its child "NPC_Goon_c: 2c" and "NPC Wave - Car Battery And Gate Key" (18 enemies), next to rain and map
+  pictures that stay each player's own. They ran only for the player who walks in; the spawners then made enemies that only the client had.
+- State, not events, and no game hook: the host sends the list of groups that are on (on a change and every 2 s), the client switches them on and asks for one that is on here and missing in the list. Nothing is ever switched off.
+- A group counts only if no area trigger switches it off again; otherwise it would be area streaming. "On" means `activeInHierarchy`: the child is `activeSelf` under its sleeping parent.
+- Nothing is switched on while a level loads (`ChangeLog.WorldSettled`): `LoadGame` destroys active enemies, see "Tank zombies".
 
 ### Pickup absorb (`Sync/PickupAbsorb.cs`)
 - Vanilla: a picked-up world item flies to the player over a fixed ~0.35 s, ease-in-out, ending at a point ~1.2-1.4 m
@@ -1049,6 +1058,10 @@ at their doll. Kill-switch `IBMP_NO_INVENTORY_SYNC=1`.
 - Damage message: `PlayerDamage` = amount, targetPeer, **sickness (float), flags (byte, bit0 = die at sickness >= 1.0 like a finished bite)** (protocol key /7, trailing fields read guarded). The client clamps `currentSicknessPercent` to 0..1 and only when `isSicknessMode` (the game zeroes it otherwise). Vanilla's fast punch does not clamp and never kills; the proxy clamps and does not kill. Bench: sickness 0.95 + bite -> client downed with sickness 1.0.
 - Damage routing: `SanityHooks.HandleIncomingDamage` no longer forwards host damage to the client (the old "any alert enemy targeting the client" scan hit the host's own bites). Sources and how they reach the client now: enemy melee = `MeleeProxy`; enemy projectiles = `NPCProjectile` prefixes (`StandInProjectile`); friendly fire = `CombatSync`. NOT covered (gaps): poison enemy, and `TakeDamage` callers on the unidentified 5AA600 one-liner / UnityEvent hooks.
 - Gotchas hit while building: `Object.name` on a destroyed NPC throws (cache the name; wrap per-attack ticks); the own bone colliders (layer 6) sit in `obstacleMask`; a goon that has not walked (spawned/teleported next to the target) may never start its attack (pre-existing); a goon seemingly "losing `IsAlert` mid-bite" was the bench: `mel.ps1`/`calm id=` at the end of a run called `NPC.GetCalm` (a native-detour probe showed every drop 30 ms after such a call). Natural calm (`NPC.Update`) needs `forgetTimer` > forget+25 s without sight, only for variants 0/1/4/9/10, so nothing to fix.
+
+## Mirror spawns during a load — `EnemySync.ResolveNpc`
+- The new level is live about 50 ms before `OnSceneWasInitialized` clears the mirrors. In that gap the old world's mirrors were resolved against the new spawners and spawned enemies the host does not have
+  (after going back to an earlier save; they stood still and took no damage). No mirror spawn while a load runs.
 
 ## Enemy health / alert / target mirroring (`NpcTransform` tail, key `ironblight-mp/7`)
 - `NpcTransform` ends with health (float, NaN = unknown), flags byte (bit0 alert) and target player (sbyte: -1 none, 0 host, >=1 assigned client id). Reads are guarded; a missing field changes nothing.
