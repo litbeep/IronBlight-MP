@@ -255,6 +255,7 @@ public class ModEntry : MelonMod
         Hooks.DropDetours.TryInstall();
         Hooks.BikeDetours.TryInstall();   // native detour on BicycleMovement.HopOnBike (bike ownership)
         Hooks.BikeChaseDetours.TryInstall(); // native detour on NPC.GetAgentSpeed (speed-up against a rider, per target)
+        Hooks.TankDetours.TryInstall();
         EnemySync.UpdateMirrors();  // client: interpolate mirrored enemies
         Sync.ReviveSystem.Tick();   // hold-to-revive a downed teammate
         Sync.DownedState.Tick();    // both-down: fade + reload last autosave
@@ -368,6 +369,7 @@ public class ModEntry : MelonMod
         Sync.UnlockSync.OnSceneInitialized();
         Sync.LocalShadowSync.Clear(); // drop the local shadow body; it respawns in the new scene
         Sync.MeleeProxy.ClearAll("scene change");
+        Sync.TankSync.Clear();
         Sync.EnemySync.Clear();    // drop stale enemy mirrors; they re-resolve from incoming state
         Sync.DownedState.ResetOnSceneLoad(); // clear downed/game-over state (reloaded save is fresh)
         Sync.WorldSync.NotifySceneLoaded(); // start the "ignore load-restore" grace window

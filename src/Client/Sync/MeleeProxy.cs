@@ -268,20 +268,23 @@ namespace IronBlightMP.Sync
         private struct Stall { public float Last; public float Since; }
         private static readonly Dictionary<int, Stall> _stall = new Dictionary<int, Stall>();
         private static readonly List<NPC> _all = new List<NPC>();
+        private static readonly List<NPC> _tankNpcs = new List<NPC>();
         private static readonly HashSet<int> _seen = new HashSet<int>();
 
-        // Same enemies HostRetargetTick covers: spawners (incl. inactive) and mgr.npcs, once each.
+        // Same enemies HostRetargetTick covers, once each.
         private static void AllEnemies(List<NPC> into)
         {
             into.Clear(); _seen.Clear();
             var mgr = NPCManager.instance;
-            if (mgr == null) return;
-            var sp = mgr.npcSpawnersWithInactive ?? mgr.npcSpawners;
+            var sp = mgr != null ? mgr.npcSpawnersWithInactive ?? mgr.npcSpawners : null;
             if (sp != null)
                 for (int i = 0; i < sp.Count; i++) { var n = sp[i]?.npcInstance; if (n != null && _seen.Add(n.GetInstanceID())) into.Add(n); }
-            var l = mgr.npcs;
+            var l = mgr != null ? mgr.npcs : null;
             if (l != null)
                 for (int i = 0; i < l.Count; i++) { var n = l[i]; if (n != null && _seen.Add(n.GetInstanceID())) into.Add(n); }
+            TankSync.ActiveNpcs(_tankNpcs);
+            foreach (var n in _tankNpcs)
+                if (n != null && _seen.Add(n.GetInstanceID())) into.Add(n);
         }
 
         private static bool FallbackEligible(NPC n, int id, out Spec s, out Transform tgt, out float d)

@@ -891,6 +891,18 @@ namespace IronBlightMP.Sync
             return false;
         }
 
+        internal static bool AnyTeammateSprintingNear(Vector3 pos, float rangeSq)
+        {
+            if (ReviveSystem.RemoteDowned) return false;
+            const byte sprinting = StanceSprint | StanceMoving;
+            foreach (var a in _avatars.Values)
+            {
+                if (a.Go == null || !a.Go.activeInHierarchy || (a.Stance & sprinting) != sprinting) continue;
+                if ((a.Go.transform.position - pos).sqrMagnitude <= rangeSq) return true;
+            }
+            return false;
+        }
+
         public static void PopulatePlayerTargets(List<Transform> targets)
         {
             targets.Clear();
@@ -1379,6 +1391,7 @@ namespace IronBlightMP.Sync
         }
 
         private static readonly HashSet<int> _auditedNpcs = new HashSet<int>();
+        private static readonly List<NPC> _tankNpcs = new List<NPC>();
         private static float _nextMaskAudit;
 
         /// <summary>Error (once per enemy) if any enemy's sight mask contains the doll's hit layer, which would make the
@@ -1390,16 +1403,18 @@ namespace IronBlightMP.Sync
             {
                 if (!CoopNet.IsHost || Time.time < _nextMaskAudit) return;
                 var mgr = NPCManager.instance;
-                if (mgr == null) return;
+                TankSync.ActiveNpcs(_tankNpcs);
+                if (mgr == null && _tankNpcs.Count == 0) return;
                 _nextMaskAudit = Time.time + 5f;
                 int layer = HitLayer;
                 if (layer == GetVisualLayer()) return; // fallback layer, already reported
-                var spawners = mgr.npcSpawnersWithInactive ?? mgr.npcSpawners;
+                var spawners = mgr != null ? mgr.npcSpawnersWithInactive ?? mgr.npcSpawners : null;
                 if (spawners != null)
                     for (int i = 0; i < spawners.Count; i++) { var s = spawners[i]; if (s != null) AuditNpc(s.npcInstance, layer); }
-                var list = mgr.npcs;
+                var list = mgr != null ? mgr.npcs : null;
                 if (list != null)
                     for (int i = 0; i < list.Count; i++) AuditNpc(list[i], layer);
+                foreach (var npc in _tankNpcs) AuditNpc(npc, layer);
             }
             catch (Exception e) { MelonLogger.Warning("[sync] enemy mask audit failed: " + e.Message); }
         }

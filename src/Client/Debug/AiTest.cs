@@ -213,6 +213,7 @@ namespace IronBlightMP.Debugging
             ("bikeoff", "bikeoff  (get off through the game's own HopOffBike; get on with take id=<bike guid>)", CmdBikeOff),
             ("bikeride", "bikeride [v=-1..1] [h=-1..1] [speed=N]  (pedal and steer input, held until changed)", CmdBikeRide),
             ("chasespeed", "chasespeed  (host: speed of every living enemy as the game gets it, and with the rider flag off and on)", CmdChaseSpeed),
+            ("tanks", "tanks [bias=1]  (tank state and sync counters; bias checks input restoration)", CmdTanks),
             ("pickuppkt", "pickuppkt guid=<id> [round=N]  (send an ItemPickup packet)", CmdPickupPacket),
             ("myhp", "myhp [v=N]  (set this player's health directly)", CmdMyHp),
             ("bagforget", "bagforget item=<name>  (remove an item from the bag without dropping it)", CmdBagForget),
@@ -495,7 +496,7 @@ namespace IronBlightMP.Debugging
                 string g = EnemySync.GetSpawnerGuid(npc.spawner);
                 if (!string.IsNullOrEmpty(g)) return g;
             }
-            return "iid:" + npc.GetInstanceID();
+            return TankSync.GuidOf(npc) ?? "iid:" + npc.GetInstanceID();
         }
 
         private static string DescribeTarget(Transform t)
@@ -509,26 +510,30 @@ namespace IronBlightMP.Debugging
             return "other:" + (t.name ?? "");
         }
 
+        private static readonly List<NPC> _tankNpcs = new List<NPC>();
+
         private static void EnumerateNpcs(List<NPC> dst)
         {
             dst.Clear();
             _seenIds.Clear();
             var mgr = NPCManager.instance;
-            if (mgr == null) return;
-            var spawners = mgr.npcSpawnersWithInactive ?? mgr.npcSpawners;
+            var spawners = mgr != null ? mgr.npcSpawnersWithInactive ?? mgr.npcSpawners : null;
             if (spawners != null)
                 for (int i = 0; i < spawners.Count; i++)
                 {
                     var n = spawners[i] != null ? spawners[i].npcInstance : null;
                     if (n != null && _seenIds.Add(n.GetInstanceID())) dst.Add(n);
                 }
-            var list = mgr.npcs;
+            var list = mgr != null ? mgr.npcs : null;
             if (list != null)
                 for (int i = 0; i < list.Count; i++)
                 {
                     var n = list[i];
                     if (n != null && _seenIds.Add(n.GetInstanceID())) dst.Add(n);
                 }
+            TankSync.ActiveNpcs(_tankNpcs);
+            foreach (var n in _tankNpcs)
+                if (n != null && _seenIds.Add(n.GetInstanceID())) dst.Add(n);
         }
 
         private static void EnumerateSpawners(List<NPCSpawner> dst)

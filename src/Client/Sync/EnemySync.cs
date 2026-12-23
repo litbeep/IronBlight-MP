@@ -35,6 +35,7 @@ namespace IronBlightMP.Sync
         {
             public string Guid;
             public NPC Npc;
+            public bool IsTank;
             public readonly SampleBuffer Buf = new SampleBuffer();
             public readonly AnimMirror Anim = new AnimMirror();
             // Host-authoritative state (latest batch). NaN / -1 / -2 = unknown: change nothing.
@@ -121,7 +122,7 @@ namespace IronBlightMP.Sync
 
         private static readonly Dictionary<int, string> _standaloneGuidCache = new Dictionary<int, string>();
 
-        /// <summary>GUID for any NPC: its spawner's, else (wave / standalone NPCs, no spawner) its ObjectStateSave GUID.
+        /// <summary>GUID for any NPC: its spawner's, a scene tank's own GUID, or its ObjectStateSave GUID.
         /// kind: 0 spawner NPC, 1 standalone.</summary>
         public static string GetNpcGuid(NPC npc, out byte kind)
         {
@@ -131,6 +132,8 @@ namespace IronBlightMP.Sync
             {
                 if (npc.spawner != null) return GetSpawnerGuid(npc.spawner);
                 kind = 1;
+                string tankGuid = TankSync.GuidOf(npc);
+                if (tankGuid != null) return tankGuid;
                 int id = npc.GetInstanceID();
                 if (_standaloneGuidCache.TryGetValue(id, out var g)) return g;
                 var oss = npc.GetComponent<ObjectStateSave>() ?? npc.GetComponentInParent<ObjectStateSave>();
@@ -146,6 +149,7 @@ namespace IronBlightMP.Sync
 
         private static readonly HashSet<int> _sentThisTick = new HashSet<int>();
         private static readonly HashSet<string> _guidsThisTick = new HashSet<string>();
+        private static readonly List<NPC> _tankNpcs = new List<NPC>();
 
         public static void HostTick()
         {
@@ -158,14 +162,16 @@ namespace IronBlightMP.Sync
             PlayerSync.AuditEnemyMasks();
 
             var mgr = NPCManager.instance;
-            if (mgr == null) return;
+            TankSync.ActiveNpcs(_tankNpcs);
+            TankSync.HostTick();
+            if (mgr == null && _tankNpcs.Count == 0) return;
 
             _sentThisTick.Clear(); _guidsThisTick.Clear();
             EnemyHost.BeginTick();
             try
             {
                 // 1. Spawners list (catches both initial and dynamically spawned enemies)
-                var spawners = mgr.npcSpawnersWithInactive ?? mgr.npcSpawners;
+                var spawners = mgr != null ? mgr.npcSpawnersWithInactive ?? mgr.npcSpawners : null;
                 if (spawners != null)
                 {
                     for (int i = 0; i < spawners.Count; i++)
@@ -185,7 +191,7 @@ namespace IronBlightMP.Sync
                 }
 
                 // 2. npcs list (non-spawner / standalone NPCs, and any NPC whose spawner list entry is missing)
-                var list = mgr.npcs;
+                var list = mgr != null ? mgr.npcs : null;
                 if (list != null)
                 {
                     for (int i = 0; i < list.Count; i++)
@@ -195,11 +201,26 @@ namespace IronBlightMP.Sync
                         try
                         {
                             string guid = GetNpcGuid(npc, out byte kind);
+                            if (TankSync.IsTankGuid(guid) && !npc.gameObject.activeInHierarchy) continue;
                             if (string.IsNullOrEmpty(guid) || !_guidsThisTick.Add(guid)) continue;
+                            _sentThisTick.Add(npc.GetInstanceID());
                             EnemyHost.Add(npc, guid, kind, npc.GetIsDead() ? -1 : TargetPlayerId(npc));
                         }
                         catch (System.Exception e) { MelonLogger.Warning("[enemy] snapshot of one enemy threw: " + e.Message); }
                     }
+                }
+
+                // 3. Scene tanks can be absent from both manager lists.
+                foreach (var npc in _tankNpcs)
+                {
+                    if (npc == null || !_sentThisTick.Add(npc.GetInstanceID())) continue;
+                    try
+                    {
+                        string guid = GetNpcGuid(npc, out byte kind);
+                        if (string.IsNullOrEmpty(guid) || !_guidsThisTick.Add(guid)) continue;
+                        EnemyHost.Add(npc, guid, kind, npc.GetIsDead() ? -1 : TargetPlayerId(npc));
+                    }
+                    catch (System.Exception e) { MelonLogger.Warning("[enemy] snapshot of one enemy threw: " + e.Message); }
                 }
             }
             finally { EnemyHost.EndTick(); }
@@ -287,7 +308,7 @@ namespace IronBlightMP.Sync
             m.Final = m.DieIssued = m.Applied = m.Executed = m.Held = false;
             m.Health = float.NaN; m.Alert = -1; m.Target = -2; m.ResolveTries = 0; m.NextResolve = 0;
             m.Buf.Clear(); m.Anim.Clear(); m.StateMs = 0;
-            if (fresh != null) { m.Npc = fresh; _byNpc[fresh.GetInstanceID()] = m; }
+            if (fresh != null) BindMirror(m, fresh);
             MelonLogger.Msg($"[enemy] {m.Guid}: respawned on the host");
         }
 
@@ -421,7 +442,13 @@ namespace IronBlightMP.Sync
         public static void UpdateMirrors()
         {
             if (!CoopNet.IsClient) return;
-            if (Alone) { _wasApart = true; ReleaseMirrors(); return; } // alone in a scene: our own enemies run their own AI
+            if (Alone)
+            {
+                TankSync.ClearAlertMusic();
+                _wasApart = true;
+                ReleaseMirrors();
+                return; // our own enemies run their own AI
+            }
             if (_wasApart)
             {
                 _wasApart = false;
@@ -434,11 +461,18 @@ namespace IronBlightMP.Sync
             if (_needRoster && CoopNet.HasPeer) { _needRoster = false; RequestRoster(); }
             bool valid = EnemyTimeline.Valid;
             double R = valid ? EnemyTimeline.RenderHostMs(now) : 0;
+            GameObject tankMusic = null;
+            bool tankAlert = false;
             foreach (var m in _mirrors.Values)
             {
                 try
                 {
                     if (!m.Final) UpdateOne(m, now, R, valid);
+                    if (m.IsTank && !m.DieIssued && m.Npc != null && m.Npc.gameObject.activeInHierarchy && !m.Npc.GetIsDead())
+                    {
+                        if (tankMusic == null) tankMusic = m.Npc.alertMusic;
+                        tankAlert |= m.Npc.IsAlert;
+                    }
                     if (m.Loot == null) continue;
                     if (m.Npc != null)
                     {
@@ -453,6 +487,14 @@ namespace IronBlightMP.Sync
                 }
                 catch (System.Exception e) { MelonLogger.Warning("[enemy] mirror update threw: " + e.Message); }
             }
+            TankSync.UpdateAlertMusic(tankMusic, tankAlert);
+        }
+
+        private static void BindMirror(Mirror m, NPC npc)
+        {
+            m.Npc = npc;
+            m.IsTank = !TankSync.Disabled && (TankSync.IsTankGuid(m.Guid) || npc.GetComponent<TankZombie>() != null);
+            _byNpc[npc.GetInstanceID()] = m;
         }
 
         private static readonly List<int> _gone = new List<int>();
@@ -472,18 +514,28 @@ namespace IronBlightMP.Sync
                 bool hostAlive = m.Death == null;
                 if (hostAlive && m.Buf.S.Count == 0) return;
                 m.NextResolve = now + 500.0;
-                m.Npc = ResolveNpc(m.Guid, hostAlive);
-                if (m.Npc == null)
+                var resolved = ResolveNpc(m.Guid, hostAlive);
+                if (resolved == null)
                 {
                     // dead on the host and no local copy (yet): the level may still be spawning it. Give up after ~2 min.
                     if (m.Death != null && ++m.ResolveTries > 240) m.Final = true;
                     return;
                 }
                 PruneDestroyed();
-                _byNpc[m.Npc.GetInstanceID()] = m;
+                BindMirror(m, resolved);
             }
             var npc = m.Npc;
             if (npc == null) { m.Npc = null; return; }   // destroyed under us
+
+            if (TankSync.IsTankGuid(m.Guid))
+            {
+                if (!npc.gameObject.activeInHierarchy)
+                {
+                    TankSync.Wake(npc);
+                    return;
+                }
+                if (TankSync.WokeThisFrame) return;
+            }
 
             if (m.Applied)
             {
@@ -578,6 +630,7 @@ namespace IronBlightMP.Sync
                     npc.Die((ev.Flags & 1) != 0, (ev.Flags & 2) != 0, (ev.Flags & 4) != 0);
                 }
             }
+            catch (System.Exception) when (DiedWithoutSpawner(npc)) { }
             catch (System.Exception e) { LogDieFailure(m.Guid, npc, e); }
             finally { _forcedClip.Remove(inst); }
             ForceClip(npc, ev.Clip);
@@ -686,6 +739,13 @@ namespace IronBlightMP.Sync
             }
             catch (System.Exception e) { MelonLogger.Warning("[enemy] corpse pose threw: " + e.Message); }
             if (m.NextLoot == 0) ApplyLoot(m, npc);
+        }
+
+        // The game's Die() ends by writing to the enemy's spawner and throws for one placed in the level (the tanks).
+        // Everything else has run by then, so a dead one without a spawner is no failure.
+        private static bool DiedWithoutSpawner(NPC npc)
+        {
+            try { return npc != null && npc.spawner == null && npc.GetIsDead(); } catch { return false; }
         }
 
         // Diagnostics only: nothing here retries, resets state or hides the enemy. Every read is guarded so
@@ -827,6 +887,8 @@ namespace IronBlightMP.Sync
             _needRoster = true; _lastRosterReq = 0;
             EnemyTimeline.Reset();
             EnemyHost.Clear();
+            TankSync.ClearAlertMusic();
+            _tankNpcs.Clear();
             AnimWire.Clear();
             NpcRangeTrigger.ClearCaches();
         }
@@ -886,6 +948,7 @@ namespace IronBlightMP.Sync
             if (npc == null) npc = ResolveNpc(guid, false);
             if (npc == null || npc.GetIsDead()) return;
             try { npc.TakeDamage(amount); }
+            catch (System.Exception) when (DiedWithoutSpawner(npc)) { }
             catch (System.Exception e) { MelonLogger.Warning("[enemy] host apply damage threw: " + e.Message); }
         }
 
@@ -924,6 +987,17 @@ namespace IronBlightMP.Sync
         internal static NPC FindStandalone(string guid)
         {
             if (string.IsNullOrEmpty(guid)) return null;
+            if (TankSync.IsTankGuid(guid))
+            {
+                var npc = TankSync.Find(guid);
+                if (npc == null) return null;
+                if (!npc.gameObject.activeInHierarchy)
+                {
+                    if (CoopNet.IsClient && !Alone) TankSync.Wake(npc);
+                    return null;
+                }
+                return TankSync.WokeThisFrame ? null : npc;
+            }
             if (_standaloneByGuid.TryGetValue(guid, out var cached) && cached != null) return cached;
             double now = HostClock.NowD;
             if (now < _nextStandaloneScan) return null;
@@ -1000,6 +1074,8 @@ namespace IronBlightMP.Sync
     internal static class NPC_Update_Patch
     {
         private static readonly List<Transform> _playerTargets = new List<Transform>();
+        private static readonly List<NPC> _tankNpcs = new List<NPC>();
+        private static readonly HashSet<int> _tankIds = new HashSet<int>();
 
         private static bool Prefix(NPC __instance)
         {
@@ -1052,7 +1128,7 @@ namespace IronBlightMP.Sync
                         {
                             try
                             {
-                                if (__instance.CanSeeTarget(best.position, false, false))
+                                if (__instance.CanSeeTarget(best.position, false, false) && TankSync.MayAlert(__instance))
                                 {
                                     __instance.GetAlert(true, false, false);
                                     MelonLogger.Msg($"[enemy-ai] NPC {__instance.name} alerted by target {best.name} at {dist:F1}m");
@@ -1079,20 +1155,32 @@ namespace IronBlightMP.Sync
         {
             if (!CoopNet.IsHost || Debugging.AiTest.AiPaused) return;
             var mgr = NPCManager.instance;
-            if (mgr == null) return;
+            TankSync.ActiveNpcs(_tankNpcs);
+            _tankIds.Clear();
+            foreach (var npc in _tankNpcs)
+                if (npc != null) _tankIds.Add(npc.GetInstanceID());
 
-            var spawners = mgr.npcSpawnersWithInactive ?? mgr.npcSpawners;
+            var spawners = mgr != null ? mgr.npcSpawnersWithInactive ?? mgr.npcSpawners : null;
             if (spawners != null)
                 for (int i = 0; i < spawners.Count; i++)
                 {
                     var s = spawners[i];
-                    if (s != null && s.npcInstance != null) RetargetAndFire(s.npcInstance);
+                    if (s == null || s.npcInstance == null) continue;
+                    var npc = s.npcInstance;
+                    if (_tankIds.Count == 0 || !_tankIds.Contains(npc.GetInstanceID())) RetargetAndFire(npc);
                 }
 
-            var list = mgr.npcs;
+            var list = mgr != null ? mgr.npcs : null;
             if (list != null)
                 for (int i = 0; i < list.Count; i++)
-                    if (list[i] != null) RetargetAndFire(list[i]);
+                {
+                    var npc = list[i];
+                    if (npc == null) continue;
+                    if (_tankIds.Count == 0 || !_tankIds.Contains(npc.GetInstanceID())) RetargetAndFire(npc);
+                }
+
+            foreach (var npc in _tankNpcs)
+                RetargetAndFire(npc);
         }
 
         private static void RetargetAndFire(NPC __instance)

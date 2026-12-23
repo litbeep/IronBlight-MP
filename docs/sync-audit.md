@@ -31,6 +31,27 @@ What the game keeps as state, compared with what the mod sends. Evidence: **benc
    and soldiers (2 of 3 corpses differed), and both players could take it. The audit had missed the enemy loot.
 8. **FIXED in /39** (sync-gotchas "Bicycles"). **Bicycles** - bench. 4 in Prasnova. The rider was not shown on a bike and the bike did not move for the teammate.
 
+## Second audit (2026-12-22, protocol /42)
+
+Compared every game script placed in Dormitory, Prasnova and Epilogue, plus the direct callers of the methods that change state, with the mod's hooks.
+Same evidence labels as above.
+
+9. **FIXED in /43** (sync-gotchas "Tank zombies"). **The two tank zombies in Prasnova (apartments, `NPC_Tank_1/2`)** - bench. Not synced at all. They are the only enemies placed in a level without a spawner; they have no save guid
+   and are not in `NPCManager.npcs`, the two lists `EnemySync` reads. On the host they patrol, on the client they stand frozen at their start position.
+   A client's shot at one stays local (`HandleTakeDamage`: no guid, so it is applied to the client's copy only) - code. `TankZombie` patrols, hunts and flees
+   from `TankZombie.player`, which is always the local player, so the host's tanks ignore the client - code. Needs a fixed id for each tank and a target choice for `TankZombie`.
+10. **Enemy groups switched on by plain area triggers (`TriggerObjectActivator`)** - bench. Dormitory only, 4 triggers' groups with 18 enemies: "NPC Wave - Before Exiting Building" (2),
+    "NPC Wave - Car Battery And Gate Key" (4), "NPC Wave" (12, from "Room Zombies" and "Tank"; not run). If the client enters first, the group exists only there:
+    client 27 enemies, host 21. Those enemies stand still, do not attack and take no damage until the host walks through the same trigger. The first audit filed all of these triggers under
+    area streaming. The other targets in the three levels are map pictures, sounds and scenery and can stay local.
+11. **Enemies do not hear the client** - bench for gunshots, code for the rest. `Distraction.CreateDistraction` runs only on the machine of the player who makes the noise, and the client's enemies have no AI.
+    Same shot, 12 m behind the same enemy, free line: sound meter 19.5 for the host, 0 for the client. Also: footsteps and landing (`PlayerMovement.HeadBob`, `FixedUpdate`)
+    and the noisy objects (`InteractionObject.isDistracting`: 126 in Prasnova, 10 in Dormitory). Send position, range and the flags to the host and call the original there (value params: native pointer).
+12. **The teammate is silent apart from gunshots, bullet impacts and the bicycle** - code. No footsteps, landing, reload, melee swing, kick, healing, coughing or hurt sounds.
+13. **Kicks and healing are not shown on the teammate** - code. The body model has a Kick layer, but no packet carries the kick. Damage and stagger of a kick do reach the host.
+
+Decide: the explored map (`FogOfWarManager`) is each player's own. Not checked: whether the stand-in rustles the 347 bushes (`MultiTagSFXTrigger`) on the other machine.
+
 ## Decide, then maybe sync
 - **FIXED in /40** (sync-gotchas "Playtime and the ending"). **Endings** - bench. The cures are shared since /33, but the playtime that also picks the ending was each player's own: different endings near a cut-off, and always
   the speedrun one for a client that rejoined in the Epilogue with a restarted game.
@@ -39,7 +60,7 @@ What the game keeps as state, compared with what the mod sends. Evidence: **benc
   Screwdriver with the card's guid led to two cards.
 
 ## Fine as local
-Area streaming (`TriggerObjectActivator`, 1007 in Prasnova), tutorial hints, thunder flicker, rats and crows.
+Area streaming (`TriggerObjectActivator`, 1007 in Prasnova; the enemy groups in Dormitory are gap 10), tutorial hints, thunder flicker, rats and crows.
 
 ## Not covered by this audit
 Soldiers against the client, the host closing the game, the Steam path, 3+ players.

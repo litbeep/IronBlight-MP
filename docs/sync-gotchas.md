@@ -594,6 +594,21 @@ Consolidated 2026-12-18 from older per-subsystem notes.
 - Bench trap: a freshly spawned enemy moves to a start point of its own in its first frame, so `spawn at=` needs a `place` about 1 s later.
 - Bench: `bikes [tree=1]`, `take id=<bike guid>` (get on), `bikeride v= h= speed=`, `bikeoff`. Get off is refused above speed 2.
 
+### Tank zombies (`Sync/TankSync.cs`, `Hooks/TankDetours.cs`, `TankEvent` = 76; key /43, kill-switch `IBMP_NO_TANK_SYNC=1`, set it on both sides)
+- `NPC_Tank_1/2` in the Prasnova apartments are the only enemies placed in a level: no spawner, no own save guid (the lookup in the parents would find the group's), not in `NPCManager.npcs`.
+  Guid `tank:1` / `tank:2` from the name. Every place that walks the enemy lists also takes `TankSync.ActiveNpcs` (`HostTick`, `HostRetargetTick`, `MeleeProxy`, mask audit, bench).
+- **`NPC.Die` destroys the `TankZombie`**, so a corpse cannot be found by that component again: the registry keeps the NPC and its guid until the next scene.
+  `Die` then throws for any enemy without a spawner (its last lines write to the spawner). Everything else has run by then: `DiedWithoutSpawner` swallows it.
+- **`SaveSystem.LoadGame` destroys every active enemy of the fresh scene** before it restores the saved ones. Waking the group before that lost both tanks on the client for good.
+  `Wake` waits for the grace window and the end of the load.
+- **Mirrors and corpse records outlive the group.** The host says once a second whether the group is on; the client wakes its copies only on a message from well after it saw them off.
+- `TankZombie.player` is the local player for good (set in `Start`). A prefix on `Update` sets it to the nearest standing player (`TargetFor`); the client's `Update` runs only when alone.
+- Noise: `UpdateBias` reads the local player's sprint and kick only. The detour writes "somebody near runs" (60 m) into those fields for the call and restores them. A teammate's kick is not heard (gap 13).
+- Our own `GetAlert` must not hit a tank that flees or whose partner is alert (`MayAlert`): the game cancels it again and switches the shared alert music off, every frame.
+- Roar, suspense sounds and the slow-down of `Flee` are sent as events; each player is slowed only within 60 m. The client works out the alert music from its mirrors.
+- The lift-bottom trigger does not switch the group off while both players are in the level (`Withheld`, see event triggers).
+- Not covered: a tank killed by a client that was alone in the level stays dead there until the next load.
+
 ### Pickup absorb (`Sync/PickupAbsorb.cs`)
 - Vanilla: a picked-up world item flies to the player over a fixed ~0.35 s, ease-in-out, ending at a point ~1.2-1.4 m
   behind / below the camera, no scale change, then `SetActive(false)`. Measured with the bench: `track id=<guid>`, then
