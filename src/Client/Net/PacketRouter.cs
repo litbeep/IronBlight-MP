@@ -93,6 +93,7 @@ namespace IronBlightMP.Net
                     Sync.SaveSync.SendCampaign(); // before the join push: the client gates its live sync on this
                     Sync.SceneSync.OnConnected(peerId);
                     Sync.DifficultySync.HostSend();   // host: push difficulty/modifiers before catch-up LoadBegin
+                    Sync.PlaytimeSync.HostSend();
                     Sync.SaveSync.HostOnPeerJoined(); // host: push our save + pull the client into our world
                     break;
                 }
@@ -251,6 +252,7 @@ namespace IronBlightMP.Net
                 case PacketType.NpcStagger: Sync.EnemySync.OnStaggerRequest(reader); break;
                 case PacketType.Gib: Sync.GibSync.OnPacket(reader, peerId, isHost); break;
                 case PacketType.Difficulty: Sync.DifficultySync.OnPacket(reader, isHost); break;
+                case PacketType.PlayTime: Sync.PlaytimeSync.OnPacket(reader, isHost); break;
                 case PacketType.ReturnToLobby: if (!isHost) CoopSession.OnReturnToLobby(); break;
                 case PacketType.DebugSpawnRequest:
                 {

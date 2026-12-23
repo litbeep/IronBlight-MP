@@ -131,6 +131,7 @@ namespace IronBlightMP.Sync
             // first and reports the same scene doesn't make us start a second load of it.
             _loadingInto = scene; _loadingSince = UnityEngine.Time.realtimeSinceStartup;
             _lastLocalLoadAt = _loadingSince;
+            if (IsGameplayScene(scene)) PlaytimeSync.OnLevelLoadStart(scene);   // before the announcement below
             if (!IsGameplayScene(scene)) return;
             if (SaveSync.Loading) return;            // a coordinated save-load has its own protocol (LoadBegin)
             if (_following) return;                  // we're the follower: don't echo the leader's load back

@@ -464,8 +464,23 @@ Consolidated 2026-12-18 from older per-subsystem notes.
 - **Save merge**: `playerAttachments` / `obtainedCureNames` come from the host's save, not the client's profile. Exception: the exact profile of that save from an older build (no `_unlocks` stamp) adds its own once.
 - Rejoin: `_taken` (guids since the host's scene load) is added to every replay, never logged. `ChangeLog.Apply` now also hides copies in streamed-out areas.
 - **Ending**: the epilogue reads the cures from the save FILE. `Hooks/CureDetours.cs` (native, `GetObtainedCuresFromSave`) adds the live shared list, so a file that missed the last cure does not matter. Do not call
-  `MultipleEndingObjectManager.ActivateObjects` again: it ends in `NPCManager.SpawnNPCS()`. The ending also depends on playtime, not compared here.
+  `MultipleEndingObjectManager.ActivateObjects` again: it ends in `NPCManager.SpawnNPCS()`. The playtime that also picks the ending: next section.
 - Not covered: a pickup while the players are in different levels leaves the copy in the other one; a cure that arrives after the epilogue started does not change the ending.
+
+### Playtime and the ending (`Sync/PlaytimeSync.cs`, `Hooks/EndingDetours.cs`, `PlayTime` = 75; key /40, kill-switch `IBMP_NO_PLAYTIME_SYNC=1`, set it on both sides)
+- Game: `ActivateObjects` (from `Start` in the Epilogue) picks the ending from `SaveSystem.totalPlayTimeSeconds` and the cures: < 8100 s speedrun, < 14400 mercy (+ cure / half cure), < 19800 zombified, or the cure one with all
+  cures, else too late. With all cures the 14400 cut-off changes nothing: test at 8100 and 19800.
+- **`LoadGame` sets the playtime one yield after `Player.Start`, so after the ending is picked.** A load straight into the Epilogue uses what the process had before: 0 in a fresh game. A client that rejoined there with a
+  restarted game got the speedrun ending while the host showed another one.
+- The host's time counts. It is taken when the host starts to load a level (`SceneSync.OnLocalLevelLoadStart`, hit by every kind of load) and sent before the load announcement, on the handshake and before every LoadBegin. The detour puts
+  it in place for the one call only.
+- If it arrives too late, or names another scene, the client picks with its own live playtime, which the 5 s sync keeps within about half a second of the host's. A reload clears the old time before its LoadBegin, so a previous pick in
+  the same scene is never reused.
+- During a catch-up load the campaign is not committed yet when the scene starts: accept the host's time while `SaveSync.Loading`, not only with `CampaignMatch`.
+- The live playtime is sent every 5 s and corrects the client (also read by the end-of-game achievement check, 7200 s), but only while its saves go to the co-op folder.
+- The host's own pick stays the original game's, except that the ~1 s it spends loading does not count. That includes its bug on a fresh Continue in the Epilogue (`game-bugs.md`, 3). Both players then see the same ending.
+- Bench: `playtime [v=N]`, `endingcures`. Verified 2026-12-22 on two local instances: host-led and client-led change on both sides of a cut-off, rejoin with a restarted client, reload in the Epilogue (also across a cut-off), 3 s of delay, switch off (endings differ).
+  Not tested: Steam, 3+ players, the ending played through.
 
 ### Random loot zones (`Sync/LootZoneSync.cs`, `LootZoneRoll` = 68, `LootZoneState` = 69; key /35, kill-switch `IBMP_NO_LOOTZONE_SYNC=1`, set it on both sides)
 - Decision (2026-12-22): each `ItemSpawnTrigger` fires once per campaign for both players together, remembered through saves, reloads and level changes. Both see the same items; whoever grabs one takes it.

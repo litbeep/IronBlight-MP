@@ -1,4 +1,4 @@
-# Sync audit (2026-12-21, game v1.08, protocol /28; gap 2 fixed in /29, generator power on a rejoin in /30, gap 1 in /31, gap 3 in /32, gap 4 in /33, gap 5 in /35, gap 6 in /36, gap 7 in /37, gap 8 in /39)
+# Sync audit (2026-12-21, game v1.08, protocol /28; gap 2 fixed in /29, generator power on a rejoin in /30, gap 1 in /31, gap 3 in /32, gap 4 in /33, gap 5 in /35, gap 6 in /36, gap 7 in /37, gap 8 in /39, endings in /40)
 
 What the game keeps as state, compared with what the mod sends. Evidence: **bench** = seen on two instances,
 **code** = read from the mod and the decompiled game, not yet run. Object counts come from the bench `census` command
@@ -32,7 +32,8 @@ What the game keeps as state, compared with what the mod sends. Evidence: **benc
 8. **FIXED in /39** (sync-gotchas "Bicycles"). **Bicycles** - bench. 4 in Prasnova. The rider was not shown on a bike and the bike did not move for the teammate.
 
 ## Decide, then maybe sync
-- **Endings**: the cures are shared since /33. The playtime that also picks the ending is still each player's own (code, not compared).
+- **FIXED in /40** (sync-gotchas "Playtime and the ending"). **Endings** - bench. The cures are shared since /33, but the playtime that also picks the ending was each player's own: different endings near a cut-off, and always
+  the speedrun one for a client that rejoined in the Epilogue with a restarted game.
 - **Pressure puzzle**: every valve turn is sent (since /29), but each side runs its own gauge and hold timer (code).
 
 ## Fine as local

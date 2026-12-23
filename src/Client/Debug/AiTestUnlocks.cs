@@ -48,6 +48,12 @@ namespace IronBlightMP.Debugging
             return new Dictionary<string, object> { ["ending"] = Names(ending), ["file"] = Names(file), ["shown"] = shown };
         }
 
+        private static Dictionary<string, object> CmdPlaytime(Args args)
+        {
+            if (args.TryFloat("v", out float v)) SaveSystem.totalPlayTimeSeconds = v;
+            return PlaytimeSync.Bench();
+        }
+
         /// <summary>Switch the parent of a world copy on or off on this machine, as area streaming does.</summary>
         private static Dictionary<string, object> CmdUnlockWake(Args args)
         {

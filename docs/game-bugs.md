@@ -84,7 +84,19 @@ leaves lying there is therefore gone after a load, and its zone does not fire ag
 
 In co-op our sync does exactly that, because both players need the same ID for an item. This part is not a removable workaround: the sync depends on it.
 
+## 3. Continue in the Epilogue right after starting the game gives the speedrun ending
+
+**Status:** not reported. Found 2026-12-22 on v1.08 in the code and seen on our host instance with the mod; not reproduced in a game without our mod.
+
+`MultipleEndingObjectManager.Start` picks the ending from `SaveSystem.totalPlayTimeSeconds`, but `SaveSystem.LoadGame` fills that value from the save only later (`Player._LoadWithDelay`, one yield after `Player.Start`). After a fresh
+start it is still 0, so a save made in the Epilogue always loads into the speedrun ending. Seen: save with about 20000 s ("too late"), game restarted, Continue: picked with 0 s, speedrun objects on.
+
+**Suggested fix:** read the playtime from the save before the ending is picked, as `GetObtainedCuresFromSave` already does for the cures.
+
+In co-op we leave this as it is; both players see the same ending.
+
 ## Also known
+- **A New Campaign started without closing the game keeps the old playtime** (`MainMenu.OnNewGame` never resets `totalPlayTimeSeconds`; seen in the code only). It counts towards the ending.
 - **A swapped melee weapon takes over the new one's durability** (v1.08, two of our instances with the drop sync off, 2026-12-22): a spade with 12 swapped for one with 3 lies on the ground with 3. Not checked without the mod.
 - **Swapping a melee weapon before any weapon was drawn throws** in `InventoryUI.DropMelee` (no `GunHandler` yet): the bag gets the new durability, the item stays on the ground. Not checked without the mod.
 - **An empty gun picked up again keeps the magazine it last had** (`TryAddItem` only writes ammo above 0; seen in the code). Fixed in co-op, because it gave the teammate free ammo.

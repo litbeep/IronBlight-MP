@@ -262,8 +262,10 @@ public class ModEntry : MelonMod
         Hooks.MenuDetours.TryInstall(); // native detour: MainMenu.OnMainMenu (quit-to-menu -> lobby return)
         Hooks.CassetteDetours.TryInstall(); // native detour: Player.UseCassette (tape-recorder save -> host save)
         Hooks.CureDetours.TryInstall();    // native detour: share live cure ownership with the ending
+        Hooks.EndingDetours.TryInstall();  // native detour: MultipleEndingObjectManager.ActivateObjects (one playtime for the ending)
         Sync.SaveSync.Tick();       // co-op save mirroring + coordinated load state machine
         Sync.DifficultySync.Tick(); // host: 1 Hz diff/mod broadcast; client: mirror files + enforce Player flags
+        Sync.PlaytimeSync.Tick();   // host: 5 s playtime broadcast
         UI.MainMenuButton.Tick();
         UI.LobbyMenu.Tick();
         Sync.GunHandler_TryShoot_Sync.LocalShotTick();  // detect local shots by polling shotCount (was a TryShoot postfix)

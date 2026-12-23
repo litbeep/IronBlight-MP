@@ -5,7 +5,7 @@ namespace IronBlightMP.Net
     {
         /// <summary>Connection key — clients must present this to be accepted (also a coarse
         /// version gate: bump it on breaking protocol changes so mismatched builds bounce).</summary>
-        public const string Key = "ironblight-mp/39";
+        public const string Key = "ironblight-mp/40";
 
         /// <summary>Default listen/connect port for direct LiteNetLib connections.</summary>
         public const int DefaultPort = 47600;
@@ -92,5 +92,6 @@ namespace IronBlightMP.Net
         NpcLoot = 72,         // host → clients, reliable: epoch, enemy count, then enemy GUIDs and active loot entries
         BikeRequest = 73,       // client to host, reliable: world round, action, color, position, rotation (Sync/BikeSync.cs)
         BikeState = 74,         // host to clients, reliable: count, then color, rider player id (-1 none), position, rotation
+        PlayTime = 75,          // host -> client, reliable: live playtime (-1 not in gameplay), ending scene ("" none), ending time (Sync/PlaytimeSync.cs)
     }
 }

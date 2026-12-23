@@ -1472,6 +1472,8 @@ namespace IronBlightMP.Sync
         private static void SendLoadBegin(int id, string hash, string scene, bool catchUp)
         {
             DifficultySync.HostSend();
+            if (!catchUp) PlaytimeSync.ForgetEnding(); // the host's own load start, right after this, sets and sends the new one
+            PlaytimeSync.HostSend();
             var w = new NetDataWriter(); w.Put((byte)PacketType.LoadBegin); w.Put(id); w.Put(hash); w.Put(scene); w.Put(catchUp); w.Put(_hWorldId ?? "");
             CoopNet.SendReliable(w);
         }

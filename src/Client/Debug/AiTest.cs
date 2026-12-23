@@ -222,6 +222,7 @@ namespace IronBlightMP.Debugging
             ("unlockwake", "unlockwake id=<guid> on=0|1  (switch the parent of that attachment or cure off or on, as streaming does)", CmdUnlockWake),
             ("endingcures", "endingcures  (the cures the ending would read now, what the save file alone holds, and the ending objects that are on)", CmdEndingCures),
             ("unlockgive", "unlockgive kind=1|2 value=<int or enum name>  (grant an attachment or cure locally)", CmdUnlockGive),
+            ("playtime", "playtime [v=N]  (set this player's own playtime, then the agreed ending time and the last ending pick)", CmdPlaytime),
             ("changelog", "changelog  (host: logged changes since the last save; client: last replay result)", a => IronBlightMP.Sync.ChangeLog.Bench()),
             ("visuals", "visuals  (host: recorded decal/impact/gib-decal packets by kind; all: active DecalProjectors; client: last replay result)", a => IronBlightMP.Sync.VisualHistory.Bench()),
             ("debris", "debris  (scan of casings/magazines in the scene by kind; client: last snapshot apply result)", a => IronBlightMP.Sync.DebrisSnapshot.Bench()),
