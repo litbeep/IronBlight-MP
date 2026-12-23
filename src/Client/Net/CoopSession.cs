@@ -146,7 +146,7 @@ namespace IronBlightMP.Net
                 {
                     float waited = Now - _returnAt;
                     bool settled = !SaveSync.LoadInFlight && !SaveSync.CaptureBusy;
-                    if ((waited >= 1.5f && settled) || waited >= 8f)
+                    if ((waited >= 1.5f && settled) || (waited >= 8f && !SaveSync.SceneLoadRunning))
                     {
                         _returnAt = -1f;
                         CoopMessages.Push("The host returned to the lobby");

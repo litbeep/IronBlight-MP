@@ -87,8 +87,18 @@ namespace IronBlightMP.Sync
             if (_away || _world == null || !CoopNet.HasPeer) return false;
             if (!duringLoad && SaveSync.LocalLoading) return false;
             if (string.IsNullOrEmpty(SceneSync.LocalScene) || SceneSync.LocalScene == "MainMenu") return false;
-            var p = Player.instance;
-            return p != null && p.GetInstanceID() == _restoredPlayer;   // empty until this Player's restore
+            return BagRestored;
+        }
+
+        /// <summary>The game has filled this Player's bag. A save taken before that would hold an empty one.</summary>
+        internal static bool BagRestored
+        {
+            get
+            {
+                if (!Active) return true;
+                var p = Player.instance;
+                return p != null && p.GetInstanceID() == _restoredPlayer;
+            }
         }
 
         private static void Record()

@@ -56,6 +56,7 @@ namespace IronBlightMP.Sync
 
         private const int ChunkSize = 32 * 1024;
         private const float LoadTimeout = 45f;     // overall per-round safety net
+        private const float SceneTimeout = 180f;   // client: limit for its own scene load (the host stops waiting earlier)
         private const float SettleSeconds = 1f;    // after scene init, before saying Ready
         private const float BlobWaitSeconds = 10f;
 
@@ -77,6 +78,8 @@ namespace IronBlightMP.Sync
         public static bool Loading => _localLoading || _hActive;
         /// <summary>THIS machine's world is being replaced (false on a host while a client catches up).</summary>
         internal static bool LocalLoading => _localLoading;
+        /// <summary>Client: a coordinated scene load is running and must not be cut short (ends by SceneTimeout).</summary>
+        internal static bool SceneLoadRunning => _cStage == CStage.WaitScene;
         /// <summary>The load round of the world we stand in. A client can still act in the old one between LoadBegin and the new scene.</summary>
         internal static int WorldRound => CoopNet.IsHost ? _hId : _cStage is CStage.Capture or CStage.WaitBlob || (_cStage == CStage.WaitScene && _cSceneAt == 0f) ? _cOldId : _cId;
         internal static bool IsStaleClientWorld(int world) => CoopNet.IsHost && world < _hReloadId;
@@ -424,6 +427,7 @@ namespace IronBlightMP.Sync
             catch (Exception e) { Warn("stamping the last save threw: " + e.Message); }
             _hActive = false; _joinPending = false; _pullAfterNewGame = false; _mirrorPending = false;
             _cStage = CStage.Idle; _capStage = 0; _capWantSha = null; _swallowed = false; _deferred = false;
+            _cNext = null; _cLate = false; _hLate = false;
             if (CoopNet.IsHost) _hWorldId = null;
             _remoteCampaign = null; _lastMatch = true; _cContinued = false; _gateDropped.Clear();   // _clientCampaign stays: that world is still what we stand in
             if (_localLoading) EndLoading("net stopped");
@@ -521,7 +525,7 @@ namespace IronBlightMP.Sync
             if (CoopNet.IsRunning) DropSync.OnNewCampaign();
             if (Disabled || !CoopNet.IsRunning || !CoopNet.IsHost || !RedirectActive) return;
             _hostCampaign = Guid.NewGuid().ToString("N");
-            _hostBlob = null; _hostHash = null; _hostScene = null; _lastSentHash = null; _mirrorPending = false;
+            _hostBlob = null; _hostHash = null; _hostScene = null; _lastSentHash = null; _mirrorPending = false; _hLate = false;
             _hWorldId = Guid.NewGuid().ToString("N");
             ChangeLog.Clear(); VisualHistory.Clear();
             Log($"new campaign {CShort(_hostCampaign)} ({_hostCampaign}): old mirror state dropped, the next save carries the id");
@@ -664,7 +668,8 @@ namespace IronBlightMP.Sync
             try { return JsonNode.Parse(data)?["sceneName"]?.GetValue<string>(); } catch { return null; }
         }
 
-        // A client in a catch-up round loads the OLDER blob, so the log is trimmed only after its replay went out.
+        // A client in a catch-up round (or one still loading after the host stopped waiting) loads the OLDER blob,
+        // so the log is trimmed only after its replay went out.
         private static float _trimAt = -1f;
 
         private static void TrimLog()
@@ -680,7 +685,7 @@ namespace IronBlightMP.Sync
             else if (src == "autosave")
             {
                 _trimAt = LastSaveAt;   // changes before that SaveGame are in the blob
-                if (!(_hActive && _hCatchUp && !_hClientReady)) TrimLog();
+                if (!_hLate && !(_hActive && _hCatchUp && !_hClientReady)) TrimLog();
             }
             string h = Sha(data);
             if (h == _hostHash) return false;
@@ -715,6 +720,8 @@ namespace IronBlightMP.Sync
         private static bool _hActive, _hLocalLoading, _hAwaitScene, _hHostReady, _hClientReady, _hExpectClient;
         private static float _hSince, _hSceneAt;
         private static bool _hCatchUp;   // the open round is a catch-up (rejoin): replay the change log after LoadReady
+        private static bool _hLate;      // released on timeout while the client was still loading: its LoadReady is still due
+        private static string _hRoundScene;   // the level the host stood in (catch-up) or loaded (reload) for this round; null once it loaded another
         private static bool _pullAfterNewGame;   // lobby New Campaign: JoinTick must not drop the pull while still at the menu
         private static bool _joinPending, _joinSavedOnce; private static float _joinSince, _pulledAt = -999f;
 
@@ -764,6 +771,7 @@ namespace IronBlightMP.Sync
             bool peer = CoopNet.HasPeer;
             _hId++; _hSince = Now; _hActive = true; _hLocalLoading = true; _hAwaitScene = true; _hSceneAt = 0f; _hCatchUp = false;
             _hReloadId = _hId;
+            _hLate = false; _hRoundScene = _hostScene;
             _hHostReady = false; _hExpectClient = peer; _hClientReady = !peer;
             if (peer) _pulledAt = Now;
             CutsceneSync.OnLoadStarted();
@@ -787,6 +795,7 @@ namespace IronBlightMP.Sync
             _hId++; _hSince = Now; _hActive = true; _hLocalLoading = false; _hAwaitScene = false; _hCatchUp = true;
             UnlockSync.OnLoadStarted(reloadsWorld: false);
             _hHostReady = true; _hExpectClient = true; _hClientReady = false;
+            _hLate = false; _hRoundScene = SceneSync.LocalScene;
             SendBlobIfNeeded(force: true);
             SendLoadBegin(_hId, _hostHash, _hostScene ?? "", true);
             Log($"host LoadBegin #{_hId} (catch-up, host stays in '{SceneSync.LocalScene}'): client pulled to '{_hostScene}' sha={_hostHash.Substring(0, 12)}");
@@ -797,7 +806,7 @@ namespace IronBlightMP.Sync
         {
             if (Disabled || !CoopNet.IsHost) return;
             _remoteCampaign = null;   // the client sends its id right after its Ack
-            _joinPending = true; _joinSince = Now; _joinSavedOnce = false;
+            _joinPending = true; _joinSince = Now; _joinSavedOnce = false; _hLate = false;
             Log("client joined - will push the host save once the host is in a game");
         }
 
@@ -812,6 +821,7 @@ namespace IronBlightMP.Sync
         {
             if (!CoopNet.HasPeer) return;
             if (_hActive || _localLoading) return;
+            if (SceneSync.LoadingLocally) return;   // LocalScene is still the level being left: the client would be sent there
             string ls = SceneSync.LocalScene;
             if (string.IsNullOrEmpty(ls)) { if (Now - _joinSince > 90f) _joinPending = false; return; }
             if (ls == "MainMenu")
@@ -854,20 +864,47 @@ namespace IronBlightMP.Sync
         public static void OnLoadReady(int id, int peerId)
         {
             if (Disabled || !CoopNet.IsHost) return;
+            if (!_hActive && id == _hId && _hLate) { OnLateReady(id, peerId); return; }
             if (!_hActive || id != _hId) { Log($"stale LoadReady #{id} ignored (round #{_hId} active={_hActive})"); return; }
             _hClientReady = true;
             Log($"LoadReady #{id} from client");
             if (_hCatchUp) KeyItemSync.OnPeerRestored(peerId);
-            if (_hCatchUp)
-            {
-                LootZoneSync.SendAll(peerId);
-                DropSync.SendAll(peerId);
-                ChangeLog.SendReplay(peerId);
-                VisualHistory.SendReplay(peerId);
-                DebrisSnapshot.Send(peerId);
-            }
+            if (_hCatchUp) SendWorldTo(peerId);
             TrimLog();
             HostTryRelease();
+        }
+
+        /// <summary>What changed in the host's world since the save the client loaded.</summary>
+        private static void SendWorldTo(int peerId)
+        {
+            LootZoneSync.SendAll(peerId);
+            DropSync.SendAll(peerId);
+            ChangeLog.SendReplay(peerId);
+            VisualHistory.SendReplay(peerId);
+            DebrisSnapshot.Send(peerId);
+        }
+
+        /// <summary>The client finished a load the host had stopped waiting for.</summary>
+        private static void OnLateReady(int id, int peerId)
+        {
+            _hLate = false;
+            bool inGame = InGameplay();
+            if (SceneSync.LoadingLocally || (inGame && SceneSync.LocalScene != _hRoundScene))
+            {
+                Log($"late LoadReady #{id}: the host changed level meanwhile (now '{SceneSync.LocalScene}') - pulling the client in again");
+                _joinPending = true; _joinSince = Now; _joinSavedOnce = false;
+                return;
+            }
+            if (inGame)
+            {   // a late reload round too: the log was cleared at the host's load, so it holds what the client missed
+                if (_hCatchUp) KeyItemSync.OnPeerRestored(peerId);
+                SendWorldTo(peerId);
+            }
+            TrimLog();
+            SendLoadRelease(id);
+            ElevatorSync.OnLoadReleased();
+            WorldSync.ForgetSent(); SceneSync.Recheck();
+            Log($"late LoadReady #{id} from client: {(inGame ? "sent what it missed and released it" : "released it, the host is not in a game")}");
         }
 
         private static void HostTryRelease()
@@ -878,14 +915,12 @@ namespace IronBlightMP.Sync
         private static void HostRelease(string timeoutReason)
         {
             if (!_hActive) return;
-            TrimLog();
+            bool late = timeoutReason != null && _hExpectClient && !_hClientReady && CoopNet.HasPeer;
+            if (!late) TrimLog();
             if (timeoutReason != null) Warn($"round #{_hId} released on {timeoutReason} (hostReady={_hHostReady} clientReady={_hClientReady})");
             _hActive = false;
-            if (CoopNet.HasPeer)
-            {
-                var w = new NetDataWriter(); w.Put((byte)PacketType.LoadRelease); w.Put(_hId);
-                CoopNet.SendReliable(w);
-            }
+            _hLate = late;
+            if (CoopNet.HasPeer) SendLoadRelease(_hId);
             Log($"LoadRelease #{_hId} sent");
             ElevatorSync.OnLoadReleased();
             if (_hLocalLoading) { _hLocalLoading = false; EndLoading("release"); }
@@ -920,7 +955,9 @@ namespace IronBlightMP.Sync
             if (h != rx.Hash) { Warn($"blob #{rx.Id} hash MISMATCH (got {h.Substring(0, 12)}, want {rx.Hash.Substring(0, 12)}) - discarded"); return; }
             _blobs[h] = rx.Buf; _blobOrder.Remove(h); _blobOrder.Add(h);
             string bc = ReadCampaign(rx.Buf); _blobCamp[h] = bc;
-            while (_blobOrder.Count > 3) { _blobs.Remove(_blobOrder[0]); _blobCamp.Remove(_blobOrder[0]); _blobOrder.RemoveAt(0); }
+            // A stalled client gets several host saves at once: keep those of the running and the waiting round.
+            var old = _blobOrder.Where(b => !(_cStage != CStage.Idle && b == _cHash) && b != _cNext?.Hash).ToList();
+            for (int i = 0; i < old.Count - 3; i++) { _blobs.Remove(old[i]); _blobCamp.Remove(old[i]); _blobOrder.Remove(old[i]); }
             _clientHash = h; _clientBlobLen = rx.Total; _clientBlobAt = Now;
             Log($"blob #{rx.Id} complete + sha256 verified ({rx.Total} B, scene '{rx.Scene}')");
             try
@@ -945,7 +982,10 @@ namespace IronBlightMP.Sync
         // ================= client: coordinated load =================
         private enum CStage { Idle, Capture, WaitBlob, WaitScene, WaitRelease }
         private static CStage _cStage;
-        private static int _cId, _cOldId; private static string _cHash, _cScene; private static float _cSince, _cBlobSince, _cSceneAt;
+        private static int _cId, _cOldId; private static string _cHash, _cScene; private static float _cBlobSince, _cSceneAt;
+        private static float _cWaited;   // time of this stage that really ticked
+        private static bool _cLate;      // the host stopped waiting for this round
+        private static (int Id, string Hash, string Scene, bool CatchUp, string World, bool Late)? _cNext;   // arrived during a scene load
         private static string _cWorld; private static bool _cCatchUp;   // the host's world id / kind of this round
         private static bool _cCapStarted, _cAwaitScene; private static float _cCapWaitSince;
         private static bool _swallowed; private static float _swallowAt;
@@ -954,8 +994,6 @@ namespace IronBlightMP.Sync
         public static void OnLoadBegin(int id, string hash, string scene, bool catchUp, string world)
         {
             if (Disabled || !CoopNet.IsClient) return;
-            LootZoneSync.DropStaged();
-            DropSync.DropStaged();
             Log($"LoadBegin #{id}: scene='{scene}' sha={hash.Substring(0, Math.Min(12, hash.Length))} catchUp={catchUp}");
             _swallowed = false;
             if (!_handshaken || !_redirectOk)
@@ -964,9 +1002,18 @@ namespace IronBlightMP.Sync
                 SendLoadReady(id);
                 return;
             }
+            if (_cStage == CStage.WaitScene)
+            {   // the running load must commit first: its scene would otherwise be taken for this round's
+                _cNext = (id, hash, scene, catchUp, world, false);
+                Log($"round #{id} waits until the scene load of #{_cId} is done");
+                return;
+            }
+            _cNext = null; _cLate = false; _cWaited = 0f;
+            LootZoneSync.DropStaged();
+            DropSync.DropStaged();
             _cOldId = WorldRound;
             _cWorld = world; _cCatchUp = catchUp;
-            _cId = id; _cHash = hash; _cScene = scene; _cSince = Now; _cStage = CStage.Capture; _cCapStarted = false;
+            _cId = id; _cHash = hash; _cScene = scene; _cStage = CStage.Capture; _cCapStarted = false;
             _cAwaitScene = false; _cSceneAt = 0f; _cCapWaitSince = 0f; _cContinued = false;
             _cCampaign = _blobCamp.TryGetValue(hash, out var lc) ? lc : null;
             Log($"round #{id}: blob campaign {CShort(_cCampaign)}, we stand in {CShort(_clientCampaign)}");
@@ -976,15 +1023,35 @@ namespace IronBlightMP.Sync
             try { KeyItemSync.OnLoadStarted(catchUp); } catch (Exception e) { Warn("keypool load start threw: " + e.Message); }
         }
 
+        /// <summary>Start the round that arrived while the last scene load was still running.</summary>
+        private static void StartNextLoad()
+        {
+            if (_cNext is not { } next) return;
+            _cNext = null;
+            _cStage = CStage.WaitRelease;   // that load is over: do not hold this one back again
+            OnLoadBegin(next.Id, next.Hash, next.Scene, next.CatchUp, next.World);
+            if (_cId != next.Id) { _cStage = CStage.Idle; EndLoading("next round not started"); return; }
+            _cLate = next.Late;
+        }
+
         public static void OnLoadRelease(int id)
         {
             if (Disabled || !CoopNet.IsClient) return;
+            if (_cNext is { } next && next.Id == id)
+            {
+                next.Late = true; _cNext = next;
+                Log($"LoadRelease #{id}: the host stopped waiting for the round we have not started yet");
+                return;
+            }
             if (id != _cId || _cStage == CStage.Idle) { Log($"LoadRelease #{id} (no matching local round) ignored"); return; }
+            if (_cStage != CStage.WaitRelease)
+            {
+                _cLate = true;
+                Log($"LoadRelease #{id}: the host stopped waiting (we are still in {_cStage}) - finishing our load");
+                return;
+            }
             Log($"LoadRelease #{id} - unfreezing");
             ElevatorSync.OnLoadReleased();
-            bool sameWorld = !_cContinued;
-            ForgetWorldIfMidLoad("released before our scene was committed");
-            if (sameWorld) _cId = _cOldId;   // the host gave up on us before we left the old world
             _cStage = CStage.Idle;
             EndLoading("release");
         }
@@ -1041,7 +1108,8 @@ namespace IronBlightMP.Sync
                 _swallowed = false; Warn("no answer from the host to our load request (20 s)");
             }
             if (_cStage == CStage.Idle) return;
-            if (Now - _cSince > LoadTimeout) { Warn("client load timed out"); ClientAbort("timeout", true); return; }
+            _cWaited += Mathf.Min(Time.unscaledDeltaTime, 1f);   // a stalled main thread does not use up the limit
+            if (_cWaited > (_cStage == CStage.WaitScene ? SceneTimeout : LoadTimeout)) { Warn("client load timed out"); ClientAbort("timeout", true); return; }
 
             switch (_cStage)
             {
@@ -1072,7 +1140,7 @@ namespace IronBlightMP.Sync
                     {
                         bool fail = DebugFailStage; DebugFailStage = false;
                         if (fail || !MergeAndStage(data, _cHash)) { ClientAbort("merge failed", true); return; }
-                        _cStage = CStage.WaitScene; _cAwaitScene = true; _cSceneAt = 0f;
+                        _cStage = CStage.WaitScene; _cAwaitScene = true; _cSceneAt = 0f; _cWaited = 0f;
                         _frozen = true;
                         Log($"calling OnContinue(true) on the merged co-op save");
                         DifficultySync.EnsureFiles();
@@ -1088,11 +1156,13 @@ namespace IronBlightMP.Sync
                     {
                         _clientCampaign = _cCampaign;   // the world we now stand in
                         LiveBag.OnWorldCommitted(_cWorld);
-                        Log($"scene '{SceneSync.LocalScene}' up - now in campaign {CShort(_clientCampaign)} - sending LoadReady #{_cId}");
+                        Log($"scene '{SceneSync.LocalScene}' up - now in campaign {CShort(_clientCampaign)}");
                         SendCampaign();
                         WatchMatch();
+                        if (_cNext != null) { StartNextLoad(); break; }
+                        Log($"sending LoadReady #{_cId}");
                         SendLoadReady(_cId);
-                        _cStage = CStage.WaitRelease;
+                        _cStage = CStage.WaitRelease; _cWaited = 0f;
                     }
                     break;
             }
@@ -1118,10 +1188,11 @@ namespace IronBlightMP.Sync
             DropSync.DropStaged();
             bool sameWorld = !_cContinued;
             ForgetWorldIfMidLoad("abort");
-            if (sendReady) SendLoadReady(_cId);
+            if (sendReady && !_cLate) SendLoadReady(_cId);   // a host that stopped waiting would take it for a finished load
             if (sameWorld) _cId = _cOldId;   // we never left the old world
             _cStage = CStage.Idle;
             EndLoading("abort");
+            StartNextLoad();
         }
 
         /// <summary>Scene finished initialising (ModEntry.OnSceneWasInitialized): start the settle timer for an in-flight load.</summary>
@@ -1136,6 +1207,7 @@ namespace IronBlightMP.Sync
             { _cSceneAt = Now; Log($"client scene init '{scene}' (settling {SettleSeconds}s)"); }
             if (CoopNet.IsHost && _hActive && _hLocalLoading && _hAwaitScene && !(scene == "MainMenu" && _hostScene != "MainMenu"))
             { _hSceneAt = Now; Log($"host scene init '{scene}' (settling {SettleSeconds}s)"); }
+            else if (CoopNet.IsHost) _hRoundScene = null;   // a level change; also when the host is back in that level by the time a late client is done
         }
 
         // ================= level-exit save =================
@@ -1405,7 +1477,7 @@ namespace IronBlightMP.Sync
         private static string _capSha, _capWantSha, _capCampaign;
 
         private static bool CanCapture() =>
-            RedirectActive && _redirectOk && Player.instance != null && !DownedState.IsDowned && InGameplay() && !IsSaving();
+            RedirectActive && _redirectOk && Player.instance != null && LiveBag.BagRestored && !DownedState.IsDowned && InGameplay() && !IsSaving();
 
         /// <summary>Host can run SaveGame(false) right now (tape-recorder save for a teammate).</summary>
         public static bool CanHostSave() =>
@@ -1493,6 +1565,10 @@ namespace IronBlightMP.Sync
         private static void SendLoadReady(int id)
         {
             var w = new NetDataWriter(); w.Put((byte)PacketType.LoadReady); w.Put(id); CoopNet.SendReliable(w);
+        }
+        private static void SendLoadRelease(int id)
+        {
+            var w = new NetDataWriter(); w.Put((byte)PacketType.LoadRelease); w.Put(id); CoopNet.SendReliable(w);
         }
         private static void SendLoadDeny(string why)
         {
@@ -1695,6 +1771,7 @@ namespace IronBlightMP.Sync
                 _zonesAtSave = null;
                 if (data != null && SetHostBlob(data, "autosave") && CoopNet.HasPeer) SendBlobIfNeeded();
             }
+            if (_hLate && !CoopNet.HasPeer) { _hLate = false; TrimLog(); }
             if (_joinPending) JoinTick();
             SelfTestTick();
             if (_hActive)

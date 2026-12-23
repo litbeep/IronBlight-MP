@@ -956,6 +956,24 @@ at their doll. Kill-switch `IBMP_NO_INVENTORY_SYNC=1`.
   - **Observation.** The first host save taken right after a New Campaign (Tutorial) disappeared from the slot folder
     shortly after (the prologue seems to delete it); later saves persist.
 
+- **A client that loads longer than the round (no wire change).** The host stops waiting after 45 s (`LoadTimeout`) and plays on: a hung client
+  must never hold it. That `LoadRelease` does NOT end the client's load. It used to, and then nobody committed the scene once it was up:
+  campaign unknown, gate closed, no stand-ins until the next load.
+  - **Client.** A release before `WaitRelease` only sets `_cLate`; the load goes on behind the black screen and `LoadReady` goes out late. Its own limits
+    (45 s, 180 s for the scene load) count time that really ticked, at most 1 s per frame, so a stalled main thread does not use them up.
+  - **Host.** `_hLate` = this round's `LoadReady` is still due. While it is set no save trims the ChangeLog, because the client loads the older blob.
+    The late `LoadReady` gets what a catch-up gets (`SendWorldTo`), then a second `LoadRelease`. Also after a late RELOAD round: the log was cleared at the
+    host's load, so it holds what the client missed.
+  - **Host changed level meanwhile** (also away and back: `_hRoundScene` is null after any level change): a fresh catch-up round instead, one more load.
+    `JoinTick` waits while the host itself is loading a level. Host at the menu: only the release, the lobby return does the rest and never cuts into a
+    running scene load (`SceneLoadRunning`).
+  - **Host loads again meanwhile.** The new `LoadBegin` waits in `_cNext` until the running scene load is committed. Starting it at once would take the OLD
+    scene's init for the new round, and swap the staged slot, loot and drops under the running load.
+  - **Do not** answer a late client with another load of the same level: a PC that always needs 60 s would never get in.
+  - An own-player profile is only captured once the game has filled this Player's bag (`LiveBag.BagRestored`, about 0.65 s after scene init on a fast PC). Before that a
+    save, also one right after a plain level change, would hold an empty bag.
+  - Bench: `python .review/slow-test.py <case...>`; `freeze ms=` stalls the client's main thread in its load.
+
 - **Co-op save isolation (whole session, host AND client).** While `CoopSession.Active` every save path getter is
   redirected: `SaveSystem.saveDirectory`, `saveIndexPath`, `modifiersSavePath`, `gameModeSavePath`, `tutorialSavePath`,
   `GetSlotPath`, `ResolveSavePath`, and `FogOfWarManager.DefaultSavePath` (map fog, `FOW<scene>`, 1 MB per scene; it is
