@@ -64,7 +64,8 @@ namespace IronBlightMP.Sync
 
         internal static void RecordWorld(string key, byte kind, int state, bool dedupe)
         {
-            if (kind == (byte)WorldSync.Kind.Generator || kind == (byte)WorldSync.Kind.Trigger) return;   // SendReplay reads the live state
+            if (kind == (byte)WorldSync.Kind.Generator || kind == (byte)WorldSync.Kind.Trigger
+                || kind == (byte)WorldSync.Kind.Pressure) return;   // SendReplay reads the live state
             if (kind >= (byte)WorldSync.Kind.BreakReq && kind <= (byte)WorldSync.Kind.Broke) return;
             if (Disabled || string.IsNullOrEmpty(key)) return;
             try
@@ -206,6 +207,7 @@ namespace IronBlightMP.Sync
                 var entries = new List<Entry>(_baseline.Values);
                 entries.AddRange(_log);
                 WorldSync.AddPowerEntries(entries);
+                PressureSync.AddEntries(entries);
                 WorldSync.AddClosedDoorEntries(entries);
                 WorldSync.AddPressedButtonEntries(entries);
                 TriggerSync.AddTriggerEntries(entries);

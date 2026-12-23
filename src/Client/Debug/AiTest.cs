@@ -178,6 +178,7 @@ namespace IronBlightMP.Debugging
             ("rva", "rva  (GameAssembly RVAs of the key-use methods, for IDA)", CmdRva),
             ("elevators", "elevators [offsets=1]  (elevator buttons, cars, floors, doors, ElevatorChildTriggers, player elevator flags)", CmdElevators),
             ("switches", "switches [type=puzzleSwitch|misc] [key=<key>] [radius=N]  (switches and misc toggles: state, objects, timer; sequential puzzle locks)", CmdSwitches),
+            ("pressure", "pressure [p=N] [hold=N]  (inspect pressure locks and set pressure or hold locally)", CmdPressure),
             ("press", "press key=<key from switches> [n=1] [wake=1]  (wake: activate its parents first; InteractObject natively, the player's own press path)", CmdPress),
             ("unlock", "unlock id=<guid from locks>  (PuzzleLock.TryUnlock with the key it takes)", CmdUnlock),
             ("symdump", "symdump path=<file>  (every game method RVA + field offset, for IDA)", CmdSymDump),

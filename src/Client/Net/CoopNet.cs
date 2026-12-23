@@ -47,6 +47,7 @@ namespace IronBlightMP.Net
             MyPlayerId = -1;
             Sync.DifficultySync.Clear();
             Sync.PlaytimeSync.Clear();
+            Sync.PressureSync.OnSessionEnded();
         }
         /// <summary>Host: assigned player id for the peer key PlayerSync uses (LiteNetLib peer.Id; Steam: 0 = the one client, id 1).</summary>
         public static int AssignedPlayerId(int peerKey) => _steam ? 1 : (_host != null ? _host.AssignedIdFor(peerKey) : -1);

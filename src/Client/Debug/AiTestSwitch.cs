@@ -101,6 +101,13 @@ namespace IronBlightMP.Debugging
             return new Dictionary<string, object> { ["switches"] = rows, ["locks"] = locks };
         }
 
+        private static Dictionary<string, object> CmdPressure(Args args)
+        {
+            float? pressure = args.TryFloat("p", out float p) ? p : null;
+            float? hold = args.TryFloat("hold", out float h) ? h : null;
+            return new Dictionary<string, object> { ["locks"] = PressureSync.Bench(pressure, hold) };
+        }
+
         private static Dictionary<string, object> CmdPress(Args args)
         {
             string key = args.ReqStr("key");

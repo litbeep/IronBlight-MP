@@ -50,12 +50,14 @@ namespace IronBlightMP.Sync
             BreakSet = 21,  // host -> clients: health left, silent; also in the replay
             Broke = 22,     // both ways, final (state unused)
             ButtonSet = 23, // replay only: float bits of the used button's gate endpoint along its move direction
+            Pressure = 24,  // host -> clients: packed operation, pressure and hold timer
         }
 
         // True while applying a received change, so our own Postfixes don't rebroadcast it.
         internal static bool Suppress;
         private static bool _executing;
-        private const int PlainStep = -1, MiscTimer = 1 << 30;
+        internal const int PlainStep = -1;
+        private const int MiscTimer = 1 << 30;
 
         private sealed class Press
         {
@@ -100,7 +102,7 @@ namespace IronBlightMP.Sync
         // World changes only make sense between players in the same scene. During a level load the NEW
         // scene restores its save (LoadObjectState) BEFORE scene init opens the grace window, which used to
         // broadcast a burst of door/generator "changes" to a teammate still elsewhere ("unknown object").
-        private static bool OutOfScene => SceneSync.LoadingLocally || !SceneSync.SameScene;
+        internal static bool OutOfScene => SceneSync.LoadingLocally || !SceneSync.SameScene;
 
         // An autoload / save-load from the main menu goes through SaveSync, not the level-load hook: both peers
         // still report "MainMenu" while the gameplay scene restores. So the object itself must live in the
@@ -441,7 +443,7 @@ namespace IronBlightMP.Sync
                 string group = PuzzleGroup(__instance, key);
                 bool wait = SwitchMustWait(__instance, group);
                 int target = NextTarget(__instance);
-                var recorded = ChangeLog.RecordSwitch(key, target, wait);
+                var recorded = PressureSync.IsValve(__instance) ? null : ChangeLog.RecordSwitch(key, target, wait);
                 if (wait)
                     _presses.Add(new Press { Io = __instance, Kind = Kind.PuzzleSwitch, State = target, Group = group, Recorded = recorded });
                 SendOutcome(key, Kind.PuzzleSwitch, target);
@@ -488,6 +490,7 @@ namespace IronBlightMP.Sync
                     io.MiscInteraction();
                     return;
                 }
+                if (PressureSync.IsIdleValve(io)) return;
                 if (io.gameObject.activeInHierarchy)
                 {
                     StepSwitch(io);
@@ -500,7 +503,7 @@ namespace IronBlightMP.Sync
                     CoopNet.SendObjectStateTo(peerId, key, (byte)own, target);
                     return;
                 }
-                var recorded = ChangeLog.RecordSwitch(key, target, pending: true);
+                var recorded = PressureSync.IsValve(io) ? null : ChangeLog.RecordSwitch(key, target, pending: true);
                 _presses.Add(new Press { Io = io, Kind = Kind.PuzzleSwitch, State = target, Group = PuzzleGroup(io, key), Recorded = recorded });
                 CoopNet.SendObjectStateTo(peerId, key, (byte)own, target);
             }
@@ -616,7 +619,7 @@ namespace IronBlightMP.Sync
             }
         }
 
-        private static string GuidOfPuzzle(PuzzleLock pl)
+        internal static string GuidOfPuzzle(PuzzleLock pl)
         {
             if (pl == null) return null;
             var oss = pl.GetComponent<ObjectStateSave>()
@@ -631,6 +634,7 @@ namespace IronBlightMP.Sync
         {
             var kind = (Kind)kindByte;
             if (kind == Kind.ButtonSet && !replay) return;
+            if (kind == Kind.Pressure && (PressureSync.IsDisabled || CoopNet.IsHost)) return;
             if (kind == Kind.Generator && state == 0 && !CoopNet.IsHost)
             {   // off: neither the snapshot a rejoin replay still holds nor a replayed press still waiting may turn it on again
                 if (!replay) ChangeLog.PowerWentOff(guid);
@@ -647,7 +651,8 @@ namespace IronBlightMP.Sync
             bool waitForReplay = !replay && kind != Kind.Generator && ChangeLog.ReplayPending;
             if (OutOfScene && !(waitForReplay && SceneSync.SameScene))
             {
-                MelonLogger.Msg($"[world] dropped remote {kind} on {guid}: not in the teammate's scene (local '{SceneSync.LocalScene}', teammate '{SceneSync.RemoteScene}', loading={SceneSync.LoadingLocally})");
+                if (kind != Kind.Pressure)
+                    MelonLogger.Msg($"[world] dropped remote {kind} on {guid}: not in the teammate's scene (local '{SceneSync.LocalScene}', teammate '{SceneSync.RemoteScene}', loading={SceneSync.LoadingLocally})");
                 return;
             }
             if (press)
@@ -657,6 +662,11 @@ namespace IronBlightMP.Sync
             }
             // The waiting replay is older than this change: run it behind the replay, or the replay would undo it.
             if (!replay && kind != Kind.Generator && ChangeLog.QueueBehindReplay(guid, kindByte, state)) return;
+            if (kind == Kind.Pressure)
+            {
+                PressureSync.ApplyRemote(guid, state, replay);
+                return;
+            }
             if (kind >= Kind.Trigger && kind <= Kind.TriggerRun)
             {
                 TriggerSync.ApplyRemote(guid, kind, state, replay);
@@ -768,6 +778,7 @@ namespace IronBlightMP.Sync
             bool wait = waitForReplay;
             if (kind == Kind.PuzzleSwitch || kind == Kind.SwitchOwn || kind == Kind.SwitchSet)
             {
+                if (!waitForReplay && PressureSync.IsIdleValve(io)) return;   // the replay may still start the pump
                 group = PuzzleGroup(io, key);
                 wait |= !io.gameObject.activeInHierarchy;
                 int limit = replay ? _replayPresses : _presses.Count;
@@ -800,7 +811,8 @@ namespace IronBlightMP.Sync
             for (int i = 0; i < _presses.Count;)
             {
                 var p = _presses[i];
-                if (!InLocalScene(p.Io) || ((p.Kind == Kind.PuzzleSwitch || p.Kind == Kind.SwitchOwn) && Consumed(p.Io)))
+                if (!InLocalScene(p.Io) || ((p.Kind == Kind.PuzzleSwitch || p.Kind == Kind.SwitchOwn) && Consumed(p.Io))
+                    || (!ChangeLog.ReplayPending && PressureSync.IsIdleValve(p.Io)))
                     ChangeLog.DropSwitch(p.Recorded);
                 else
                 {

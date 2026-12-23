@@ -229,7 +229,8 @@ namespace IronBlightMP.Net
                     if (isHost && (worldKind == Sync.WorldSync.Kind.PuzzleSwitch || worldKind == Sync.WorldSync.Kind.Misc
                         || (worldKind >= Sync.WorldSync.Kind.SwitchOwn && worldKind <= Sync.WorldSync.Kind.MiscSet)
                         || worldKind == Sync.WorldSync.Kind.TriggerSet || worldKind == Sync.WorldSync.Kind.TriggerRun
-                        || worldKind == Sync.WorldSync.Kind.BreakHit || worldKind == Sync.WorldSync.Kind.BreakSet)) break;
+                        || worldKind == Sync.WorldSync.Kind.BreakHit || worldKind == Sync.WorldSync.Kind.BreakSet
+                        || worldKind == Sync.WorldSync.Kind.Pressure)) break;
                     if (isHost)
                     {   // a client's change: part of the host world now, but not when it comes from another campaign's world
                         if (Sync.SaveSync.CampaignMatch) Sync.ChangeLog.RecordWorld(guid, kind, state, false);

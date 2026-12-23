@@ -34,7 +34,7 @@ What the game keeps as state, compared with what the mod sends. Evidence: **benc
 ## Decide, then maybe sync
 - **FIXED in /40** (sync-gotchas "Playtime and the ending"). **Endings** - bench. The cures are shared since /33, but the playtime that also picks the ending was each player's own: different endings near a cut-off, and always
   the speedrun one for a client that rejoined in the Epilogue with a restarted game.
-- **Pressure puzzle**: every valve turn is sent (since /29), but each side runs its own gauge and hold timer (code).
+- **FIXED in /41** (sync-gotchas "Pressure puzzle"). **Pressure puzzle**: every valve turn was sent (since /29), but each side ran its own gauge and hold timer, and a turn that crossed a reset locked the puzzle up for both (bench).
 
 ## Fine as local
 Area streaming (`TriggerObjectActivator`, 1007 in Prasnova), tutorial hints, thunder flicker, rats and crows.

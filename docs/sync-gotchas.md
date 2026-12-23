@@ -284,7 +284,7 @@ Consolidated 2026-12-18 from older per-subsystem notes.
 - A client request forces the host's two power flags (generator/pump changes made while apart are not replayed, so the host's may be stale).
 - **A single-state button that hid itself** (generator, water pump: `maxStates` 1, own event switches it off) must never get a queued press: the press
   would wait for the puzzle reset that shows it again and fire then. `Consumed` drops it (both players pressing at once triggers this).
-- Not covered: the pressure gauge and hold timer run on each side; preset progress from before the last save is lost on a rejoin.
+- Not covered: preset progress from before the last save is lost on a rejoin.
 
 ### Generator and pump power (`Kind.Generator`, `Kind.Pump`; key /30)
 - `ActivateGenerator` / `DeactivateGenerator` / `ActivatePump` only write a bool that `NextPuzzleSwitchState` reads. They are called only by scene
@@ -294,7 +294,20 @@ Consolidated 2026-12-18 from older per-subsystem notes.
   power is never logged: `WorldSync.AddPowerEntries` reads the host's live state when the rejoin replay is sent, and the client runs the press.
   Pressed and reset since the load = press, then "off", which runs `onReset` on the client (the reset leaves the construction lights and the ambush on).
 - The pump flag needs nothing: its lock is saved and `UnlockByLoadGame` fires the event again.
-- Not covered: a pump that is RUNNING on the host during the rejoin (the client sees the generator on and the pump off).
+
+### Pressure puzzle (`Sync/PressureSync.cs`, `Hooks/PressureDetours.cs`, `Kind.Pressure`; key /41, kill-switch `IBMP_NO_PRESSURE_SYNC=1`, set it on both sides)
+- One in the game: Prasnova "Water Pump Puzzle" 47252804. The pump button calls `StartPressurize`; pressure climbs 50/s from 72, a valve turn takes 20 off; 30 s between 10 and 272 solves it, leaving that band resets
+  it (`onReset`: generator off, buttons back). `Update` alone decides, so each side used to reset or solve at its own moment.
+- **The host decides.** It sends pressure and timer every 0.25 s while the pump runs, every reset and solve, and its state every 5 s, which also repairs a client that missed something. Host simulation unchanged.
+- The client runs the game's own `Update` for the needle and the water, but its resets are refused (native detour on `ResetPuzzle`, value params) and its timer is kept just below the goal (the solve is inlined in `Update`).
+  Only once the host was heard since the load, so a host without the sync leaves the client on the game's rules.
+- **A valve turn that arrives after the reset must be dropped** (`IsIdleValve`; independent of the kill switch). Queued like other sleeping switches it waited for a valve that only the generator and pump can wake, and those presses
+  waited behind it (same `PuzzleGroup`): the generator was dead for both players until a reload. Before /41 any fast turning with some lag did this.
+- The valve's `currentState` is only a turn counter: not logged, not replayed, may differ while the valve is hidden.
+- `UnlockByLoadGame` does not set `hasSolved`, and a solve never goes through `TryUnlock`. The rejoin replay sends the pump press + `Run`, or `Solved` (silent). If the save already unlocked it, only the "off" calls of
+  `onUnlock` run again (the replayed pump press turns the pump sound on); the "on" ones would arm the ambush twice.
+- **A `Solved` during a load is ignored** until the world has settled: the save restore would undo the effects but leave `hasSolved` set.
+- Not covered: solved by a client alone while the host is in another level; two attempts within one rejoin replay are put right only by the 5 s message.
 
 ### Scripted event triggers (`Sync/TriggerSync.cs`, `Kind.Trigger`; key /31, kill-switch `IBMP_NO_TRIGGER_SYNC=1`)
 - `NPCEventTrigger.OnTriggerEnter` starts one coroutine per entry (sound, wait 0-120 s, one action). Whoever walks in runs the game's own code;
