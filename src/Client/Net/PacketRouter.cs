@@ -433,6 +433,11 @@ namespace IronBlightMP.Net
                     Sync.ReviveSystem.ApplyRemoteDowned(downed);
                     break;
                 }
+                case PacketType.PlayerCallOut:
+                {
+                    Sync.ReviveSystem.OnCallOut();
+                    break;
+                }
                 case PacketType.PlayerRevive:
                 {
                     Sync.DownedState.Revive();

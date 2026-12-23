@@ -341,6 +341,54 @@ namespace IronBlightMP.Sync
                 _model.localPosition = lp;
             }
 
+            private const float HangSpineDeg = 12f, HangNeckDeg = 22f, HangHeadDeg = 28f, HangSeconds = 0.4f;
+            private static readonly string[] HangBoneNames = { "mixamorig:Spine2", "mixamorig:Neck", "mixamorig:Head" };
+            private static readonly float[] HangDegrees = { HangSpineDeg, HangNeckDeg, HangHeadDeg };
+            private Transform[] _hangBones;
+            private readonly Quaternion[] _hangBase = new Quaternion[3], _hangWrote = new Quaternion[3];
+            private readonly bool[] _hangWritten = new bool[3];
+            private float _hang;
+
+            public float Hang => _hang;
+            public float CrouchWeight => _wCrouch;
+
+            /// <summary>Call from LateUpdate, after everything else that poses the spine: drops the head while downed.</summary>
+            public void HangHead(float dt, bool off)
+            {
+                if (_bones == null || _model == null) return;
+                if (_hangBones == null)
+                {
+                    _hangBones = new Transform[HangBoneNames.Length];
+                    foreach (var b in _bones)
+                    {
+                        if (b == null) continue;
+                        int i = Array.IndexOf(HangBoneNames, b.name);
+                        if (i >= 0) _hangBones[i] = b;
+                    }
+                }
+                // A bone the animator did not rewrite still holds last frame's bend: take it off before adding again.
+                for (int i = 0; i < _hangBones.Length; i++)
+                {
+                    var b = _hangBones[i];
+                    if (_hangWritten[i] && b != null && b.localRotation == _hangWrote[i]) b.localRotation = _hangBase[i];
+                    _hangWritten[i] = false;
+                }
+                _hang = Mathf.MoveTowards(_hang, Downed && !off ? 1f : 0f, dt / HangSeconds);
+                if (_hang <= 0f || _model.parent == null) return;
+
+                float w = Mathf.SmoothStep(0f, 1f, _hang);
+                Vector3 right = _model.parent.right;
+                for (int i = 0; i < _hangBones.Length; i++)
+                {
+                    var b = _hangBones[i];
+                    if (b == null) continue;
+                    _hangBase[i] = b.localRotation;
+                    b.rotation = Quaternion.AngleAxis(HangDegrees[i] * w, right) * b.rotation;
+                    _hangWrote[i] = b.localRotation;
+                    _hangWritten[i] = true;
+                }
+            }
+
             private static readonly int HashWalkBack = Animator.StringToHash("Standard Walk Back");
             private readonly DollRelaxedArms _relaxed;
             private bool _moving;

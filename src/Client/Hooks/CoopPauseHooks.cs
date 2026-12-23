@@ -143,13 +143,13 @@ namespace IronBlightMP.Hooks
             private readonly string _label;
             public bool Installed { get; private set; }
 
-            // Release/close handlers still run while the F1 debug menu is open, so a trigger or aim
-            // held when the menu opened is let go normally.
-            private readonly bool _passWhileDebugMenu;
+            // Release/close handlers still run while the F1 debug menu is open or the player is downed, so a
+            // trigger or aim held at that moment is let go normally.
+            private readonly bool _releaseOrClose;
             public InputBlockHook(string label)
             {
                 _label = label;
-                _passWhileDebugMenu = Array.IndexOf(DebugMenuPassThrough, label) >= 0;
+                _releaseOrClose = Array.IndexOf(ReleaseOrCloseHandlers, label) >= 0;
             }
 
             public bool Install(IntPtr nativePtr)
@@ -162,18 +162,19 @@ namespace IronBlightMP.Hooks
 
             private void Detour(IntPtr self, IntPtr ctx, IntPtr mi)
             {
-                if (IsSuppressed(_passWhileDebugMenu)) return;   // swallow the input while paused / in the debug menu
+                if (IsSuppressed(_releaseOrClose)) return;   // swallow the input while paused / in the debug menu / downed
                 if (_orig != null) _orig(self, ctx, mi);
             }
         }
 
-        // True while the personal pause menu is open (or, unless exempt, the F1 debug menu).
-        internal static bool IsSuppressed(bool passWhileDebugMenu)
+        // True while the personal pause menu is open (or, unless exempt, the F1 debug menu or downed).
+        internal static bool IsSuppressed(bool releaseOrClose)
         {
             try
             {
                 return MainMenu_Update_NoPauseFreeze.PersonalPauseActive
-                    || (!passWhileDebugMenu && Debugging.DebugMenu.IsOpen); // clicks in the F1 menu
+                    || (!releaseOrClose && (Debugging.DebugMenu.IsOpen     // clicks in the F1 menu
+                                            || Sync.DownedState.IsDowned));
             }
             catch { return false; }
         }
@@ -185,14 +186,14 @@ namespace IronBlightMP.Hooks
         private static bool _disabled;
         private static int _installedCount;
 
-        private static readonly string[] DebugMenuPassThrough =
+        private static readonly string[] ReleaseOrCloseHandlers =
         {
             "GunHandler.OnUseReleased", "GunHandler.OnReloadCanceled", "GunHandler.ReleaseAim",
             "WorldMap.CloseMap", "ReadableSwapper.OnCloseJournal",
         };
 
         // (declaring type, method name) of every gameplay input handler to swallow while paused
-        // (and, except DebugMenuPassThrough, while the F1 debug menu is open).
+        // (and, except ReleaseOrCloseHandlers, while the F1 debug menu is open or downed).
         private static readonly (System.Type type, string method)[] Handlers = new (System.Type, string)[]
         {
             (typeof(GunHandler), "OnUsePressed"),        // fire / trigger press → TryShoot

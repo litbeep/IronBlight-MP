@@ -110,16 +110,17 @@ namespace IronBlightMP.Sync
         }
 
         /// <summary>Aim a doll's flashlight beam to match the owner's look pitch. Called every frame
-        /// from PlayerSync.UpdateAvatars (the doll body itself stays upright). No-op if no beam yet.</summary>
-        public static void OrientBeam(GameObject dollRoot, float pitch)
+        /// from PlayerSync.UpdateAvatars (the doll body itself stays upright). No-op if no beam yet.
+        /// <paramref name="yawOffset"/>: look heading relative to the body, when the body does not follow it.</summary>
+        public static void OrientBeam(GameObject dollRoot, float pitch, float yawOffset = 0f)
         {
             if (dollRoot == null) return;
             var spot = dollRoot.transform.Find(SpotName);
             if (spot != null)
             {
-                // Euler.x = pitch relative to the doll's forward (root already carries yaw).
+                // Euler.x = pitch relative to the doll's forward (root carries the body yaw).
                 // Camera pitch comes in as 0..360; Unity's Euler handles the wrap (350 == -10).
-                spot.localRotation = Quaternion.Euler(pitch, 0f, 0f);
+                spot.localRotation = Quaternion.Euler(pitch, yawOffset, 0f);
             }
         }
 

@@ -105,6 +105,7 @@ namespace IronBlightMP.Sync
             else if (_driver != null)
             {
                 bool mv = pmd != null && (pmd.isMoving || pmd.isSprinting);
+                _driver.Downed = DownedState.IsDowned;
                 _driver.Update(fdt, feetVel, yaw, mv, pmd != null && pmd.isSprinting, pmd != null && pmd.isCrouch);
             }
             else if (_anim != null && _anim.runtimeAnimatorController != null)
@@ -250,11 +251,13 @@ namespace IronBlightMP.Sync
                 {
                     _driver.ResetGround();
                     RideTick(Time.deltaTime);
+                    _driver.HangHead(Time.deltaTime, true);
                     return;
                 }
                 _driver.GroundFeet(Time.deltaTime);
                 _driver.RelaxArms(0f);
                 _bikeRig?.BikeOff(Time.deltaTime);
+                _driver.HangHead(Time.deltaTime, false);
             }
             catch (Exception) { }
         }

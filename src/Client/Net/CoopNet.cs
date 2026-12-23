@@ -863,5 +863,13 @@ namespace IronBlightMP.Net
             w.Put((byte)PacketType.PlayerRevive);
             Either(w, true);
         }
+
+        public static void SendCallOut()
+        {
+            if (!_running) return;
+            var w = new NetDataWriter();
+            w.Put((byte)PacketType.PlayerCallOut);
+            Either(w, true);
+        }
     }
 }

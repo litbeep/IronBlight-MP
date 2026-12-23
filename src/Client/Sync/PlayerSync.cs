@@ -33,6 +33,9 @@ namespace IronBlightMP.Sync
             public PlayerBodyModel.Driver Driver;      // drives the `Player` controller (player model only)
             public DollWeaponRig Weapon;               // held weapon + arm IK (player model only)
             public DollBike Bike;                      // set once the peer has been on a bicycle
+            public bool Down;                          // shown as downed
+            public float? DownYaw;                     // body heading held while downed
+            public DollBlood Blood;                    // while downed and fading out afterwards
 
             // Weapon & shot effects
             public Transform MuzzleTransform;
@@ -120,6 +123,32 @@ namespace IronBlightMP.Sync
                 break;
             }
             return new Dictionary<string, object> { ["kickClip"] = clip, ["heal"] = heal };
+        }
+
+        private static bool _bloodWarned;
+
+        internal static Dictionary<string, object> DownedDollBench()
+        {
+            foreach (var a in _avatars.Values)
+            {
+                if (a.Go == null) continue;
+                Transform head = null, top = null;
+                foreach (var t in a.Go.GetComponentsInChildren<Transform>(true))
+                {
+                    if (t.name == "mixamorig:Head") head = t;
+                    else if (t.name == "mixamorig:HeadTop_End") top = t;
+                }
+                return new Dictionary<string, object>
+                {
+                    ["hang"] = a.Driver?.Hang,
+                    ["blood"] = a.Blood?.Count ?? 0,
+                    ["bloodFade"] = a.Blood?.Fade ?? 0f,
+                    ["bodyYaw"] = a.Go.transform.eulerAngles.y,
+                    ["crouchWeight"] = a.Driver?.CrouchWeight,
+                    ["headPitch"] = head != null && top != null ? Vector3.Angle(Vector3.up, top.position - head.position) : (float?)null,
+                };
+            }
+            return null;
         }
 
         /// <summary>Peer key of the avatar that owns this transform (root, Body or Head), or false.</summary>
@@ -510,6 +539,7 @@ namespace IronBlightMP.Sync
             if (_avatars.TryGetValue(key, out Avatar a) && a.Go != null)
                 UnityEngine.Object.Destroy(a.Go);
             _avatars.Remove(key);
+            if (_avatars.Count == 0) ReviveSystem.PeerLeft();
             WeaponSync.Forget(key);
             FpAnimSync.Forget(key);
             InventorySync.Forget(key);
@@ -614,11 +644,21 @@ namespace IronBlightMP.Sync
                     moveDist = worldDelta.magnitude;
                 }
                 bool onBike = a.Bike != null && a.Bike.Refresh();
-                tr.rotation = Quaternion.Slerp(tr.rotation, Quaternion.Euler(0f, onBike ? a.Bike.Yaw : a.TargetYaw, 0f), dt * 12f);
+                bool down = ReviveSystem.RemoteDowned;
+                if (a.Driver != null && a.Driver.Downed != down) a.Driver.Downed = down;
+                else if (a.Driver == null && a.Down != down && a.Animator != null)
+                {
+                    try { a.Animator.SetBool(HashIsCrouch, down); } catch {}
+                }
+                a.Down = down;
+                // A downed player looks around; the body does not turn with the camera.
+                if (!down || onBike) a.DownYaw = null;
+                else if (!a.DownYaw.HasValue) a.DownYaw = tr.eulerAngles.y;
+                tr.rotation = Quaternion.Slerp(tr.rotation, Quaternion.Euler(0f, onBike ? a.Bike.Yaw : a.DownYaw ?? a.TargetYaw, 0f), dt * 12f);
 
                 // Smooth look pitch and aim the flashlight beam (the body stays upright).
                 a.Pitch = Mathf.LerpAngle(a.Pitch, a.TargetPitch, dt * 12f);
-                FlashlightSync.OrientBeam(a.Go, a.Pitch);
+                FlashlightSync.OrientBeam(a.Go, a.Pitch, a.DownYaw.HasValue ? Mathf.DeltaAngle(tr.eulerAngles.y, a.TargetYaw) : 0f);
 
                 float curSpeed = moveDist / dt;
                 a.SmoothSpeed = Mathf.Lerp(a.SmoothSpeed, curSpeed, dt * 8f);
@@ -826,10 +866,28 @@ namespace IronBlightMP.Sync
                     }
                     catch (Exception e) { MelonLogger.Warning("[weapon] LateTick: " + e.Message); }
                 }
+                if (a.Driver != null)
+                {
+                    try { a.Driver.HangHead(Time.deltaTime, onBike); }
+                    catch (Exception e) { MelonLogger.Warning("[doll] head hang: " + e.Message); }
+                }
                 if (onBike)
                 {
                     try { a.Bike.LateTick(Time.deltaTime, a.Go.transform, a.Weapon, a.TargetYaw, a.Pitch); }
                     catch (Exception e) { MelonLogger.Warning("[bike] LateTick: " + e.Message); }
+                }
+                bool down = ReviveSystem.RemoteDowned;
+                if (a.Driver != null && (down || a.Blood != null))
+                {
+                    try
+                    {
+                        if (a.Blood == null) a.Blood = new DollBlood(a.Go);
+                        if (!a.Blood.Tick(Time.deltaTime, down)) a.Blood = null;
+                    }
+                    catch (Exception e)
+                    {
+                        if (!_bloodWarned) { _bloodWarned = true; MelonLogger.Warning("[doll] blood: " + e.Message); }
+                    }
                 }
             }
             DollBike.EndFrame();
@@ -866,48 +924,6 @@ namespace IronBlightMP.Sync
                 if (d < best) { best = d; pos = a.Go.transform.position; }
             }
             return best < float.MaxValue;
-        }
-
-        // Native _BaseColor of each avatar renderer, captured the first time it's tinted for a
-        // downed teammate so we can restore the real soldier textures when they're revived.
-        private static readonly Dictionary<Renderer, Color> _savedBaseColors = new Dictionary<Renderer, Color>();
-
-        /// <summary>Tint all remote avatars grey to signal a downed teammate; restore native
-        /// textures when they're back up. The doll is untinted at every other time.</summary>
-        public static void SetAvatarsDowned(bool downed)
-        {
-            Color downTint = Color.red;
-            foreach (var kv in _avatars)
-            {
-                var a = kv.Value;
-                if (a.Go == null) continue;
-                foreach (var r in a.Go.GetComponentsInChildren<Renderer>(true))
-                {
-                    if (r.material == null) continue;
-                    if (downed)
-                    {
-                        // Remember the native color once, then overwrite with the downed tint.
-                        if (!_savedBaseColors.ContainsKey(r))
-                        {
-                            _savedBaseColors[r] = r.material.HasProperty("_BaseColor")
-                                ? r.material.GetColor("_BaseColor") : r.material.color;
-                        }
-                        r.material.SetColor("_BaseColor", downTint);
-                        r.material.color = downTint;
-                    }
-                    else if (_savedBaseColors.TryGetValue(r, out var orig))
-                    {
-                        r.material.SetColor("_BaseColor", orig);
-                        r.material.color = orig;
-                    }
-                }
-                if (a.Driver != null) a.Driver.Downed = downed;
-                else if (downed && a.Animator != null)
-                {
-                    try { a.Animator.SetBool(HashIsCrouch, true); } catch {}
-                }
-            }
-            if (!downed) _savedBaseColors.Clear();
         }
 
         internal static void CollectAvatars(List<Transform> into)
@@ -1657,8 +1673,7 @@ namespace IronBlightMP.Sync
                     smr.updateWhenOffscreen = true;
                 }
 
-                // Keep the soldier's native textures — no identity tint here. The doll is only
-                // recolored while its player is DOWNED (see SetAvatarsDowned).
+                // Keep the soldier's native textures — no identity tint.
 
                 // Activate BEFORE initializing the Animator — Rebind()/parameter init are no-ops on an
                 // inactive Animator (the tell was parameterCount==0, active==False). The soldier prefab

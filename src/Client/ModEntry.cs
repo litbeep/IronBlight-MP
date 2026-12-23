@@ -230,6 +230,8 @@ public class ModEntry : MelonMod
         Sync.GibSync.Tick();
         Hooks.GibDetours.RestoreDifficulty();
         Debugging.AiTest.LateTick();   // bench recorder samples the same moment on both peers
+        UI.ReviveMeter.LateTick();     // after the camera moved; hides itself outside a session
+        UI.DownedScreen.LateTick();    // downed message and call-out marker
     }
 
     public override void OnUpdate()
@@ -353,7 +355,6 @@ public class ModEntry : MelonMod
     public override void OnGUI()
     {
         Sync.CoopMessages.OnGUI();  // join/leave notices (top-center, self-expiring)
-        Sync.ReviveSystem.OnGUI();  // filling-circle revive indicator
         Sync.DownedState.OnGUI();   // both-down fade-to-black (drawn on top)
         Sync.SaveSync.OnGUI();      // coordinated-load fade overlay / game-over text
         Debugging.DebugMenu.OnGUI(); // F1 in-game debug menu (drawn on top)

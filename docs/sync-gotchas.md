@@ -107,7 +107,7 @@ Consolidated 2026-12-18 from older per-subsystem notes.
     never clear `clip.events`.
   - Controller: Override layers 1 Walk / 2 Crouch / 3 Sprint (code sets weights 2/3) / 4 Kick. Any-state
     transitions on the sign of `moveX`/`moveZ` (±0.1), `IsMoving`, `IsSprinting`; `half` blends diagonals;
-    `Rotation` > ±0.21 = turn in place. No attack/death/stagger anims (downed = crouch + tint).
+    `Rotation` > ±0.21 = turn in place. No attack/death/stagger anims (downed = crouch + hanging head).
   - Crouch clips bend the knees but keep the hips at standing height (FP lowers the body elsewhere):
     `Driver.GroundFeet` (LateUpdate) drops the model so the lowest foot bone meets the synced feet.
   - **`Walking Backwards` and every crouch clip hold an invisible rifle** (arms, twisted torso, tilted head).
@@ -774,12 +774,29 @@ at their doll. Kill-switch `IBMP_NO_INVENTORY_SYNC=1`.
   after 1.5 s. A host STOP with nothing to stop is remembered 120 s (`_ended`): our own copy then starts and is skipped immediately.
   Dev repro: `IBMP_CUTSCENE_SELFTEST=<scene|1=Prasnova>` on the host loads that level 12 s after both share a scene.
 
-## Downed / revive — `Sync/DownedState.cs`, `Sync/ReviveSystem.cs`
+## Downed / revive — `Sync/DownedState.cs`, `Sync/ReviveSystem.cs`, `Sync/DollBlood.cs`, `UI/ReviveMeter.cs`, `UI/DownedScreen.cs`
 
-- `Player.Die()` is intercepted in co-op → downed (health = 1, `canMove = false`, `PlayerDowned`).
-- Revive: hold **E** within 3 m of the downed avatar for 3 s → `PlayerRevive`. IMGUI ring indicator.
+- `Player.Die()` is intercepted in co-op → downed (health = 1, `PlayerDowned`, resent every 2 s so a joining teammate learns it).
+- **The state is held every frame** (`DownedState.Hold`). `canMove = false` alone does not last: `Player.EndBite`, the kick, closing the
+  backpack, a journal page, ladders and the bike hop all set it true again. `PlayerMovement.Crouch()` returns at once while `canMove` is false,
+  so the hold switches it on for that one call; `isCrouch` alone changes nothing. Looking around does not depend on `canMove`.
+- **The player object survives a scene load**: whatever the hold changed has to be undone in `ResetOnSceneLoad` too, or both players are stuck
+  crouched after the both-down reload.
+- No interaction: the use key is consumed in `Interaction.ScanObject()` (`Interact()` is inlined there), so the block is a prefix that sets
+  `isNoScan` (drops aim, outline and prompt). `Player.Update` resets that flag after 10 s and `ElevatorSync` borrows it. All other input goes through
+  `CoopPauseInputBlock`. Open backpack, map, journal, belt and weapon are put away; `ToggleInventory` refuses while `isNoScan` is set. The
+  flashlight and the pause menu still work.
+- Doll: driven from `ReviveSystem.RemoteDowned` each frame (a rebuilt doll is right as well). Crouch, head hanging (`Driver.HangHead`, last in
+  LateUpdate), body heading frozen while the flashlight beam follows the real look.
+- Blood: `DecalProjector`s on the bones with the game's wall-blood material. URP decals only hit renderers that share a rendering-layer bit, so the
+  projectors and the doll's mesh get a bit of their own (picked at runtime) and nothing lands on the floor. Fades 5 s after the revive.
+- Revive: hold **E** within 3 m for 3 s → `PlayerRevive`. Meter = uGUI overlay with the game's heart/ECG sprite and Molot font.
+- Call out: **E** while downed → `PlayerCallOut` (80, key /47), 2 s cooldown. The teammate sees a beating heart over the downed player for 10 s,
+  through walls, clamped to the screen edge, 110 px at 50 m down to 36 px at 3 m; in reach the revive meter replaces it.
 - Both downed → fade to black → `MainMenu.OnContinue(false)` (last autosave).
-- Gaps: no bleed-out timer, no downed pose (avatar only tints), no distant marker.
+- Bench: `downedprobe state=1 [use=1]`. **Injected E presses never reach the game's "Use" action on the hidden desktop** (our own
+  `Keyboard.current` reads do see them); `use=1` sets the flag the game's handler sets.
+- Gaps: no bleed-out timer; one downed flag for all teammates (3+ players).
 
 ## Combat, decals & ejection — `Sync/CombatSync.cs`, `Sync/DecalSync.cs`, `Sync/EjectionSync.cs`
 

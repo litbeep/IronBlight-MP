@@ -252,6 +252,7 @@ namespace IronBlightMP.Debugging
             ("netconnect", "netconnect [host=127.0.0.1] [port=9050]  (client: join again)", CmdNetConnect),
             ("pdmg", "pdmg amount=N [sick=N] [flags=N]  (host: send a PlayerDamage packet to the client; flags 1 die, 2 enemy, 4 clamp)", CmdPdmg),
             ("downed", "downed on=0|1", CmdDowned),
+            ("downedprobe", "downedprobe [state=1] [use=1]  (downed hold, doll pose and blood, revive meter; without state=1 also dumps the prompt, badge and decal objects to the log)", CmdDownedProbe),
             ("demo", "demo step=<DemoInput script>", CmdDemo),
             ("key", "key name=<Key> down=0|1", CmdKey),
             ("keys", "keys [release=1]", CmdKeys),

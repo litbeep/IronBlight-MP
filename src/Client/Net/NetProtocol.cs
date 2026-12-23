@@ -5,7 +5,7 @@ namespace IronBlightMP.Net
     {
         /// <summary>Connection key — clients must present this to be accepted (also a coarse
         /// version gate: bump it on breaking protocol changes so mismatched builds bounce).</summary>
-        public const string Key = "ironblight-mp/46";
+        public const string Key = "ironblight-mp/47";
 
         /// <summary>Default listen/connect port for direct LiteNetLib connections.</summary>
         public const int DefaultPort = 47600;
@@ -97,5 +97,6 @@ namespace IronBlightMP.Net
         EnemyGroups = 77,       // either way, reliable: world (host: its last reload; client: its round), count and group keys; host lists active groups, client requests activation
         Noise = 78,             // client to host, reliable: world round, position, radius, multiplier
         PlayerSound = 79,       // either direction, reliable: sound id, op, pitch, volume, source key
+        PlayerCallOut = 80,     // either to other, reliable, no payload: the sender is downed and calls for help
     }
 }
