@@ -63,6 +63,8 @@ $clientDir = if ($ClientDir) { $ClientDir } else { "$($props.IronBlightDir2)".Tr
 if (-not $hostDir -or -not $clientDir) { throw "IronBlightDir and IronBlightDir2 must both be set in $propsPath for a two-instance launch." }
 foreach ($d in @($hostDir, $clientDir)) {
     if (-not (Test-Path (Join-Path $d 'MelonLoader'))) { throw "No MelonLoader install in $d" }
+    # Without the proxy DLL the game starts unmodded and never joins. Antivirus has quarantined it before.
+    if (-not (Test-Path (Join-Path $d 'winhttp.dll'))) { throw "winhttp.dll (the MelonLoader proxy) is missing in $d, so the mod would not load. Check the antivirus quarantine." }
 }
 $exeName   = 'Iron Blight.exe'
 
