@@ -15,7 +15,9 @@ namespace IronBlightMP.UI
 {
     /// <summary>
     /// Co-op lobby panel cloned from DDOL Canvas/LoadGameMenu/Content.
-    /// Players view (slots 1-4) and Save File view (co-op save slots + New Campaign / Continue / Delete).
+    /// Players view (player slots 1-4) and Save File view: the host's three campaigns (CampaignSlots), each with its
+    /// latest save, picked by clicking the row; Continue / New Campaign / Delete act on the picked one.
+    /// A client only reads that the host's save is used.
     /// </summary>
     internal static class LobbyMenu
     {
@@ -31,6 +33,8 @@ namespace IronBlightMP.UI
         private sealed class RowRefs
         {
             public Transform Root;
+            public Button Button;
+            public GameObject Highlight;
             public Transform SlotName, SceneName, Date, PlayTime;
         }
 
@@ -63,7 +67,9 @@ namespace IronBlightMP.UI
         private static bool _inMainMenu;
         private static View _view = View.Players;
         private static float _nextRefresh;
-        private static float _deleteArmedUntil = -1f;
+        private static Button _armed;            // Delete / New Campaign waiting for its second click
+        private static string _armedLabel;
+        private static float _armedUntil;
 
         public static bool IsOpen => _panel != null && _panel.activeSelf;
 
@@ -96,7 +102,7 @@ namespace IronBlightMP.UI
         public static void CloseAndLeave()
         {
             if (SaveSync.LoadInFlight) return;   // LeaveLobby refuses too; keep the panel and the session consistent
-            _deleteArmedUntil = -1f;
+            Disarm();
             _newGameOpen = false;
             _openPending = false;
             CoopSession.LeaveLobby();
@@ -108,7 +114,8 @@ namespace IronBlightMP.UI
         {
             if (!EnsureInstalled()) return;
             _view = View.Save;
-            _deleteArmedUntil = -1f;
+            Disarm();
+            CampaignSlots.ForgetInfo();   // a save made since the last look
             ApplyView();
             Refresh();
         }
@@ -117,7 +124,7 @@ namespace IronBlightMP.UI
         {
             if (!EnsureInstalled()) return;
             _view = View.Players;
-            _deleteArmedUntil = -1f;
+            Disarm();
             ApplyView();
             Refresh();
         }
@@ -147,6 +154,43 @@ namespace IronBlightMP.UI
             MenuClone.OnClick(b, () => { if (_newGameOpen) _reopenAt = Time.realtimeSinceStartup + 0.4f; });
         }
 
+        private static readonly string[] DifficultyButtons = { "Easy", "Medium", "Hard", "Very Hard" };   // index = game mode
+        private static readonly string[] ModifierRows = { "Cassette", "Realistic Reload", "No Running While Reloading", "Sickness", "Iron Man", "Iron Sights" };   // as DifficultySync.ModKeys
+        private static int _pickedMode = -1;
+
+        /// <summary>The panel outlives the menu scene, but its difficulty buttons and toggles call the MainMenuCaller of the FIRST
+        /// menu scene. Back at the menu that one is gone and the choice is lost, so remember it ourselves.</summary>
+        private static void HookDifficultyButtons(Transform newGame)
+        {
+            foreach (var b in newGame.GetComponentsInChildren<Button>(true))
+            {
+                int mode = b == null ? -1 : Array.IndexOf(DifficultyButtons, b.name);
+                if (mode < 0 || !_hookedExits.Add(b.GetInstanceID())) continue;
+                MenuClone.OnClick(b, () => { if (_newGameOpen) _pickedMode = mode; });
+            }
+        }
+
+        /// <summary>New Campaign: write the difficulty and modifiers the panels show into the campaign's folder.</summary>
+        internal static void SaveNewGameChoice()
+        {
+            if (!_newGameOpen || _pickedMode < 0) return;
+            byte? mods = null;
+            var grid = MenuClone.Find(ModifiersPath)?.Find("Grid");
+            if (grid != null)
+            {
+                byte bits = 0;
+                bool all = true;
+                for (int i = 0; i < ModifierRows.Length; i++)
+                {
+                    var toggle = grid.Find(ModifierRows[i] + "/Toggle")?.GetComponent<Toggle>();
+                    if (toggle == null) all = false;
+                    else if (toggle.isOn) bits |= (byte)(1 << i);
+                }
+                if (all) mods = bits;
+            }
+            DifficultySync.SaveChoice(_pickedMode, mods);
+        }
+
         public static void ClickNewCampaign()
         {
             if (!CoopNet.IsHost || !SaveSync.RedirectVerified) return;
@@ -162,6 +206,8 @@ namespace IronBlightMP.UI
             _newGameOpen = true;
             HookVanillaExit(ng.Find("Exit"));
             HookVanillaExit(MenuClone.Find(ModifiersPath)?.Find("Exit"));
+            HookDifficultyButtons(ng);
+            _pickedMode = -1;
             if (CoopNet.HasPeer)
                 SaveSync.HostPullPeerWhenInGame();
         }
@@ -179,18 +225,66 @@ namespace IronBlightMP.UI
         private static void ClickDeleteSave()
         {
             if (!CoopNet.IsHost || !SaveSync.RedirectVerified) return;
-            float now = Time.realtimeSinceStartup;
-            if (_deleteArmedUntil < now)
-            {
-                _deleteArmedUntil = now + 3f;
-                if (_btnDelete != null) MenuClone.SetText(_btnDelete.transform, "Confirm?");
-                return;
-            }
-            _deleteArmedUntil = -1f;
+            if (!Confirm(_btnDelete, "Delete", "Confirm?")) return;
             int deleted = SaveSync.DeleteCoopSaves();
             MelonLogger.Msg($"[lobby-ui] deleted {deleted} co-op save file(s)");
-            if (_btnDelete != null) MenuClone.SetText(_btnDelete.transform, "Delete");
             Refresh();
+        }
+
+        private static void ClickNewCampaignButton()
+        {
+            if (!CoopNet.IsHost || !SaveSync.RedirectVerified) return;
+            if (CampaignSlots.Info(CampaignSlots.Selected).HasSave && !Confirm(_btnNewCampaign, "New Campaign", "Overwrite?")) return;
+            ClickNewCampaign();
+        }
+
+        /// <summary>True on the second click within 3 s. The first shows <paramref name="ask"/> on the button.</summary>
+        private static bool Confirm(Button b, string label, string ask)
+        {
+            bool second = _armed == b && Time.realtimeSinceStartup < _armedUntil;
+            Disarm();
+            if (second || b == null) return second;
+            _armed = b;
+            _armedLabel = label;
+            _armedUntil = Time.realtimeSinceStartup + 3f;
+            MenuClone.SetText(b.transform, ask);
+            return false;
+        }
+
+        private static void Disarm()
+        {
+            if (_armed != null) MenuClone.SetText(_armed.transform, _armedLabel);
+            _armed = null;
+        }
+
+        private static void ClickRow(int n)
+        {
+            if (_view != View.Save || !CoopNet.IsHost || !SaveSync.RedirectVerified || n > CampaignSlots.Count) return;
+            Disarm();
+            CampaignSlots.Select(n);
+            Refresh();
+        }
+
+        /// <summary>The bench picked a campaign without a row click.</summary>
+        public static void OnSlotChanged()
+        {
+            Disarm();
+            if (IsOpen && _view == View.Save) Refresh();
+        }
+
+        /// <summary>Bench: "slot|scene|date|time" of every visible row, "|selected" on the highlighted one.</summary>
+        public static List<string> RowTexts()
+        {
+            var texts = new List<string>();
+            if (!IsOpen) return texts;
+            static string Text(Transform t) => MenuClone.GetTmp(t)?.text ?? "";
+            foreach (var r in _rows)
+            {
+                if (r.Root == null || !r.Root.gameObject.activeSelf) continue;
+                texts.Add($"{Text(r.SlotName)}|{Text(r.SceneName)}|{Text(r.Date)}|{Text(r.PlayTime)}"
+                    + (r.Highlight != null && r.Highlight.activeSelf ? "|selected" : ""));
+            }
+            return texts;
         }
 
         public static void Show()
@@ -203,7 +297,8 @@ namespace IronBlightMP.UI
             EnsureActionButtons();
             _openPending = false;
             _view = View.Players;
-            _deleteArmedUntil = -1f;
+            Disarm();
+            CampaignSlots.ForgetInfo();
             _gridCache = MenuClone.Find(ButtonGridPath);
             if (_gridCache != null) _gridCache.gameObject.SetActive(false);
             if (_panel != null) _panel.SetActive(true);
@@ -276,11 +371,7 @@ namespace IronBlightMP.UI
             catch { }
 
             float now = Time.realtimeSinceStartup;
-            if (_deleteArmedUntil > 0f && now >= _deleteArmedUntil)
-            {
-                _deleteArmedUntil = -1f;
-                if (_btnDelete != null) MenuClone.SetText(_btnDelete.transform, "Delete");
-            }
+            if (_armed != null && now >= _armedUntil) Disarm();
 
             if (now >= _nextRefresh)
             {
@@ -383,17 +474,24 @@ namespace IronBlightMP.UI
                 for (int i = 0; i < count; i++)
                 {
                     var r = grid.GetChild(i);
-                    var hl = r.Find("Highlight");               // vanilla shows it only on hover; our rows are display-only
+                    int n = i + 1;
+                    r.name = "IBMP_Row_" + n;
+                    var hl = r.Find("Highlight");               // vanilla shows it only on hover; we mark the picked campaign with it
                     if (hl != null) hl.gameObject.SetActive(false);
                     var btn = r.GetComponent<Button>();
                     if (btn != null)
                     {
-                        btn.onClick = new Button.ButtonClickedEvent();
+                        btn.transition = Selectable.Transition.None;     // its tint keeps the highlight invisible unless hovered
+                        if (hl != null) hl.GetComponent<CanvasRenderer>()?.SetColor(new Color(0.17f, 0.36f, 0.4f, 0.6f));   // dark blue: the text on it is white
+                        btn.onClick = new Button.ButtonClickedEvent();   // replaces ours too when the panel is cached again
+                        MenuClone.OnClick(btn, () => ClickRow(n));
                         btn.interactable = false;
                     }
                     _rows.Add(new RowRefs
                     {
                         Root = r,
+                        Button = btn,
+                        Highlight = hl != null ? hl.gameObject : null,
                         SlotName = r.Find("SlotName"),
                         SceneName = r.Find("SceneName"),
                         Date = r.Find("Date"),
@@ -467,7 +565,7 @@ namespace IronBlightMP.UI
                 _btnSaveFile = MakeBtn("IBMP_Btn_SaveFile", "Save File", ShowSaveView);
 
                 _btnContinue = MakeBtn("IBMP_Btn_Continue", "Continue", ClickContinueLatest);
-                _btnNewCampaign = MakeBtn("IBMP_Btn_NewCampaign", "New Campaign", ClickNewCampaign);
+                _btnNewCampaign = MakeBtn("IBMP_Btn_NewCampaign", "New Campaign", ClickNewCampaignButton);
                 _btnDelete = MakeBtn("IBMP_Btn_Delete", "Delete", ClickDeleteSave);
                 _btnBack = MakeBtn("IBMP_Btn_Back", "Back", ShowPlayersView);
 
@@ -482,6 +580,7 @@ namespace IronBlightMP.UI
         private static void ApplyView()
         {
             bool players = _view == View.Players;
+            bool hostSave = !players && !CoopNet.IsClient;
             if (_header != null) { MenuClone.SetText(_header, "Co-op"); _header.gameObject.SetActive(players); }   // vanilla Load Game has no header; the icons take its place
             foreach (var ic in _icons) if (ic != null) ic.SetActive(!players);
 
@@ -489,17 +588,20 @@ namespace IronBlightMP.UI
             if (_btnInvite != null) _btnInvite.gameObject.SetActive(players);
             if (_btnSaveFile != null) _btnSaveFile.gameObject.SetActive(players);
 
-            if (_btnContinue != null) _btnContinue.gameObject.SetActive(!players);
-            if (_btnNewCampaign != null) _btnNewCampaign.gameObject.SetActive(!players);
-            if (_btnDelete != null) _btnDelete.gameObject.SetActive(!players);
+            if (_btnContinue != null) _btnContinue.gameObject.SetActive(hostSave);
+            if (_btnNewCampaign != null) _btnNewCampaign.gameObject.SetActive(hostSave);
+            if (_btnDelete != null) _btnDelete.gameObject.SetActive(hostSave);
             if (_btnBack != null) _btnBack.gameObject.SetActive(!players);
         }
 
-        private static void SetRow(int index, string slot, string col1, string col2, string col3, float alpha)
+        private static void SetRow(int index, string slot, string col1, string col2, string col3, float alpha,
+            bool clickable = false, bool selected = false)
         {
             if (index < 0 || index >= _rows.Count) return;
             var r = _rows[index];
             r.Root.gameObject.SetActive(true);
+            if (r.Button != null && r.Button.interactable != clickable) r.Button.interactable = clickable;
+            if (r.Highlight != null && r.Highlight.activeSelf != selected) r.Highlight.SetActive(selected);
             MenuClone.SetText(r.SlotName, slot);
             MenuClone.SetText(r.SceneName, col1);
             MenuClone.SetText(r.Date, col2);
@@ -508,6 +610,11 @@ namespace IronBlightMP.UI
             MenuClone.SetAlpha(r.SceneName, alpha);
             MenuClone.SetAlpha(r.Date, alpha);
             MenuClone.SetAlpha(r.PlayTime, alpha);
+        }
+
+        private static void HideRow(int index)
+        {
+            if (index >= 0 && index < _rows.Count) _rows[index].Root.gameObject.SetActive(false);
         }
 
         private static void Refresh()
@@ -565,7 +672,10 @@ namespace IronBlightMP.UI
             if (_btnInvite != null)
                 MenuClone.SetInteractable(_btnInvite, SteamLobby.HaveLobby);
             if (_btnSaveFile != null)
+            {
+                MenuClone.SetText(_btnSaveFile.transform, isHost ? $"Campaign {CampaignSlots.Selected}" : "Save File");
                 MenuClone.SetInteractable(_btnSaveFile, true);
+            }
         }
 
         private static void RefreshSave()
@@ -573,55 +683,45 @@ namespace IronBlightMP.UI
             bool isHost = CoopNet.IsHost || !CoopNet.IsClient;
             bool verified = SaveSync.RedirectVerified;
             bool hasSave = false;
-            try { hasSave = SaveSystem.IsThereSave(); } catch { }
 
-            int shown = 0;
-            try
+            if (!isHost)
             {
-                var infos = SaveSystem.GetAllSaveSlotInfos();
-                if (infos != null)
+                SetRow(0, "", "Host's save\nis used", "", "", 1f);   // two lines: the column is narrow
+                for (int i = 1; i < _rows.Count; i++) HideRow(i);
+            }
+            else if (!verified)
+            {
+                SetRow(0, "", "Preparing save folder...", "", "", 0.7f);
+                for (int i = 1; i < _rows.Count; i++) HideRow(i);
+            }
+            else
+            {
+                int selected = CampaignSlots.Selected;
+                for (int i = 0; i < _rows.Count; i++)
                 {
-                    for (int i = 0; i < infos.Count && shown < _rows.Count; i++)
+                    int n = i + 1;
+                    if (n > CampaignSlots.Count) { HideRow(i); continue; }   // its underline and '|' images go too
+                    var info = CampaignSlots.Info(n);
+                    string scene = "Empty", date = "—", time = "";
+                    if (info.HasSave)
                     {
-                        var info = infos[i];
-                        if (info == null) continue;
-                        string slot = (info.slotIndex + 1).ToString();
-                        if (!info.isValid)
-                        {
-                            SetRow(shown++, slot, "------", "--/--/---- | --:--:--", "--:--:--", 1f);   // vanilla empty-slot placeholders
-                            continue;
-                        }
-                        string scene = string.IsNullOrEmpty(info.sceneName) ? "------" : info.sceneName;
-                        string date = FormatDate(info.saveDateTime);
-                        string time = FormatTime(info.playTimeSeconds);
-                        SetRow(shown++, slot, scene, date, time, 1f);
+                        bool unread = string.IsNullOrEmpty(info.SaveDateTime);
+                        scene = string.IsNullOrEmpty(info.Scene) ? "------" : info.Scene;
+                        date = FormatDate(info.SaveDateTime);
+                        time = unread ? "--:--:--" : FormatTime(info.PlayTimeSeconds);
                     }
+                    bool picked = n == selected;
+                    SetRow(i, n.ToString(), scene, date, time, picked ? 1f : 0.55f, CoopNet.IsHost, picked);
                 }
+                hasSave = CampaignSlots.Info(selected).HasSave;
             }
-            catch (Exception e)
-            {
-                MelonLogger.Warning("[lobby-ui] GetAllSaveSlotInfos threw: " + e.Message);
-            }
-
-            if (shown == 0)
-            {
-                string status = verified ? "" : "Preparing save folder...";
-                SetRow(0, "1", "No co-op save yet", "—", status, 0.7f);
-                shown = 1;
-            }
-            for (int i = shown; i < _rows.Count; i++)
-                SetRow(i, "", "", "", "", 0f);
 
             if (_btnContinue != null)
                 MenuClone.SetInteractable(_btnContinue, isHost && verified && hasSave);
             if (_btnNewCampaign != null)
                 MenuClone.SetInteractable(_btnNewCampaign, isHost && verified);
             if (_btnDelete != null)
-            {
-                if (_deleteArmedUntil < 0f)
-                    MenuClone.SetText(_btnDelete.transform, "Delete");
                 MenuClone.SetInteractable(_btnDelete, isHost && verified && hasSave);
-            }
             if (_btnBack != null)
                 MenuClone.SetInteractable(_btnBack, true);
         }

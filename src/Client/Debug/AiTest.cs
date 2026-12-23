@@ -289,7 +289,7 @@ namespace IronBlightMP.Debugging
             ("emdie", "emdie id=<id> mode=damage|die [amount=N]  (kill, record method)", CmdEmDie),
             ("dbgmenu", "dbgmenu op=dump|menu open=0|1|reset|grant_ammo|refill|grant_weapon|equip_weapon|grant_all|catalog|spawn|break_melee|get_ammo|swing|pickup", CmdDbgMenu),
             ("quitmenu", "quitmenu [save=0|1]  (pause-menu 'Main Menu' as the player: host -> everyone to the lobby; client -> leaves the session at the menu)", a => new Dictionary<string, object> { ["called"] = Hooks.MenuDetours.CallOnMainMenu(a.Bool("save", true), asPlayer: true) }),
-            ("coopmenu","coopmenu op=open|close|save|back|start|newgame|vanillaload|click name=<GameObject>|state", CmdCoopMenu),
+            ("coopmenu","coopmenu op=open|close|save|back|start|newgame|slot n=<1..3>|vanillaload|click name=<GameObject>|state", CmdCoopMenu),
             ("help", "help", CmdHelp),
         };
 
@@ -2003,6 +2003,7 @@ namespace IronBlightMP.Debugging
                 case "back": IronBlightMP.UI.LobbyMenu.ShowPlayersView(); break;
                 case "start": IronBlightMP.UI.LobbyMenu.ClickStart(); break;
                 case "newgame": IronBlightMP.UI.LobbyMenu.ClickNewCampaign(); break;
+                case "slot": CampaignSlots.Select(a.Int("n", 0)); IronBlightMP.UI.LobbyMenu.OnSlotChanged(); break;
                 case "vanillaload": { var mc = UnityEngine.Object.FindObjectOfType<Il2Cpp.MainMenuCaller>(); mc?.OnDisplaySaveSlotsToTexts(); var c = IronBlightMP.UI.MenuClone.Find("Canvas/LoadGameMenu/Content"); c?.gameObject.SetActive(true); break; }   // dev: open the vanilla Load Game panel for visual reference
                 case "click":   // dev: fire a real Button.onClick (exercises our listeners) by GameObject name
                 {
@@ -2019,7 +2020,9 @@ namespace IronBlightMP.Debugging
                 ["state"] = CoopSession.Current.ToString(),
                 ["verified"] = SaveSync.RedirectVerified,
                 ["folder"] = SaveSync.CoopFolder ?? "",
-                ["open"] = IronBlightMP.UI.LobbyMenu.IsOpen
+                ["open"] = IronBlightMP.UI.LobbyMenu.IsOpen,
+                ["campaign"] = CampaignSlots.Selected,
+                ["rows"] = IronBlightMP.UI.LobbyMenu.RowTexts()
             };
         }
 

@@ -319,6 +319,19 @@ namespace IronBlightMP.Sync
             catch (Exception e) { LogErrorOnce("EnsureFiles", e); }
         }
 
+        /// <summary>Host, New Campaign: the difficulty and modifiers picked in the menu, into the co-op folder.</summary>
+        internal static void SaveChoice(int gameMode, byte? modBits)
+        {
+            try
+            {
+                if (!SaveSync.RedirectActive || !SaveSync.RedirectVerified) return;
+                WriteGameModeFile(SaveSystem.gameModeSavePath, gameMode);
+                if (modBits.HasValue) WriteModifiersFile(SaveSystem.modifiersSavePath, modBits.Value);
+                MelonLogger.Msg($"[difficulty] new campaign: mode={gameMode} mods={(modBits.HasValue ? "0x" + modBits.Value.ToString("X2") : "as saved by the game")}");
+            }
+            catch (Exception e) { LogErrorOnce("SaveChoice", e); }
+        }
+
         private static void WriteGameModeFile(string path, int gameMode)
         {
             string dir = Path.GetDirectoryName(path);

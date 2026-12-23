@@ -106,6 +106,32 @@ in that second is in the inventory and lies in the world again.
 
 In co-op the loading screen now stays until that second is over, so it cannot happen there. If the game fixes it, `SaveSync.WorldUp` can go back to the shorter wait.
 
+## 5. Difficulty and modifiers of a second New Game are ignored
+
+**Status:** not reported. Found 2026-12-23 on v1.08, with our mod installed; not reproduced without it.
+
+### Report text
+
+> **The difficulty picked for a New Game is lost after returning to the main menu**
+>
+> Version: 1.08 (Steam, Windows)
+>
+> **Steps**
+> 1. Start the game, load a save or start a game, then quit to the main menu.
+> 2. Choose New Game, pick Hard and start.
+>
+> **Expected:** the new game runs on Hard. **Actual:** the difficulty is not saved; the game keeps the one stored before (Normal if there is none).
+
+### Evidence
+
+- First visit to the menu: clicking Hard writes `gameMode.json`. After one return to the menu the same click writes nothing.
+- The panel (`NewGameMenu`) sits on an object that survives scene changes, but its difficulty buttons call `MainMenuCaller` on `3d GUI`, an object of the menu scene.
+  After a reload the likely cause is that they still point at the destroyed first one (not inspected directly). The modifier toggles are probably affected too.
+
+### Our workaround
+
+Co-op only: `LobbyMenu.SaveNewGameChoice` writes the picked difficulty and the visible modifiers when a New Campaign starts. Single-player is unchanged.
+
 ## Also known
 - **A New Campaign started without closing the game keeps the old playtime** (`MainMenu.OnNewGame` never resets `totalPlayTimeSeconds`; seen in the code only). It counts towards the ending.
 - **A swapped melee weapon takes over the new one's durability** (v1.08, two of our instances with the drop sync off, 2026-12-22): a spade with 12 swapped for one with 3 lies on the ground with 3. Not checked without the mod.

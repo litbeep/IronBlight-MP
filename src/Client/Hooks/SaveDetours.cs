@@ -20,6 +20,8 @@ namespace IronBlightMP.Hooks
     //   SaveSystem.get_gameModeSavePath  (same)
     //   SaveSystem.get_tutorialSavePath  (same)
     //   MainMenu.OnContinue(bool)        host: announce a coordinated load; client: swallow -> LoadRequest
+    //   SaveSystem.DeleteSave()          while redirected: delete the co-op files only (the original also deletes
+    //                                    the map fog in persistentDataPath, which is not redirected)
     // SaveSystem.saveDirectory / *SavePath are computed get-only properties (no static field to patch), so
     // the redirect is done on the slot/index path getters; modifiers/gameMode/tutorial paths stay shared.
     // Value-type args (bool/int) -> native detours only; our own calls go through the trampolines.
@@ -30,6 +32,7 @@ namespace IronBlightMP.Hooks
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate void OnContinueDel(IntPtr self, byte reset, IntPtr mi);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate IntPtr PathIntDel(int slot, IntPtr mi);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate IntPtr PathGetDel(IntPtr mi);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate void DeleteSaveDel(IntPtr mi);
 
         private static NativeHook<SaveGameDel> _sgHook;      private static SaveGameDel _sgDetour, _sgOrig;
         private static NativeHook<OnContinueDel> _ocHook;    private static OnContinueDel _ocDetour, _ocOrig;
@@ -41,11 +44,12 @@ namespace IronBlightMP.Hooks
         private static NativeHook<PathGetDel> _gmHook;       private static PathGetDel _gmDetour, _gmOrig;
         private static NativeHook<PathGetDel> _tutHook;      private static PathGetDel _tutDetour, _tutOrig;
         private static NativeHook<PathGetDel> _fowHook;      private static PathGetDel _fowDetour, _fowOrig;   // FogOfWarManager.DefaultSavePath (map fog, 'FOW<scene>')
+        private static NativeHook<DeleteSaveDel> _dsHook;    private static DeleteSaveDel _dsDetour, _dsOrig;
         private static IntPtr _sgPtr, _ocPtr;
-        private static bool _sgDone, _ocDone, _gspDone, _rspDone, _sipDone, _sdDone, _modDone, _gmDone, _tutDone, _fowDone, _disabled;
+        private static bool _sgDone, _ocDone, _gspDone, _rspDone, _sipDone, _sdDone, _modDone, _gmDone, _tutDone, _fowDone, _dsDone, _disabled;
         private static readonly HashSet<string> _nullLogged = new HashSet<string>();
 
-        public static bool Ready => _sgDone && _ocDone && _gspDone && _rspDone && _sipDone && _sdDone && _modDone && _gmDone && _tutDone && _fowDone;
+        public static bool Ready => _sgDone && _ocDone && _gspDone && _rspDone && _sipDone && _sdDone && _modDone && _gmDone && _tutDone && _fowDone && _dsDone;
 
         public static void TryInstall()
         {
@@ -64,6 +68,8 @@ namespace IronBlightMP.Hooks
             if (!_ocDone) _ocDone = Install(typeof(MainMenu), "OnContinue", new[] { typeof(bool) }, ref _ocPtr,
                 ref _ocDetour, OnContinueDetour, ref _ocOrig, ref _ocHook, "MainMenu.OnContinue");
             IntPtr dummy = IntPtr.Zero;
+            if (!_dsDone) _dsDone = Install(typeof(SaveSystem), "DeleteSave", Type.EmptyTypes, ref dummy,
+                ref _dsDetour, DeleteSaveDetour, ref _dsOrig, ref _dsHook, "SaveSystem.DeleteSave");
             if (!_gspDone) _gspDone = Install(typeof(SaveSystem), "GetSlotPath", new[] { typeof(int) }, ref dummy,
                 ref _gspDetour, GetSlotPathDetour, ref _gspOrig, ref _gspHook, "SaveSystem.GetSlotPath");
             if (!_rspDone) _rspDone = Install(typeof(SaveSystem), "ResolveSavePath", new[] { typeof(int) }, ref dummy,
@@ -159,7 +165,28 @@ namespace IronBlightMP.Hooks
             return MenuDetours.CallOnMainMenu(isSave, asPlayer: false);
         }
 
+        /// <summary>SaveSystem.GetSlotPath(slot), redirected. Through the trampoline: an int argument.</summary>
+        public static string SlotPath(int slot)
+        {
+            if (_gspOrig == null) return null;
+            IntPtr p = _gspOrig(slot, IntPtr.Zero);
+            return p == IntPtr.Zero ? null : SaveSync.Redirect(IL2CPP.Il2CppStringToManaged(p));
+        }
+
         // ---- shims ----
+
+        // persistentDataPath is not redirected, so the original would delete the real single-player map files.
+        private static void DeleteSaveDetour(IntPtr mi)
+        {
+            bool redirected = false;
+            try
+            {
+                redirected = SaveSync.RedirectActive;
+                if (redirected) SaveSync.DeleteGameSaves();
+            }
+            catch (Exception e) { MelonLogger.Error("[save-sync] DeleteSave shim threw: " + e); }
+            if (!redirected && _dsOrig != null) _dsOrig(mi);
+        }
 
         private static void SaveGameDetour(byte isTrigger, IntPtr mi)
         {

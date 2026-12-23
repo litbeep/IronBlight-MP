@@ -154,7 +154,7 @@ namespace IronBlightMP.Sync
             return _origDir;
         }
 
-        private static string CoopRoot
+        internal static string CoopRoot
         {
             get
             {
@@ -198,17 +198,22 @@ namespace IronBlightMP.Sync
                 }
                 else
                 {
-                    sub = "host";
+                    sub = CampaignSlots.FolderName;
                 }
-                // Dev: a second bench running beside a normal game must not share IBMP_Coop\host (all copies of the
-                // game share one LocalLow save root). IBMP_SAVE_TAG=<tag> -> IBMP_Coop\<sub>_<tag>.
+                return Path.Combine(orig, "IBMP_Coop", sub + TagSuffix);
+            }
+        }
+
+        /// <summary>Dev: a second bench running beside a normal game must not share IBMP_Coop\host (all copies of the
+        /// game share one LocalLow save root). IBMP_SAVE_TAG=&lt;tag&gt; -> "_&lt;tag&gt;" on our folders and files there.</summary>
+        internal static string TagSuffix
+        {
+            get
+            {
                 string tag = Environment.GetEnvironmentVariable("IBMP_SAVE_TAG");
-                if (!string.IsNullOrWhiteSpace(tag))
-                {
-                    foreach (char c in Path.GetInvalidFileNameChars()) tag = tag.Replace(c, '_');
-                    sub += "_" + tag.Trim();
-                }
-                return Path.Combine(orig, "IBMP_Coop", sub);
+                if (string.IsNullOrWhiteSpace(tag)) return "";
+                foreach (char c in Path.GetInvalidFileNameChars()) tag = tag.Replace(c, '_');
+                return "_" + tag.Trim();
             }
         }
 
@@ -264,7 +269,8 @@ namespace IronBlightMP.Sync
                     }
                 }
 
-                if (CoopSession.DevMode && !CoopNet.IsClient && Directory.GetFiles(dir, "savegame_*.json").Length == 0)
+                if (CoopSession.DevMode && !CoopNet.IsClient && CampaignSlots.Selected == 1   // campaigns 2 and 3 can stay empty
+                    && Directory.GetFiles(dir, "savegame_*.json").Length == 0)
                 {
                     int copied = 0;
                     foreach (string src in Directory.GetFiles(orig))
@@ -318,6 +324,7 @@ namespace IronBlightMP.Sync
         private static void VerifyRedirect()
         {
             _redirectOk = false;
+            CampaignSlots.ForgetInfo();
             try
             {
                 string rd = RedirectDir;
@@ -360,12 +367,15 @@ namespace IronBlightMP.Sync
             string rd = RedirectDir;
             if (string.IsNullOrEmpty(rd) || !IsUnderCoopRoot(rd) || !Directory.Exists(rd)) return 0;
             int count = 0;
+            ForgetMirror();
             try
             {
                 var targets = new List<string>(Directory.GetFiles(rd, "savegame_*.json"));
+                targets.AddRange(Directory.GetFiles(rd, "savegame_*.json.bak"));
                 targets.AddRange(Directory.GetFiles(rd, "FOW*"));   // map fog belongs to the campaign too
                 string idx = Path.Combine(rd, "saveindex.json");
                 if (File.Exists(idx)) targets.Add(idx);
+                if (File.Exists(idx + ".bak")) targets.Add(idx + ".bak");
                 foreach (string f in targets)
                 {
                     if (!IsUnderCoopRoot(f)) continue;
@@ -375,7 +385,72 @@ namespace IronBlightMP.Sync
                 }
             }
             catch (Exception e) { Warn("DeleteCoopSaves threw: " + e.Message); }
+            CampaignSlots.ForgetInfo();
             return count;
+        }
+
+        /// <summary>SaveSystem.DeleteSave while redirected (SaveDetours): the files the game would delete, in the co-op
+        /// folder only. The map fog is not among them: the game looks for it in the real save folder.</summary>
+        internal static void DeleteGameSaves()
+        {
+            string rd = RedirectDir;
+            if (string.IsNullOrEmpty(rd) || !IsUnderCoopRoot(rd)) { Warn("DeleteSave: no co-op folder, nothing deleted"); return; }
+            int count = 0;
+            void Delete(Func<string> get, string suffix = "")
+            {
+                try
+                {
+                    string path = get();
+                    if (string.IsNullOrEmpty(path)) return;
+                    path += suffix;
+                    if (!IsUnder(path, rd) || !File.Exists(path)) return;
+                    File.Delete(path);
+                    count++;
+                }
+                catch (Exception e) { Warn("DeleteSave: " + e.Message); }
+            }
+            Delete(() => SaveSystem.tutorialSavePath);
+            Delete(() => SaveSystem.modifiersSavePath, ".bak");
+            int slots = 0;
+            try { slots = SaveSystem.SAVE_SLOT_COUNT; }
+            catch (Exception e) { Warn("DeleteSave: " + e.Message); }
+            for (int i = 0; i < slots; i++)
+            {
+                Delete(() => SaveDetours.SlotPath(i));
+                Delete(() => SaveDetours.SlotPath(i), ".bak");
+            }
+            Delete(() => SaveSystem.saveIndexPath);
+            CampaignSlots.ForgetInfo();
+            Log($"DeleteSave: deleted {count} co-op save file(s) in '{rd}'");
+        }
+
+        /// <summary>Host, at the main menu: <paramref name="apply"/> changes which folder <see cref="RedirectDir"/> names.
+        /// False when refused, or when the new folder does not verify (then <paramref name="undo"/> ran).</summary>
+        internal static bool SwitchHostFolder(Action apply, Action undo)
+        {
+            string no = !RedirectActive ? "no co-op session"
+                : !CoopNet.IsHost ? "only the host can"
+                : !SaveDetours.Ready ? "save hooks not ready"
+                : SceneSync.LocalScene != "MainMenu" ? "not at the main menu"
+                : Loading || SceneSync.LoadingLocally ? "a load is running"
+                : IsSaving() ? "the game is saving" : null;
+            if (no != null) { Log("campaign switch refused: " + no); return false; }
+            try { StampPendingSave(); }   // a quit save not stamped yet belongs to the old folder
+            catch (Exception e) { Warn("stamping the last save threw: " + e.Message); }
+            ForgetMirror();
+            apply();
+            EnsureCoopFolder(RedirectDir);
+            VerifyRedirect();
+            bool ok = _redirectOk;
+            if (!ok)
+            {
+                Warn("campaign switch: the folder did not verify - switching back");
+                undo();
+                EnsureCoopFolder(RedirectDir);
+                VerifyRedirect();
+            }
+            _verifyPending = false;
+            return ok;
         }
 
         // ================= lifecycle hooks =================
@@ -549,13 +624,28 @@ namespace IronBlightMP.Sync
             catch (Exception e) { Warn("loot zone campaign reset threw: " + e.Message); }
             if (CoopNet.IsRunning) DropSync.OnNewCampaign();
             if (Disabled || !CoopNet.IsRunning || !CoopNet.IsHost || !RedirectActive) return;
+            DeleteCoopFog();
+            UI.LobbyMenu.SaveNewGameChoice();
+            SaveSystem.totalPlayTimeSeconds = 0f;   // the game goes on counting from the campaign played before
             _hostCampaign = Guid.NewGuid().ToString("N");
-            _hostBlob = null; _hostHash = null; _hostScene = null; _lastSentHash = null; _mirrorPending = false; _hLate = false;
+            ForgetMirror(); _hLate = false;
             _hWorldId = Guid.NewGuid().ToString("N");
             ChangeLog.Clear(); VisualHistory.Clear();
             Log($"new campaign {CShort(_hostCampaign)} ({_hostCampaign}): old mirror state dropped, the next save carries the id");
             SendCampaign();
             WatchMatch();
+        }
+
+        /// <summary>New Campaign: the old map fog goes. The game deletes it in the real save folder, not in ours.</summary>
+        private static void DeleteCoopFog()
+        {
+            try
+            {
+                string rd = RedirectDir;
+                if (string.IsNullOrEmpty(rd) || !IsUnderCoopRoot(rd) || !Directory.Exists(rd)) return;
+                foreach (string f in Directory.GetFiles(rd, "FOW*")) File.Delete(f);
+            }
+            catch (Exception e) { Warn("deleting the old map fog threw: " + e.Message); }
         }
 
         // ================= host: blob mirroring =================
@@ -567,6 +657,12 @@ namespace IronBlightMP.Sync
         /// <summary>UTC time the latest SaveGame call started (SaveDetours): a file older than this is not that save's output.</summary>
         internal static DateTime LastSaveStartUtc = DateTime.MinValue;
         private static int _xferId;
+
+        /// <summary>The mirrored save is no longer the world we will play.</summary>
+        private static void ForgetMirror()
+        {
+            _hostBlob = null; _hostHash = null; _hostScene = null; _lastSentHash = null; _mirrorPending = false;
+        }
 
         /// <summary>Host: a SaveGame just ran (detour) - mirror the finished file once the game is done writing.</summary>
         public static void HostOnSaveGame(bool isTrigger)
@@ -1426,6 +1522,7 @@ namespace IronBlightMP.Sync
                 Log($"merge: host world '{hostScene}' + own profile ({(profile == null ? "none" : applied + " player keys")}), position from {(ownPos ? "client's own" : "host")}");
                 byte[] merged = System.Text.Encoding.UTF8.GetBytes(host.ToJsonString());
                 if (!WriteMergedSlot(merged)) return false;
+                SwapCampaignFog(_cCampaign);   // only now: until the slot is written we may stay in the old world and save there
                 LootZoneSync.StageFromSave(ReadLootZones(hostBlob));
                 DropSync.StageReset();
                 return true;
@@ -1498,6 +1595,76 @@ namespace IronBlightMP.Sync
             return ok;
         }
 
+        // ================= client: map fog per campaign =================
+        // All campaigns of one host share the client's folder, and the fog files are named by scene only.
+        private const int StashedFogs = 3;
+
+        /// <summary>A campaign id as a folder name. It comes from the network.</summary>
+        private static string FogName(string campaign)
+        {
+            var name = new string((campaign ?? "").Where(c => char.IsAscii(c) && char.IsLetterOrDigit(c)).Take(64).ToArray());
+            return name.Length == 0 ? "legacy" : name;
+        }
+
+        private static void SwapCampaignFog(string campaign)
+        {
+            try
+            {
+                string dir = RedirectDir;
+                if (string.IsNullOrEmpty(dir) || !IsUnderCoopRoot(dir)) return;
+                string marker = Path.Combine(dir, "fogcampaign.txt");
+                string next = FogName(campaign);
+                string owner = File.Exists(marker) ? FogName(File.ReadAllText(marker).Trim())
+                    : FogName(_clientCampaign ?? (_profile != null ? ProfCampaign(_profile) : campaign));
+                if (owner != next)
+                {
+                    string stash = Path.Combine(dir, "fog");
+                    string mine = Path.Combine(stash, owner);
+                    string back = Path.Combine(stash, next);
+                    int away = MoveFog(dir, mine);
+                    int restored = MoveFog(back, dir);
+                    if (away > 0) Directory.SetLastWriteTimeUtc(mine, DateTime.UtcNow);
+                    if (Directory.Exists(back) && !Directory.EnumerateFileSystemEntries(back).Any()) Directory.Delete(back);
+                    Log($"map fog: campaign {CShort(campaign)} - stashed {away} file(s), brought back {restored}");
+                    PruneFog(stash, mine);
+                }
+                File.WriteAllText(marker, next);
+            }
+            catch (Exception e) { Warn("swapping the map fog threw: " + e.Message); }
+        }
+
+        private static int MoveFog(string from, string to)
+        {
+            if (!Directory.Exists(from)) return 0;
+            int count = 0;
+            foreach (string f in Directory.GetFiles(from, "FOW*"))
+            {
+                try
+                {
+                    Directory.CreateDirectory(to);
+                    File.Move(f, Path.Combine(to, Path.GetFileName(f)), true);
+                    count++;
+                }
+                catch (Exception e) { Warn($"moving map fog '{Path.GetFileName(f)}' threw: {e.Message}"); }
+            }
+            return count;
+        }
+
+        /// <summary>Keep the newest stashes; <paramref name="keep"/> (just stashed) is always one of them.</summary>
+        private static void PruneFog(string stash, string keep)
+        {
+            if (!Directory.Exists(stash)) return;
+            var old = Directory.GetDirectories(stash)
+                .OrderByDescending(d => string.Equals(d, keep, StringComparison.OrdinalIgnoreCase))
+                .ThenByDescending(Directory.GetLastWriteTimeUtc)
+                .Skip(StashedFogs);
+            foreach (string d in old)
+            {
+                try { Directory.Delete(d, true); }
+                catch (Exception e) { Warn("pruning stashed map fog threw: " + e.Message); }
+            }
+        }
+
         // ================= client: own-player profile capture =================
         private static int _capStage; private static float _capStart, _capAt, _capRetryAt, _capWantSince; private static DateTime _capStartUtc;
         private static string _capSha, _capWantSha, _capCampaign;
@@ -1519,16 +1686,26 @@ namespace IronBlightMP.Sync
             if (!SaveDetours.CallSaveGame(false, viaDetour: false)) { _capStage = 0; _capRetryAt = Now + 3f; }
         }
 
+        /// <summary>Keep <paramref name="keep"/> profiles per campaign, for the most recently used campaigns.</summary>
         private static void PruneProfiles(int keep)
         {
             try
             {
                 var files = new List<string>(Directory.GetFiles(ProfilesDir, "*.json"));
                 files.Sort((a, b) => File.GetLastWriteTimeUtc(b).CompareTo(File.GetLastWriteTimeUtc(a)));
-                for (int i = keep; i < files.Count; i++) { try { File.Delete(files[i]); } catch { } }
+                var kept = new Dictionary<string, int>();   // campaign -> profiles seen
+                foreach (var f in files)
+                {
+                    var p = TryReadProfile(f);
+                    string campaign = p == null ? "?" : ProfCampaign(p);   // unreadable files are a group of their own
+                    bool known = kept.TryGetValue(campaign, out int n);
+                    if ((known || kept.Count < ProfiledCampaigns) && n < keep) { kept[campaign] = n + 1; continue; }
+                    try { File.Delete(f); } catch { }
+                }
             }
             catch { }
         }
+        private const int ProfiledCampaigns = 5;
 
         private static void TickCapture()
         {

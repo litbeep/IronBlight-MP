@@ -1006,6 +1006,16 @@ at their doll. Kill-switch `IBMP_NO_INVENTORY_SYNC=1`.
   host folder so the launcher's autoload still has a save. Start/New Campaign/Continue stay disabled until every path
   verifies under the co-op folder. Session end compares a snapshot of the vanilla folder (`*.log` ignored: Unity's
   Player.log lives there) and logs `[ERROR] VANILLA SAVE FOLDER CHANGED` on any difference.
+- **Campaign slots (`Sync/CampaignSlots.cs`, host only).** The game's five save slots are a rotating autosave of ONE campaign, so each co-op campaign has its own folder: `IBMP_Coop\host`
+  (campaign 1, where all saves from before live), `host-2`, `host-3`, then the `IBMP_SAVE_TAG` suffix. The choice is in `IBMP_Coop\campaign[_tag].txt`. Loads always take the latest save of the
+  selected folder. `Select` works at the main menu only and stamps a waiting quit save first (it belongs to the old folder). `Info` reads another campaign through the game's own functions with a
+  short folder override; look on disk first, because asking the game for a path creates the folder. Dev modes seed the vanilla saves into campaign 1 only.
+  Clients keep one folder per host: profiles carry their campaign (10 kept per campaign, 5 campaigns), and the map fog is swapped when the campaign changes (`fog\<campaign>`, owner in `fogcampaign.txt`).
+- **`SaveSystem.DeleteSave` is replaced while redirected** (`SaveDetours`, native). It runs on every New Campaign and deletes `FOW*` through `Application.persistentDataPath`, which no getter
+  redirects: a co-op New Campaign deleted the single-player map files and kept the co-op ones. Ours deletes the same files in the co-op folder; `OnNewGame` removes the co-op fog.
+- **A second New Campaign in one process lost its difficulty and playtime.** The New Game panel outlives the menu scene, but its buttons and toggles call the `MainMenuCaller` of the first menu scene
+  (`docs/game-bugs.md`, 5). `LobbyMenu.SaveNewGameChoice` writes what the panels show. `totalPlayTimeSeconds` goes on from the campaign before, so `OnNewGame` sets it to 0 (the game then adds 600 s for a Chapter 1 start).
+- Bench: `coopmenu op=slot n=`, `op=click name=IBMP_Row_2`; `state` returns `campaign` and `rows`. Tests: `python .review/slots-test.py list switch new back delete logs`, `keep`, `ironman`, `overwrite`.
 - Any new game file written next to the saves must be checked the same way: run a co-op save and diff the vanilla folder.
 - **Inventory across levels.** A new level restores inventory with `Player.LoadLastSceneInventory()` ->
   `SaveSystem.LoadInventoryAttachmentsAndTools(db, -1)`, and -1 goes through `MainMenu.slotToLoad` (IDA, v1.08).
@@ -1055,12 +1065,12 @@ at their doll. Kill-switch `IBMP_NO_INVENTORY_SYNC=1`.
   of `LoadGameMenu/Content` created once and reused; it must be hidden on any non-menu scene and during a coordinated load.
 - Clones: destroy `Il2CppLocalization.TextObject` (it re-applies the localised text) and replace every
   `Button.onClick` with a new `ButtonClickedEvent` (persistent vanilla targets survive Instantiate). Row `Highlight` is
-  hover-only in vanilla: hide it.
+  hover-only in vanilla (the row Button tints it to alpha 0 otherwise). We mark the selected campaign with it: transition off, `CanvasRenderer.SetColor`. The bitmap font ignores text alpha.
 - `MainMenuCaller.ActivateButtonGrid(bool)` / `ActivateButtonGridESC(bool)` are value-type: never call them; toggle the
   grid GameObject. `MainMenu.DisplaySaveSlotsToTexts()` OPENS the Load Game panel - don't use it as a refresh.
 - Vanilla New Game X buttons get an extra runtime listener so a cancelled New Campaign returns to the lobby.
 - `IBMP_UI_PROBE=1` dumps every canvas (paths, TMP fonts, persistent onClick targets) to `UserData\ibmp_ui_<scene>.txt`.
-  Bench: `coopmenu op=open|close|save|back|start|newgame|click name=<GameObject>|state`.
+  Bench: `coopmenu op=open|close|save|back|start|newgame|slot n=<1..3>|click name=<GameObject>|state`.
 - Quit to menu (`Hooks/MenuDetours.cs`, native detour on `MainMenu.OnMainMenu(bool)`; kill switch `IBMP_NO_LOBBY_RETURN=1`):
   host quit sends `ReturnToLobby` (48); each client waits 1.5 s (8 s cap; no load/profile capture in flight), then calls
   OnMainMenu itself and lands in the lobby, still connected. A client quit sets `LeavingAtMenu`; >= 1 s after the menu is
