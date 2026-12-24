@@ -645,6 +645,17 @@ Consolidated 2026-12-18 from older per-subsystem notes.
 - Bench: `killzones`, `spawners` field `noKillAll`; walk in for real with `tp at=-76.86,-35.02,-369.99`. Verified 2026-12-22 on two local instances: either side walks in, both there, chaser, playing dead, soldier spawn, real army arrival,
   second entry, rejoin, load inside a zone, reload during a run, AI on with 80-140 ms delay and 2% loss, different levels, switch off. Not tested: Steam, 3+ players. `killzones vanilla=1` = the debug menu's "Kill ALL Enemies" (spares nobody).
 
+### Save points (`Sync/SavePointSync.cs`, `SavePoint` = 82; key /53, kill-switch `IBMP_NO_SAVEPOINT_SYNC=1`, set it on both sides)
+- `TriggerObjectActivator` with `isSaveTrigger`: `OnTriggerEnter` calls `SaveSystem.SaveGame(true)`, then `triggerOnce` switches the object off. Nothing else calls `SaveGame(true)` except the debug menu. With Cassette Saves on
+  the trigger does not call it at all, so nothing is sent. `Awake` keeps the collider off for the first 3 s of a level.
+- A client used to save into its own folder only, so a reload went back to the host's last save. Now the client writes nothing and asks the host, which saves as soon as it can (not downed, saving, loading or in a lift).
+  The save comes back as the usual mirror, and the client captures its profile (its own position) from it.
+- Each save point counts once for both. The host decides: a request for one that is used there does nothing. The host's own use is not sent, so the client's copy stays on and its later request is ignored (same after a rejoin).
+- **All 16 save points in Dormitory lack `triggerOnce`** (`docs/game-bugs.md`, 7); Prasnova (52) and the Epilogue have it. In co-op we set it when somebody walks in, and the game does the rest.
+- Different levels: the client's own save, as before. Reached while a load is in flight: sent after the release.
+- The game saves BEFORE it switches the trigger off, so a load puts the host's last save point back on, and standing in it saves once more. One the client reached is already off in the save.
+- Bench: `savepoints`, `python -X utf8 .review/sp-test.py <case...>`. The bench save has Cassette Saves on: trigger saves need `gameModifiers.json` without it.
+
 ### Bicycles (`Sync/BikeSync.cs`, `Sync/DollBike.cs`, `Sync/DollWeaponRigBike.cs`, `Sync/BikeSound.cs`, `Hooks/BikeDetours.cs`; `BikeRequest` = 73, `BikeState` = 74; key /39, kill-switch `IBMP_NO_BIKE_SYNC=1`, set it on both sides)
 - Prasnova only, one bike per `BikeColor`, so the colour is the key. The host owns the table colour -> rider + parked place and sends it on every change and every 2 s. A client's get-on waits for the host's answer (one round trip);
   if both press at once, one rides and the other can go on.

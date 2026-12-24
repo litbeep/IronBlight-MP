@@ -298,6 +298,7 @@ public class ModEntry : MelonMod
         Sync.DropSync.Tick();
         Sync.BikeSync.Tick();
         Sync.KillZoneSync.Tick();         // "kill zombies" zones: the host's run
+        Sync.SavePointSync.Tick();        // save points the client reached: the host saves
         Sync.ChangeLog.Tick();            // host change log: replay to a rejoined client
         Sync.DebrisSnapshot.Tick();       // host casing/mag snapshot: spawn for a rejoined client
         Sync.VisualHistory.Tick();        // host decal/impact history: replay to a rejoined client
@@ -390,6 +391,7 @@ public class ModEntry : MelonMod
         Sync.PunchCardSync.OnWorldReset();
         Sync.TriggerSync.OnWorldReset();
         Sync.TreeFall.OnWorldReset();
+        Sync.SavePointSync.OnWorldReset();
         Sync.EnemyGroupSync.OnWorldReset();
         Sync.BreakableSync.OnWorldReset();
         Sync.KeyItemSync.OnWorldReset();

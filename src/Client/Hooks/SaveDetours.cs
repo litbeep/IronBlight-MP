@@ -140,6 +140,8 @@ namespace IronBlightMP.Hooks
 
         private static void SaveGameDetour(byte isTrigger, IntPtr mi)
         {
+            try { if (isTrigger != 0 && SavePointSync.HandToHost()) return; }
+            catch (Exception e) { MelonLogger.Error("[savepoint] SaveGame shim threw: " + e); }
             SaveSync.LastSaveAt = UnityEngine.Time.realtimeSinceStartup;
             SaveSync.LastSaveStartUtc = DateTime.UtcNow;
             if (_sgOrig != null) _sgOrig(isTrigger, mi);

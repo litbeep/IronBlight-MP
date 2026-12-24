@@ -5,7 +5,7 @@ namespace IronBlightMP.Net
     {
         /// <summary>Connection key — clients must present this to be accepted (also a coarse
         /// version gate: bump it on breaking protocol changes so mismatched builds bounce).</summary>
-        public const string Key = "ironblight-mp/52";
+        public const string Key = "ironblight-mp/53";
 
         /// <summary>Default listen/connect port for direct LiteNetLib connections.</summary>
         public const int DefaultPort = 47600;
@@ -99,5 +99,6 @@ namespace IronBlightMP.Net
         PlayerSound = 79,       // either direction, reliable: sound id, op, pitch, volume, source key
         PlayerCallOut = 80,     // either to other, reliable, no payload: the sender is downed and calls for help
         MapReveal = 81,         // either way, reliable: op, scene, then newly explored map cells as runs, or nothing (HELLO: send me yours); host relays cells (Sync/MapSync.cs)
+        SavePoint = 82,         // client to host, reliable: world round, key of the save trigger the client reached (Sync/SavePointSync.cs)
     }
 }

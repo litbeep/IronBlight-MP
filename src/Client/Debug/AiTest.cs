@@ -230,6 +230,7 @@ namespace IronBlightMP.Debugging
             ("droppkt", "droppkt guid=<id> item=<prefab>  (announce a drop with this id without making it here)", CmdDropPacket),
             ("dropitem", "dropitem item=<prefab> [ammo=N] [at=x,y,z]  (what every inventory drop ends up calling)", CmdDropItem),
             ("killzones", "killzones [vanilla=1]  (run the game's kill-all before reporting zones and the host's run)", CmdKillZones),
+            ("savepoints", "savepoints [area=<guid> on=0|1]  (every save trigger, the save index of this machine's folder and the SavePointSync counters)", CmdSavePoints),
             ("newcampaign", "newcampaign  (host: New Campaign from here, the client is pulled in)", CmdNewCampaign),
             ("unlocks", "unlocks  (owned attachments and cures, world copies, pending and counters)", a => CmdUnlocks()),
             ("unlockwake", "unlockwake id=<guid> on=0|1  (switch the parent of that attachment or cure off or on, as streaming does)", CmdUnlockWake),

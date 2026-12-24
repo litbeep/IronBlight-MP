@@ -40,7 +40,7 @@ namespace IronBlightMP.Net
             || t == PacketType.LootZoneRoll || t == PacketType.LootZoneState
             || t == PacketType.KillZone || t == PacketType.ItemDrop
             || t == PacketType.BikeRequest || t == PacketType.BikeState
-            || t == PacketType.MapReveal;
+            || t == PacketType.MapReveal || t == PacketType.SavePoint;
 
         private static void Dispatch(PacketType type, int peerId, bool isHost, NetDataReader reader,
                                      Action<NetDataWriter, bool> reply, Action<string> log)
@@ -628,6 +628,7 @@ namespace IronBlightMP.Net
                 case PacketType.LootZoneState: if (!isHost) Sync.LootZoneSync.OnState(reader); break;
                 case PacketType.ItemDrop: Sync.DropSync.OnPacket(reader, peerId, isHost); break;
                 case PacketType.KillZone: if (isHost) Sync.KillZoneSync.OnRequest(reader); break;
+                case PacketType.SavePoint: if (isHost) Sync.SavePointSync.OnReached(reader); break;
                 case PacketType.BikeRequest: if (isHost) Sync.BikeSync.OnRequest(reader, peerId); break;
                 case PacketType.BikeState: if (!isHost) Sync.BikeSync.OnState(reader); break;
                 case PacketType.TankEvent: if (!isHost) Sync.TankSync.OnEvent(reader); break;

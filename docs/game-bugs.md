@@ -165,6 +165,30 @@ Co-op only: `LobbyMenu.SaveNewGameChoice` writes the picked difficulty and the v
 
 `Hooks/TweenGuard.cs`, always on: takes the callback away from a tween that holds up the loop. Off switch `IBMP_NO_TWEEN_GUARD=1`.
 
+## 7. Save points in Chapter 1 save again every time
+
+**Status:** not reported. Seen in our first Steam playtest (2026-12-23), reproduced 2026-12-24 on v1.08 with our mod installed and its fix switched off; not tried without the mod.
+
+### Report text
+
+> **Autosave triggers in Dormitory can be used again and again**
+>
+> Version: 1.08 (Steam, Windows)
+>
+> **Steps**
+> 1. In Chapter 1 go to an autosave point, for example the shed with the bolt cutters.
+> 2. Walk out and in again a few times.
+>
+> **Expected:** one save, as in the later levels. **Actual:** the game saves every time. There are five save slots in rotation, so five passes replace all older saves.
+>
+> **Likely cause:** `triggerOnce` is off on all 16 `Game Save Trigger` objects in Dormitory. It is on for all of them in Prasnova and the Epilogue.
+>
+> **Suggested fix:** switch `triggerOnce` on for the Dormitory triggers.
+
+### Our workaround
+
+`Sync/SavePointSync.cs`, co-op only: sets `triggerOnce` when a player walks in. Off switch `IBMP_NO_SAVEPOINT_SYNC=1`.
+
 ## Also known
 - **A New Campaign started without closing the game keeps the old playtime** (`MainMenu.OnNewGame` never resets `totalPlayTimeSeconds`; seen in the code only). It counts towards the ending.
 - **A swapped melee weapon takes over the new one's durability** (v1.08, two of our instances with the drop sync off, 2026-12-22): a spade with 12 swapped for one with 3 lies on the ground with 3. Not checked without the mod.

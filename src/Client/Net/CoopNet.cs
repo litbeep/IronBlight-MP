@@ -817,6 +817,7 @@ namespace IronBlightMP.Net
         }
 
         internal static void SendKillZone(NetDataWriter w) { if (ClientConnected) ToServer(w, true); }
+        internal static void SendSavePoint(NetDataWriter w) { if (ClientConnected) ToServer(w, true); }
 
         internal static void SendBikeRequest(NetDataWriter w) { if (ClientConnected) ToServer(w, true); }
 
