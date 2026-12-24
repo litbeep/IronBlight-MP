@@ -56,6 +56,14 @@ Consolidated 2026-12-18 from older per-subsystem notes.
   Disabling Input System actions/maps does **not** stop gameplay input — block at the
   `void Handler(CallbackContext)` methods instead (list in `Hooks/CoopPauseHooks.cs`). Never block
   `MainMenu.TogglePauseMenu`.
+- **One throwing LeanTween callback stops every animation in the game, for good.** `LeanTween.update` runs all tweens in one loop without a catch; finished ones are removed and get their callback only after it. If a per-frame callback
+  throws, tweens in lower slots restart forever (a door that keeps swinging), and nothing that waits for a tween goes on: inventory, holster, menu fade, every `delayedCall`. The game does this itself (`game-bugs.md`, 6).
+  - `Hooks/TweenGuard.cs` (no wire change, kill-switch `IBMP_NO_TWEEN_GUARD=1`): `LeanTween.frameRendered` two or more frames old = the loop broke off at `LeanTween.tween`. It takes that tween's per-frame callback away, so it still
+    runs out and its completion callback comes; if it goes on throwing, it is switched off. One `[tween]` warning names the callback: look there first when "doors, inventory and menu hang at once" is reported.
+  - Fields only. A detour around the loop would let the il2cpp exception pass through our frame and end the game.
+  - A throwing COMPLETION callback does no lasting harm: the tween is removed before the call. Running out of the 400 slots is something else (the new tween is refused, `LeanTween.delayedCall` throws at its caller).
+  - Bench: `tweens [list=1]`, `toolhand type=8 lock=<guid>` (inventory open on its Puzzle Keys page). Verified 2026-12-24 on two local instances, client and host: second click, quit to the lobby after it, plain unlock; the guard stays
+    out of a stalled frame, mass kill, level change, reload and menu. Not tested: Steam, 3+ players, a tween that throws without a callback.
 
 ## Networking / transport
 

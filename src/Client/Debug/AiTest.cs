@@ -202,6 +202,8 @@ namespace IronBlightMP.Debugging
             ("locks", "locks [radius=500]  (PuzzleLocks: guid, pos, unlocked, key types)", CmdLocks),
             ("keystate", "keystate  (PuzzleKeyHandler: currentLock, currentKeyType, isPreventUse, key usage table)", CmdKeyState),
             ("usekey", "usekey type=<KeyType int>  (sets currentKeyType, calls PuzzleKeyHandler.TryUnlockForward)", CmdUseKey),
+            ("tweens", "tweens [list=1]  (the game's animation library: frames its loop is behind, slots in use, what TweenGuard cut, inventory open)", CmdTweens),
+            ("toolhand", "toolhand [type=<KeyType int>] [lock=<guid>]  (type: take that tool in hand, with the inventory open; lock: does it move the player, and where to)", CmdToolHand),
             ("journal", "journal  (owned journal pages, index, open state, pending)", a => IronBlightMP.Sync.JournalSync.BenchJournal()),
             ("mapfog", "mapfog  (MapSync counters and the explored map areas)", a => IronBlightMP.Sync.MapSync.Bench()),
             ("doors", "doors [name=<part>]  (every door, sleeping ones too: awake, started, open, locked, yaw)", CmdDoors),

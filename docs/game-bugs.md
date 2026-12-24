@@ -132,6 +132,39 @@ In co-op the loading screen now stays until that second is over, so it cannot ha
 
 Co-op only: `LobbyMenu.SaveNewGameChoice` writes the picked difficulty and the visible modifiers when a New Campaign starts. Single-player is unchanged.
 
+## 6. A second click with a tool right after it opened a lock stops every animation
+
+**Status:** not reported. Seen in our first Steam playtest (2026-12-23), reproduced 2026-12-24 on v1.08 with our mod installed and its workaround switched off; not tried without the mod.
+
+### Report text
+
+> **Clicking again right after a crowbar opened a jammed door breaks the game until it is restarted**
+>
+> Version: 1.08 (Steam, Windows)
+>
+> **Steps**
+> 1. Go to a "Jammed Door" with the crowbar (for example the grocery store in Prasnova), take the crowbar in hand and use it on the door.
+> 2. Click again within half a second after the door gives way.
+>
+> **Expected:** nothing, or "nothing to use it on". **Actual:** the door swings open again and again, the crowbar stays in the hand, the inventory opens but does not close, and quitting to the
+> main menu does nothing.
+>
+> **Likely cause:** `PuzzleKeyHandler.WaitAndUnlock` keeps the player at `currentLock.playerMovePos` with a LeanTween `setOnUpdate` callback that runs 0.5 s longer than the unlock itself. The unlock already allows the tool
+> to be used again, and `UseCurrentKey` then sets `currentLock` to null. The callback throws in every frame, `LeanTween.update` never gets to its end, and so no tween in the game finishes any more, including the
+> `delayedCall` that would cancel this one.
+>
+> **Suggested fix:** keep the lock in a local variable for the callback, and leave `isPreventUse` set until the player is released.
+
+### Evidence
+
+- Bench, second click 0-50 ms after the unlock: the LeanTween loop is 71, then 132 frames behind and stays at `WaitAndUnlock>b__3`; the door's `ROTATE_LOCAL` tween restarts every 1.5 s; Tab opens the inventory, a second Tab does
+  nothing; the main menu never loads.
+- Only locks with `isMovePlayer` do this. Seen on both jammed doors in Prasnova (`c0dd4806`, `d85b10b2`); the nailed boards have no such position.
+
+### Our workaround
+
+`Hooks/TweenGuard.cs`, always on: takes the callback away from a tween that holds up the loop. Off switch `IBMP_NO_TWEEN_GUARD=1`.
+
 ## Also known
 - **A New Campaign started without closing the game keeps the old playtime** (`MainMenu.OnNewGame` never resets `totalPlayTimeSeconds`; seen in the code only). It counts towards the ending.
 - **A swapped melee weapon takes over the new one's durability** (v1.08, two of our instances with the drop sync off, 2026-12-22): a spade with 12 swapped for one with 3 lies on the ground with 3. Not checked without the mod.

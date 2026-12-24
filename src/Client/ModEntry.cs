@@ -240,6 +240,7 @@ public class ModEntry : MelonMod
         if (System.Environment.GetEnvironmentVariable("IBMP_NATIVE_TEST") == "1") { Hooks.NativeDetourTest.TryInstall(); Hooks.NativeDetourTest.Tick(); }
         if (System.Environment.GetEnvironmentVariable("IBMP_MINIMAL") == "1") { TryAutoLoad(); return; }
         NativeHooks.Tick();           // may this frame install a native hook? (before the TryInstall calls)
+        Hooks.TweenGuard.Tick();      // a throwing animation callback must not stop all the others
         CoopNet.Poll();
         CoopSession.Tick();
         PlayerSync.Tick();            // broadcast our transform
