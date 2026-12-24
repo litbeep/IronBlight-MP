@@ -28,6 +28,7 @@ namespace IronBlightMP.Sync
         {
             public ushort Id; public string Guid; public byte Kind; public NPC Npc; public int InstId;
             public bool Dead, Settled, LootDone;
+            public byte Killer;                   // player id of who made the kill; 0 = the host, also for everything that is nobody's
             public bool SeenAlive;                // it was in a snapshot alive, so its death must be announced
             public double DeadAt;                 // HostClock ms
             public uint DeathMs; public byte Clip;
@@ -94,6 +95,7 @@ namespace IronBlightMP.Sync
                 GibSync.Forget(guid);
                 EnemyLoot.HostForget(guid);
                 r.LootDone = false;
+                r.Killer = 0;
                 r.Npc = npc; r.InstId = inst; r.Anim = new AnimTrack(); r.SeenAlive = false; r.Dead = false; r.Settled = false; r.DeadAt = 0; r.StillSince = 0;
                 _byInst[inst] = r; _newRecs.Add(r);
                 return r;
@@ -270,6 +272,7 @@ namespace IronBlightMP.Sync
             w.Put(p.x); w.Put(p.y); w.Put(p.z); w.Put(q.x); w.Put(q.y); w.Put(q.z); w.Put(q.w);
             w.Put((byte)((startDead ? 1 : 0) | (playSfx ? 2 : 0) | (killAll ? 4 : 0) | (npc.isFakingDeath ? 8 : 0)));   // 8: killed while faking (the game skips its corpse cleanup)
             w.Put(npc.health);       // the game counts the kill and clears encounters from it
+            w.Put(r.Killer);
             EventPackets++;
             CoopNet.SendReliable(w);
             MelonLogger.Msg($"[enemy] death {r.Guid.Substring(0, Math.Min(8, r.Guid.Length))} id={r.Id} clip={r.Clip} startDead={startDead} killAll={killAll}");

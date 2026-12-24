@@ -425,7 +425,7 @@ namespace IronBlightMP.Net
                 {
                     string guid = reader.GetString();
                     float amount = reader.GetFloat();
-                    if (isHost) Sync.EnemySync.ApplyRemoteDamage(guid, amount);
+                    if (isHost) Sync.EnemySync.ApplyRemoteDamage(guid, amount, (byte)CoopNet.AssignedPlayerId(peerId));
                     break;
                 }
                 case PacketType.PlayerDowned:

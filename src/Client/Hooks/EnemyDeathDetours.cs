@@ -2,6 +2,7 @@ using System;
 using System.Runtime.InteropServices;
 using HarmonyLib;
 using Il2Cpp;
+using Il2CppInterop.Runtime;
 using MelonLoader;
 using IronBlightMP.Net;
 using IronBlightMP.Sync;
@@ -27,6 +28,10 @@ namespace IronBlightMP.Hooks
         public delegate void OnStaggerDel(IntPtr self, byte first, byte second, IntPtr methodInfo);
         private static OnStaggerDel _staggerOrig;
         private static bool _staggerDone;
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void SaySentenceDel(IntPtr self, IntPtr text, float delay, byte isWife, float punctuation, float wait, IntPtr methodInfo);
+        private static SaySentenceDel _talkOrig;
+        private static bool _talkDone;
 
         private static AnimateDeathDel _orig;
         private static bool _done, _disabled;
@@ -34,11 +39,13 @@ namespace IronBlightMP.Hooks
 
         public static void TryInstall()
         {
-            if (_disabled || (_done && _fakeDone && _staggerDone)) return;
+            if (_disabled || (_done && _fakeDone && _staggerDone && _talkDone)) return;
             if (Environment.GetEnvironmentVariable("IBMP_NO_DAMAGE_DETOUR") == "1") { _disabled = true; return; }
             if (!_fakeDone) _fakeDone = NativeHooks.Install(typeof(NPC), nameof(NPC.FakeDeath), new[] { typeof(bool) }, FakeDetour, ref _fakeOrig);
             if (!_staggerDone) _staggerDone = NativeHooks.Install(typeof(NPC), nameof(NPC.OnStagger),
                 new[] { typeof(bool), typeof(bool) }, StaggerDetour, ref _staggerOrig);
+            if (!_talkDone) _talkDone = NativeHooks.Install(typeof(PlayerTalk), nameof(PlayerTalk.SaySentence),
+                new[] { typeof(string), typeof(float), typeof(bool), typeof(float), typeof(float) }, TalkDetour, ref _talkOrig);
             if (!_done) _done = NativeHooks.Install(typeof(NPC), nameof(NPC.AnimateDeath),
                 new[] { typeof(bool), typeof(bool), typeof(bool) }, Detour, ref _orig);
         }
@@ -64,6 +71,14 @@ namespace IronBlightMP.Hooks
             }
             catch (Exception e) { MelonLogger.Error("[enemy] OnStagger shim threw: " + e); }
             if (_staggerOrig != null) _staggerOrig(self, first, second, mi);
+        }
+
+        // PlayerTalk.SaySentence: NPC.Die says its line here, also for a kill a teammate made (KillQuips).
+        private static void TalkDetour(IntPtr self, IntPtr text, float delay, byte isWife, float punctuation, float wait, IntPtr mi)
+        {
+            try { if (text != IntPtr.Zero && !KillQuips.Allow(IL2CPP.Il2CppStringToManaged(text))) return; }
+            catch (Exception e) { MelonLogger.Error("[enemy] SaySentence shim threw: " + e); }
+            if (_talkOrig != null) _talkOrig(self, text, delay, isWife, punctuation, wait, mi);
         }
 
         private static void Detour(IntPtr self, byte play, byte startDead, byte killAll, IntPtr mi)

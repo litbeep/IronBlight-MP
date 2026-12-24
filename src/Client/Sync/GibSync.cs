@@ -21,7 +21,7 @@ namespace IronBlightMP.Sync
 
         private struct Chunk { public Vector3 Pos, Vel, Ang; public Quaternion Rot; }
 
-        private sealed class Burst { public string Guid; public byte Part; public Vector3 Pos; public Quaternion Rot; public Chunk[] Chunks; public Chunk[] Rest; public uint Seen; }
+        private sealed class Burst { public string Guid; public byte Part; public Vector3 Pos; public Quaternion Rot; public Chunk[] Chunks; public Chunk[] Rest; public uint Seen; public byte By; }
 
         /// <summary>The chunks of one burst on this machine.</summary>
         private sealed class Set
@@ -269,6 +269,7 @@ namespace IronBlightMP.Sync
                         var npc = EnemySync.FindForHit(b.Guid);
                         if (npc == null) { MelonLogger.Msg($"[gib] burst for unknown enemy {b.Guid}: dropped"); return; }
                         if ((MissingMask(b.Guid) & (1 << b.Part)) != 0) { MelonLogger.Msg($"[gib] {b.Guid} {PartNames[b.Part]} already gone: second burst dropped"); return; }
+                        b.By = (byte)CoopNet.AssignedPlayerId(peerId);
                         Apply(b, npc);
                         CoopNet.RelayReliable(peerId, relay);
                     }
@@ -335,7 +336,7 @@ namespace IronBlightMP.Sync
             // a head burst always kills, whatever the difficulty scaling did to the hit
             if (b.Part == 0 && CoopNet.IsHost && !npc.GetIsDead())
             {
-                try { npc.TakeDamage(100000f); } catch (Exception e) { MelonLogger.Warning("[gib] head burst kill threw: " + e.Message); }
+                try { KillQuips.Hit(npc, EnemyHost.Find(npc), b.By, 100000f); } catch (Exception e) { MelonLogger.Warning("[gib] head burst kill threw: " + e.Message); }
             }
         }
 

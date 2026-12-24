@@ -25,6 +25,7 @@ namespace IronBlightMP.Sync
         private sealed class DeathEv
         {
             public double Ms; public byte Clip; public Vector3 Pos; public Quaternion Rot; public byte Flags; public float Health;   // 0 when learned from a settled corpse
+            public byte Killer;
         }
         private sealed class Corpse
         {
@@ -376,14 +377,14 @@ namespace IronBlightMP.Sync
             byte epoch = r.GetByte(); ushort id = r.GetUShort(); string guid = r.GetString(); uint hostMs = r.GetUInt(); byte clip = r.GetByte();
             var pos = new Vector3(r.GetFloat(), r.GetFloat(), r.GetFloat());
             var rot = new Quaternion(r.GetFloat(), r.GetFloat(), r.GetFloat(), r.GetFloat());
-            byte flags = r.GetByte(); float health = r.GetFloat();
+            byte flags = r.GetByte(); float health = r.GetFloat(); byte killer = r.GetByte();
             if (epoch != _epoch) NewEpoch(epoch);
             _byId[id] = guid;
             var m = GetMirror(guid);
             if (m.Death != null && m.Death.Ms > 0) return; // already known
             if (m.Death == null) m.Final = false;
             double ms = EnemyTimeline.HaveBatch ? EnemyTimeline.Unwrap(hostMs) : hostMs;
-            m.Death = new DeathEv { Ms = ms, Clip = clip, Pos = pos, Rot = rot, Flags = flags, Health = health };
+            m.Death = new DeathEv { Ms = ms, Clip = clip, Pos = pos, Rot = rot, Flags = flags, Health = health, Killer = killer };
             // the death instant is the last sample of the live movement: the enemy dies exactly where its movement ended
             m.Buf.Add(new EnemySample { Ms = ms, Pos = pos, Yaw = rot.eulerAngles.y, Rot = rot, HasRot = true, Speed = 0f, Flags = EnemyHost.FlagDying | EnemyHost.FlagRot, Death = true });
         }
@@ -627,7 +628,7 @@ namespace IronBlightMP.Sync
                     // Die() counts the kill and fires the "all friends dead" triggers from health, not from IsDead:
                     // give the copy the health the host's enemy died with.
                     if ((ev.Flags & 1) == 0) npc.health = ev.Health;
-                    npc.Die((ev.Flags & 1) != 0, (ev.Flags & 2) != 0, (ev.Flags & 4) != 0);
+                    KillQuips.Die(npc, (ev.Flags & 1) != 0, (ev.Flags & 2) != 0, (ev.Flags & 4) != 0, ev.Killer);
                 }
             }
             catch (System.Exception) when (DiedWithoutSpawner(npc)) { }
@@ -941,13 +942,13 @@ namespace IronBlightMP.Sync
             return rec != null && rec.Npc != null ? rec.Npc : ResolveNpc(guid, false);
         }
 
-        public static void ApplyRemoteDamage(string guid, float amount)
+        public static void ApplyRemoteDamage(string guid, float amount, byte player)
         {
             var rec = EnemyHost.FindByGuid(guid);
             NPC npc = rec != null && rec.Npc != null ? rec.Npc : null;
             if (npc == null) npc = ResolveNpc(guid, false);
             if (npc == null || npc.GetIsDead()) return;
-            try { npc.TakeDamage(amount); }
+            try { KillQuips.Hit(npc, rec, player, amount); }
             catch (System.Exception) when (DiedWithoutSpawner(npc)) { }
             catch (System.Exception e) { MelonLogger.Warning("[enemy] host apply damage threw: " + e.Message); }
         }

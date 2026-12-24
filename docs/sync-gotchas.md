@@ -231,6 +231,11 @@ Consolidated 2026-12-18 from older per-subsystem notes.
   `CoopNet.SuppressPlayerDamageRoute` prevents the double route, `ProjectileHitDedupe` the Body+Head
   double count. The `Player.TakeDamage` host→client routing is still a spawner-scan heuristic.
 - Client→host damage: `NPC.TakeDamage` on a client reports `NpcDamage` (spawner GUID) and suppresses local.
+- **The line after a kill** (`Sync/KillQuips.cs`; key /52, kill-switch `IBMP_NO_QUIP_SYNC=1`): `NPC.Die` itself rolls it (7.5%, not for start-dead or kill-all) and calls `PlayerTalk.SaySentence`, whoever made the kill.
+  Every machine runs every death, so each player rolled for each kill, and `SaySentence` also cuts off the line on screen. Now only the killer's machine says it: `NpcDeath` ends with the killer's player id
+  (`Rec.Killer`, 0 = the host and everything that is nobody's), and a native detour on `SaySentence` drops the line while a teammate's kill runs. It drops only texts from that enemy's `deathLines`: a death can start
+  a trigger whose story line comes in the same call. The scope sits around the interop call, not in a detour, because `Die()` can throw (tanks). A LiteNetLib `peerId` is not the player id: `CoopNet.AssignedPlayerId`.
+  Bench: `quips`; to force the roll, NOP the `jbe` after the compare in the bench process (`NPC.Die` RVA 0x6d4997 on v1.08).
 - Debug hotkeys (on unless `IBMP_DEBUG=0`): F6 spawn nearest spawner, F8 blowtorch, F9 animator dump, F10 self-revive, F11 force-down. F1 menu needs `IBMP_DEBUG=1`.
 
 ## World state — `Sync/WorldSync.cs`, `Hooks/WorldStateDetours.cs`
