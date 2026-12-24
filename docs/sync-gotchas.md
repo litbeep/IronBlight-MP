@@ -680,6 +680,8 @@ Consolidated 2026-12-18 from older per-subsystem notes.
   Guid `tank:1` / `tank:2` from the name. Every place that walks the enemy lists also takes `TankSync.ActiveNpcs` (`HostTick`, `HostRetargetTick`, `MeleeProxy`, mask audit, bench).
 - **`NPC.Die` destroys the `TankZombie`**, so a corpse cannot be found by that component again: the registry keeps the NPC and its guid until the next scene.
   `Die` then throws for any enemy without a spawner (its last lines write to the spawner). Everything else has run by then: `DiedWithoutSpawner` swallows it.
+  The host's own hits come through the game, not our code: the exception also cut off the shot or blow that killed (no casing, no noise). `CombatDamageDetours.NpcDetour` stops it around the original `TakeDamage`.
+  It must be an exception **filter** (`catch ... when`): a rethrow from a detour turns the game's C++ exception into a CLR one, which the game cannot catch.
 - **`SaveSystem.LoadGame` destroys every active enemy of the fresh scene** before it restores the saved ones. Waking the group before that lost both tanks on the client for good.
   `Wake` waits for the grace window and the end of the load.
 - **Mirrors and corpse records outlive the group.** The host says once a second whether the group is on; the client wakes its copies only on a message from well after it saw them off.

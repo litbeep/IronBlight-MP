@@ -103,10 +103,21 @@ namespace IronBlightMP.Hooks
         // original) so a stray error degrades to vanilla behavior instead of an AV.
         private static void NpcDetour(IntPtr self, float damage, IntPtr methodInfo)
         {
-            bool runOriginal = true;
-            try { runOriginal = NPC_TakeDamage_Patch.HandleTakeDamage(new NPC(self), damage); }
+            bool runOriginal = true, placed = false;
+            NPC npc = null;
+            try
+            {
+                npc = new NPC(self);
+                placed = npc.spawner == null;
+                runOriginal = NPC_TakeDamage_Patch.HandleTakeDamage(npc, damage);
+            }
             catch (Exception e) { MelonLogger.Error("[combat] NPC.HandleTakeDamage threw: " + e); }
-            if (runOriginal && _npcOrig != null) _npcOrig(self, damage, methodInfo);
+            if (!runOriginal || _npcOrig == null) return;
+            // NPC.Die ends by writing to the enemy's spawner and throws for one placed in the level (the tanks). Nothing is left to
+            // do in here by then, but the exception would also cut off the shot or blow that killed it.
+            // A filter, no rethrow: that would turn the game's own exception into one the game cannot catch.
+            try { _npcOrig(self, damage, methodInfo); }
+            catch (SEHException) when (placed && npc.IsDead) { }
         }
 
         private static void DmgDetour(IntPtr self, float damage, float penetrationFactor,

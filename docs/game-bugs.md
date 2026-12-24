@@ -190,6 +190,7 @@ Co-op only: `LobbyMenu.SaveNewGameChoice` writes the picked difficulty and the v
 `Sync/SavePointSync.cs`, co-op only: sets `triggerOnce` when a player walks in. Off switch `IBMP_NO_SAVEPOINT_SYNC=1`.
 
 ## Also known
+- **The shot that kills a tank zombie is cut off** (v1.08, host in co-op, 2026-12-24): `NPC.Die` writes to the enemy's spawner at its end, and the two tanks in Prasnova have none. The exception leaves `TryShoot` before the casing and the noise. Not checked without the mod. Fixed in `Hooks/CombatDamageDetours.cs`.
 - **A New Campaign started without closing the game keeps the old playtime** (`MainMenu.OnNewGame` never resets `totalPlayTimeSeconds`; seen in the code only). It counts towards the ending.
 - **A swapped melee weapon takes over the new one's durability** (v1.08, two of our instances with the drop sync off, 2026-12-22): a spade with 12 swapped for one with 3 lies on the ground with 3. Not checked without the mod.
 - **Swapping a melee weapon before any weapon was drawn throws** in `InventoryUI.DropMelee` (no `GunHandler` yet): the bag gets the new durability, the item stays on the ground. Not checked without the mod.
