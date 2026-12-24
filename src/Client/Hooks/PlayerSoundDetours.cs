@@ -2,12 +2,10 @@ using System;
 using System.Runtime.InteropServices;
 using HarmonyLib;
 using Il2Cpp;
-using Il2CppInterop.Common;
 using Il2CppInterop.Runtime;
 using IronBlightMP.Net;
 using IronBlightMP.Sync;
 using MelonLoader;
-using MelonLoader.NativeUtils;
 using UnityEngine;
 
 namespace IronBlightMP.Hooks
@@ -27,11 +25,6 @@ namespace IronBlightMP.Hooks
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate float LosDel(IntPtr self, Vector3* source, Vector3* destination, IntPtr mi);
 
-        private static readonly SoundDel _play = Play, _stop = Stop;
-        private static readonly VariedDel _varied = PlayVaried;
-        private static readonly LocationDel _location = PlayLocation;
-        private static readonly LocationVolumeDel _locationVolume = PlayLocationVolume;
-        private static readonly ScopeDel _step = Footstep, _vertical = Vertical, _fixed = Fixed;
         private static SoundDel _origPlay, _origStop;
         private static VariedDel _origVaried;
         private static LocationDel _origLocation;
@@ -39,11 +32,6 @@ namespace IronBlightMP.Hooks
         private static ScopeDel _origStep, _origVertical, _origFixed;
         private static LosDel _los;
         private static IntPtr _losInfo, _playInfo, _stopInfo;
-        private static NativeHook<SoundDel> _playHook, _stopHook;
-        private static NativeHook<VariedDel> _variedHook;
-        private static NativeHook<LocationDel> _locationHook;
-        private static NativeHook<LocationVolumeDel> _locationVolumeHook;
-        private static NativeHook<ScopeDel> _stepHook, _verticalHook, _fixedHook;
         private static bool _playDone, _stopDone, _variedDone, _locationDone, _locationVolumeDone, _stepDone, _verticalDone, _fixedDone, _losDone;
         private static int _mainThread, _errors;
         [ThreadStatic] private static bool _footScope;
@@ -56,63 +44,42 @@ namespace IronBlightMP.Hooks
 
         internal static void TryInstall()
         {
-            if (Ready || PlayerSoundSync.Disabled && !BenchOn || Player.instance == null || AudioManager.instance == null) return;
-            _mainThread = Environment.CurrentManagedThreadId;
+            if (Ready || PlayerSoundSync.Disabled && !BenchOn) return;
+            _mainThread = Environment.CurrentManagedThreadId;   // before the first hook: the shims compare against it
             var audio = typeof(AudioManager);
-            if (!_playDone) _playDone = Install(audio, "Play", new[] { typeof(string) }, _play, ref _origPlay, ref _playHook, ref _playInfo);
-            if (!_stopDone) _stopDone = Install(audio, "Stop", new[] { typeof(string) }, _stop, ref _origStop, ref _stopHook, ref _stopInfo);
-            IntPtr unused = IntPtr.Zero;
-            if (!_variedDone) _variedDone = Install(audio, "PlayVaried", new[] { typeof(string), typeof(float) }, _varied, ref _origVaried, ref _variedHook, ref unused);
-            if (!_locationDone) _locationDone = Install(audio, "PlayAtLocationVaried",
+            var named = new[] { typeof(string) };
+            if (!_playDone && (_playDone = NativeHooks.Install(audio, "Play", named, Play, ref _origPlay, label: "AudioManager.Play/1")))
+                _playInfo = NativeHooks.MethodInfo(AccessTools.Method(audio, "Play", named));
+            if (!_stopDone && (_stopDone = NativeHooks.Install(audio, "Stop", named, Stop, ref _origStop, label: "AudioManager.Stop/1")))
+                _stopInfo = NativeHooks.MethodInfo(AccessTools.Method(audio, "Stop", named));
+            if (!_variedDone) _variedDone = NativeHooks.Install(audio, "PlayVaried", new[] { typeof(string), typeof(float) },
+                PlayVaried, ref _origVaried, label: "AudioManager.PlayVaried/2");
+            if (!_locationDone) _locationDone = NativeHooks.Install(audio, "PlayAtLocationVaried",
                 new[] { typeof(Vector3), typeof(string), typeof(float), typeof(bool), typeof(Transform) },
-                _location, ref _origLocation, ref _locationHook, ref unused);
-            if (!_locationVolumeDone) _locationVolumeDone = Install(audio, "PlayAtLocationVaried",
+                PlayLocation, ref _origLocation, label: "AudioManager.PlayAtLocationVaried/5");
+            if (!_locationVolumeDone) _locationVolumeDone = NativeHooks.Install(audio, "PlayAtLocationVaried",
                 new[] { typeof(Vector3), typeof(string), typeof(float), typeof(float), typeof(bool), typeof(Transform) },
-                _locationVolume, ref _origLocationVolume, ref _locationVolumeHook, ref unused);
-            if (!_stepDone) _stepDone = Install(typeof(PlayerFootstepPlayer), "PlaySFX", Type.EmptyTypes, _step, ref _origStep, ref _stepHook, ref unused);
-            if (!_verticalDone) _verticalDone = Install(typeof(PlayerMovement), "SetVerticalSpeed", Type.EmptyTypes, _vertical, ref _origVertical, ref _verticalHook, ref unused);
-            if (!_fixedDone) _fixedDone = Install(typeof(PlayerMovement), "FixedUpdate", Type.EmptyTypes, _fixed, ref _origFixed, ref _fixedHook, ref unused);
-            if (!_losDone) _losDone = ResolveLos();
+                PlayLocationVolume, ref _origLocationVolume, label: "AudioManager.PlayAtLocationVaried/6");
+            if (!_stepDone) _stepDone = NativeHooks.Install(typeof(PlayerFootstepPlayer), "PlaySFX", Type.EmptyTypes,
+                Footstep, ref _origStep, label: "PlayerFootstepPlayer.PlaySFX/0");
+            if (!_verticalDone) _verticalDone = NativeHooks.Install(typeof(PlayerMovement), "SetVerticalSpeed", Type.EmptyTypes,
+                Vertical, ref _origVertical, label: "PlayerMovement.SetVerticalSpeed/0");
+            if (!_fixedDone) _fixedDone = NativeHooks.Install(typeof(PlayerMovement), "FixedUpdate", Type.EmptyTypes,
+                Fixed, ref _origFixed, label: "PlayerMovement.FixedUpdate/0");
+            if (_playDone && _stopDone && _variedDone && _locationDone && _locationVolumeDone && _stepDone && _verticalDone
+                && _fixedDone && !_losDone) _losDone = ResolveLos();
         }
 
-        private static bool Install<T>(Type type, string name, Type[] args, T detour, ref T original, ref NativeHook<T> hook, ref IntPtr info) where T : Delegate
-        {
-            string label = type.Name + "." + name + "/" + args.Length;
-            try
-            {
-                if (!Resolve(type, name, args, label, out var ptr, out info)) return false;
-                if (ptr == IntPtr.Zero) return true;
-                original = NativeHooks.Attach(ptr, detour, out hook);
-                MelonLogger.Msg($"[native] {label} native detour attached.");
-            }
-            catch (Exception e) { Warn(label, e); }
-            return true;
-        }
-
-        // False while the class is not live yet: try again next frame. A missing method gives true and no pointer.
-        private static bool Resolve(Type type, string name, Type[] args, string label, out IntPtr ptr, out IntPtr info)
-        {
-            ptr = info = IntPtr.Zero;
-            var method = AccessTools.Method(type, name, args);
-            if (method == null)
-            {
-                MelonLogger.Error($"[native] {label}: method is null (signature changed by a game update?)");
-                return true;
-            }
-            var field = Il2CppInteropUtils.GetIl2CppMethodInfoPointerFieldForGeneratedMethod(method)
-                ?? throw new MissingFieldException(label);
-            ptr = NativeHooks.ResolveNative(method, label);
-            info = (IntPtr)field.GetValue(null);
-            return ptr != IntPtr.Zero;
-        }
-
+        // Called, not hooked. False while the class is not live yet: try again next frame.
         private static bool ResolveLos()
         {
             try
             {
-                if (!Resolve(typeof(AudioManager), "CheckLOS", new[] { typeof(Vector3), typeof(Vector3) },
-                    "AudioManager.CheckLOS", out var ptr, out _losInfo)) return false;
-                if (ptr == IntPtr.Zero) return true;
+                var method = AccessTools.Method(typeof(AudioManager), "CheckLOS", new[] { typeof(Vector3), typeof(Vector3) });
+                IntPtr ptr = NativeHooks.ResolveNative(method, "AudioManager.CheckLOS");
+                if (method == null) return true;
+                if (ptr == IntPtr.Zero) return false;
+                _losInfo = NativeHooks.MethodInfo(method);
                 _los = Marshal.GetDelegateForFunctionPointer<LosDel>(ptr);
             }
             catch (Exception e) { Warn("CheckLOS", e); }

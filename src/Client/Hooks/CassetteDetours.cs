@@ -2,7 +2,6 @@ using System;
 using System.Runtime.InteropServices;
 using Il2Cpp;
 using MelonLoader;
-using MelonLoader.NativeUtils;
 using IronBlightMP.Net;
 
 namespace IronBlightMP.Hooks
@@ -15,31 +14,14 @@ namespace IronBlightMP.Hooks
     {
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate byte UseCassetteDel(IntPtr self, IntPtr mi);
 
-        private static NativeHook<UseCassetteDel> _hook;
-        private static UseCassetteDel _detour, _orig;
+        private static UseCassetteDel _orig;
         private static bool _done;
-        private static float _nextTry;
 
         public static void TryInstall()
         {
             if (_done) return;
             if (Environment.GetEnvironmentVariable("IBMP_NO_KEYITEM_SYNC") == "1") { _done = true; return; }
-            float now = UnityEngine.Time.realtimeSinceStartup;   // retry every 2 s
-            if (now < _nextTry) return;
-            _nextTry = now + 2f;
-            try { _ = Player.instance; }
-            catch { return; }
-
-            try
-            {
-                IntPtr ptr = NativeHooks.ResolveNative(typeof(Player), "UseCassette", Type.EmptyTypes, "Player.UseCassette");
-                if (ptr == IntPtr.Zero) return;
-                _detour = UseCassetteDetour;
-                _orig = NativeHooks.Attach(ptr, _detour, out _hook);
-                MelonLogger.Msg($"[native] Player.UseCassette native detour ATTACHED (orig={(_orig != null)}).");
-                _done = true;
-            }
-            catch (Exception e) { MelonLogger.Error("[native] Player.UseCassette install failed: " + e); _done = true; }
+            _done = NativeHooks.Install(typeof(Player), "UseCassette", Type.EmptyTypes, UseCassetteDetour, ref _orig);
         }
 
         private static byte UseCassetteDetour(IntPtr self, IntPtr mi)

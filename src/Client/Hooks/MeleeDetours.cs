@@ -3,7 +3,6 @@ using System.Runtime.InteropServices;
 using Il2Cpp;
 using UnityEngine;
 using MelonLoader;
-using MelonLoader.NativeUtils;
 using IronBlightMP.Net;
 using IronBlightMP.Sync;
 
@@ -24,14 +23,10 @@ namespace IronBlightMP.Hooks
         public delegate void PunchDel(IntPtr self, IntPtr npc, float damage, byte isFlyOff, float delay,
             byte isSFX, int attackCount, byte isSicken, IntPtr mi);
 
-        private static NativeHook<BiteDel> _biteHook;
-        private static BiteDel _biteDetour, _biteOrig;
-        private static NativeHook<PunchDel> _punchHook;
-        private static PunchDel _punchDetour, _punchOrig;
-        private static NativeHook<UnbiteDel> _unbiteHook;
-        private static UnbiteDel _unbiteDetour, _unbiteOrig;
+        private static BiteDel _biteOrig;
+        private static PunchDel _punchOrig;
+        private static UnbiteDel _unbiteOrig;
         private static bool _biteDone, _punchDone, _unbiteDone, _disabled;
-        private static bool _biteWarned, _punchWarned, _unbiteWarned;
 
         // (this, MethodInfo*) — no value-type params, but it needs a before/after around the original (see Unbite).
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -43,48 +38,11 @@ namespace IronBlightMP.Hooks
         {
             if (_disabled || (_biteDone && _punchDone && _unbiteDone)) return;
             if (Environment.GetEnvironmentVariable("IBMP_NO_MELEE_DETOUR") == "1") { _disabled = true; return; }
-            if (Player.instance == null) return;
-            if (!_biteDone) _biteDone = Install("Player.ZombieBite", typeof(Player), nameof(Player.ZombieBite),
-                new Type[] { typeof(NPC), typeof(bool), typeof(float) }, ref _biteWarned,
-                p => { _biteDetour = Bite; _biteOrig = NativeHooks.Attach(p, _biteDetour, out _biteHook); });
-            if (!_punchDone) _punchDone = Install("Player.ZombiePunch", typeof(Player), nameof(Player.ZombiePunch),
-                new Type[] { typeof(NPC), typeof(float), typeof(bool), typeof(float), typeof(bool), typeof(int), typeof(bool) }, ref _punchWarned,
-                p => { _punchDetour = Punch; _punchOrig = NativeHooks.Attach(p, _punchDetour, out _punchHook); });
-            if (!_unbiteDone) _unbiteDone = Install("NPC.Unbite", typeof(NPC), nameof(NPC.Unbite), new Type[0], ref _unbiteWarned,
-                p => { _unbiteDetour = Unbite; _unbiteOrig = NativeHooks.Attach(p, _unbiteDetour, out _unbiteHook); });
-        }
-
-        private static readonly System.Collections.Generic.Dictionary<string, int> _tries = new System.Collections.Generic.Dictionary<string, int>();
-
-        private static bool Install(string label, Type t, string name, Type[] sig, ref bool warned, Action<IntPtr> attach)
-        {
-            try
-            {
-                IntPtr p = NativeHooks.ResolveNative(t, name, sig, label);
-                if (p == IntPtr.Zero)
-                {
-                    // The class is live (Player.instance exists), so a miss that persists is a real miss: log once and
-                    // give up after a grace period instead of retrying every frame forever.
-                    if (!_tries.TryGetValue(label, out int n)) n = 0;
-                    _tries[label] = ++n;
-                    if (n >= 300)
-                    {
-                        if (!warned) { warned = true; MelonLogger.Warning($"[melee] {label} not found; giving up, its enemies keep the base-game behaviour"); }
-                        return true; // stop retrying
-                    }
-                    return false;
-                }
-                attach(p);
-                MelonLogger.Msg($"[native] {label} native detour ATTACHED.");
-                return true;
-            }
-            catch (Exception e)
-            {
-                if (!warned) { warned = true; MelonLogger.Error($"[native] {label} install failed: {e}"); }
-                if (!_tries.TryGetValue(label, out int n)) n = 0;
-                _tries[label] = ++n;
-                return n >= 300; // retried for a while, then given up (logged once)
-            }
+            if (!_biteDone) _biteDone = NativeHooks.Install(typeof(Player), nameof(Player.ZombieBite),
+                new[] { typeof(NPC), typeof(bool), typeof(float) }, Bite, ref _biteOrig);
+            if (!_punchDone) _punchDone = NativeHooks.Install(typeof(Player), nameof(Player.ZombiePunch),
+                new[] { typeof(NPC), typeof(float), typeof(bool), typeof(float), typeof(bool), typeof(int), typeof(bool) }, Punch, ref _punchOrig);
+            if (!_unbiteDone) _unbiteDone = NativeHooks.Install(typeof(NPC), nameof(NPC.Unbite), Type.EmptyTypes, Unbite, ref _unbiteOrig);
         }
 
         // NPC.Unbite acts on Player.instance: it stops the host's bite coroutine (Player.getDamagedRoutine), clears

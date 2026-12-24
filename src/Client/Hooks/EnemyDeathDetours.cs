@@ -3,7 +3,6 @@ using System.Runtime.InteropServices;
 using HarmonyLib;
 using Il2Cpp;
 using MelonLoader;
-using MelonLoader.NativeUtils;
 using IronBlightMP.Net;
 using IronBlightMP.Sync;
 
@@ -14,8 +13,7 @@ namespace IronBlightMP.Hooks
     //   * host:   after the original ran, read the chosen DeathAnim and announce the death (EnemyHost.OnAnimateDeath)
     //   * client: after the original ran, overwrite the game's own roll with the clip the host chose, when the
     //             death is being played from a host event (EnemySync.OnClientAnimateDeath)
-    // Fails open: any managed error just means vanilla behaviour. Install is lazy (methodinfo is 0 until the class
-    // is live). Opt-out with IBMP_NO_DAMAGE_DETOUR=1, shared with the other combat detours.
+    // Fails open: any managed error just means vanilla behaviour. Opt-out with IBMP_NO_DAMAGE_DETOUR=1, shared with the other combat detours.
     internal static unsafe class EnemyDeathDetours
     {
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -23,17 +21,14 @@ namespace IronBlightMP.Hooks
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         public delegate void FakeDeathDel(IntPtr self, byte isPlaySfx, IntPtr methodInfo);
-        private static NativeHook<FakeDeathDel> _fakeHook;
-        private static FakeDeathDel _fakeDetour, _fakeOrig;
+        private static FakeDeathDel _fakeOrig;
         private static bool _fakeDone;
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         public delegate void OnStaggerDel(IntPtr self, byte first, byte second, IntPtr methodInfo);
-        private static NativeHook<OnStaggerDel> _staggerHook;
-        private static OnStaggerDel _staggerDetour, _staggerOrig;
+        private static OnStaggerDel _staggerOrig;
         private static bool _staggerDone;
 
-        private static NativeHook<AnimateDeathDel> _hook;
-        private static AnimateDeathDel _detour, _orig;
+        private static AnimateDeathDel _orig;
         private static bool _done, _disabled;
         public static bool Installed => _done && _orig != null;
 
@@ -41,49 +36,15 @@ namespace IronBlightMP.Hooks
         {
             if (_disabled || (_done && _fakeDone && _staggerDone)) return;
             if (Environment.GetEnvironmentVariable("IBMP_NO_DAMAGE_DETOUR") == "1") { _disabled = true; return; }
-            if (Player.instance == null) return;
-            if (!_fakeDone) InstallFakeDeath();
-            if (!_staggerDone) InstallStagger();
-            if (_done) return;
-            try
-            {
-                if (HarmonyLib.AccessTools.Method(typeof(NPC), nameof(NPC.AnimateDeath), new Type[] { typeof(bool), typeof(bool), typeof(bool) }) == null)
-                {
-                    MelonLogger.Error("[native] NPC.AnimateDeath: method is null (signature changed by a game update?)");
-                    _done = true; return;
-                }
-                IntPtr ptr = NativeHooks.ResolveNative(typeof(NPC), nameof(NPC.AnimateDeath),
-                    new Type[] { typeof(bool), typeof(bool), typeof(bool) }, "NPC.AnimateDeath");
-                if (ptr == IntPtr.Zero) return;
-                _detour = Detour;
-                _orig = NativeHooks.Attach(ptr, _detour, out _hook);
-                _done = true;
-                MelonLogger.Msg($"[native] NPC.AnimateDeath native detour ATTACHED (orig={(_orig != null)}).");
-            }
-            catch (Exception e) { MelonLogger.Error("[native] NPC.AnimateDeath install failed: " + e); _done = true; }
+            if (!_fakeDone) _fakeDone = NativeHooks.Install(typeof(NPC), nameof(NPC.FakeDeath), new[] { typeof(bool) }, FakeDetour, ref _fakeOrig);
+            if (!_staggerDone) _staggerDone = NativeHooks.Install(typeof(NPC), nameof(NPC.OnStagger),
+                new[] { typeof(bool), typeof(bool) }, StaggerDetour, ref _staggerOrig);
+            if (!_done) _done = NativeHooks.Install(typeof(NPC), nameof(NPC.AnimateDeath),
+                new[] { typeof(bool), typeof(bool), typeof(bool) }, Detour, ref _orig);
         }
 
         // NPC.FakeDeath(bool): the host's decision. On a mirrored copy the game's own call (NPC.Start of a level that
         // starts with downed enemies) must not run, nor start its get-up routine.
-        private static void InstallFakeDeath()
-        {
-            try
-            {
-                if (HarmonyLib.AccessTools.Method(typeof(NPC), nameof(NPC.FakeDeath), new Type[] { typeof(bool) }) == null)
-                {
-                    MelonLogger.Error("[native] NPC.FakeDeath: method is null (signature changed by a game update?)");
-                    _fakeDone = true; return;
-                }
-                IntPtr ptr = NativeHooks.ResolveNative(typeof(NPC), nameof(NPC.FakeDeath), new Type[] { typeof(bool) }, "NPC.FakeDeath");
-                if (ptr == IntPtr.Zero) return;
-                _fakeDetour = FakeDetour;
-                _fakeOrig = NativeHooks.Attach(ptr, _fakeDetour, out _fakeHook);
-                _fakeDone = true;
-                MelonLogger.Msg($"[native] NPC.FakeDeath native detour ATTACHED (orig={(_fakeOrig != null)}).");
-            }
-            catch (Exception e) { MelonLogger.Error("[native] NPC.FakeDeath install failed: " + e); _fakeDone = true; }
-        }
-
         private static void FakeDetour(IntPtr self, byte play, IntPtr mi)
         {
             // also before the copy is bound to the host's enemy (NPC.Start at level load downs enemies before the roster)
@@ -94,25 +55,6 @@ namespace IronBlightMP.Hooks
 
         // NPC.OnStagger(bool, bool): local hits on a mirrored copy (melee, kick) are sent to the host instead of
         // staggering and pushing the copy here.
-        private static void InstallStagger()
-        {
-            try
-            {
-                if (HarmonyLib.AccessTools.Method(typeof(NPC), nameof(NPC.OnStagger), new Type[] { typeof(bool), typeof(bool) }) == null)
-                {
-                    MelonLogger.Error("[native] NPC.OnStagger: method is null (signature changed by a game update?)");
-                    _staggerDone = true; return;
-                }
-                IntPtr ptr = NativeHooks.ResolveNative(typeof(NPC), nameof(NPC.OnStagger), new Type[] { typeof(bool), typeof(bool) }, "NPC.OnStagger");
-                if (ptr == IntPtr.Zero) return;
-                _staggerDetour = StaggerDetour;
-                _staggerOrig = NativeHooks.Attach(ptr, _staggerDetour, out _staggerHook);
-                _staggerDone = true;
-                MelonLogger.Msg($"[native] NPC.OnStagger native detour ATTACHED (orig={(_staggerOrig != null)}).");
-            }
-            catch (Exception e) { MelonLogger.Error("[native] NPC.OnStagger install failed: " + e); _staggerDone = true; }
-        }
-
         private static void StaggerDetour(IntPtr self, byte first, byte second, IntPtr mi)
         {
             try

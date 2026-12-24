@@ -6,7 +6,6 @@ using Il2Cpp;
 using IronBlightMP.Net;
 using IronBlightMP.Sync;
 using MelonLoader;
-using MelonLoader.NativeUtils;
 using UnityEngine;
 
 namespace IronBlightMP.Hooks
@@ -22,14 +21,9 @@ namespace IronBlightMP.Hooks
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate IntPtr RoutineDel(IntPtr self, IntPtr pos, float radius, float mult, byte instantAlert, float delay, byte mustHaveLos, IntPtr mi);
 
-        private static readonly CreateDel _create = Create;
-        private static readonly EnterDel _trigger = OnTriggerEnter;
-        private static readonly EnterDel _collision = OnCollisionEnter;
         private static CreateDel _origCreate;
         private static EnterDel _origTrigger, _origCollision;
         private static RoutineDel _routine;
-        private static NativeHook<CreateDel> _createHook;
-        private static NativeHook<EnterDel> _triggerHook, _collisionHook;
         private static bool _createDone, _triggerDone, _collisionDone, _routineDone;
         private static int _errors;
 
@@ -44,50 +38,27 @@ namespace IronBlightMP.Hooks
 
         internal static void TryInstall()
         {
-            if (NoiseSync.Disabled && !BenchOn || Player.instance == null) return;
-            if (!_createDone) _createDone = Install(typeof(Distraction), nameof(Distraction.CreateDistraction),
-                new[] { typeof(Vector3), typeof(float), typeof(float), typeof(bool), typeof(bool) }, _create, ref _origCreate, ref _createHook);
-            if (!_triggerDone) _triggerDone = Install(typeof(MultiTagSFXTrigger), "OnTriggerEnter", new[] { typeof(Collider) }, _trigger, ref _origTrigger, ref _triggerHook);
-            if (!_collisionDone) _collisionDone = Install(typeof(CollisionSFX), "OnCollisionEnter", new[] { typeof(Collision) }, _collision, ref _origCollision, ref _collisionHook);
-            if (!_routineDone) _routineDone = FindRoutine();
+            if (NoiseSync.Disabled && !BenchOn) return;
+            if (!_createDone) _createDone = NativeHooks.Install(typeof(Distraction), nameof(Distraction.CreateDistraction),
+                new[] { typeof(Vector3), typeof(float), typeof(float), typeof(bool), typeof(bool) }, Create, ref _origCreate);
+            if (!_triggerDone) _triggerDone = NativeHooks.Install(typeof(MultiTagSFXTrigger), "OnTriggerEnter",
+                new[] { typeof(Collider) }, OnTriggerEnter, ref _origTrigger);
+            if (!_collisionDone) _collisionDone = NativeHooks.Install(typeof(CollisionSFX), "OnCollisionEnter",
+                new[] { typeof(Collision) }, OnCollisionEnter, ref _origCollision);
+            if (_createDone && _triggerDone && _collisionDone && !_routineDone) _routineDone = FindRoutine();
         }
 
-        // Both return false while the class is not live yet: try again next frame.
-        private static bool Resolve(Type type, string name, Type[] args, out IntPtr ptr)
-        {
-            ptr = IntPtr.Zero;
-            string label = type.Name + "." + name;
-            var method = AccessTools.Method(type, name, args);
-            if (method == null)
-            {
-                MelonLogger.Error($"[native] {label}: method is null (signature changed by a game update?)");
-                return true;
-            }
-            ptr = NativeHooks.ResolveNative(method, label);
-            return ptr != IntPtr.Zero;
-        }
-
-        private static bool Install<T>(Type type, string name, Type[] args, T detour, ref T orig, ref NativeHook<T> hook) where T : Delegate
-        {
-            string label = type.Name + "." + name;
-            try
-            {
-                if (!Resolve(type, name, args, out var ptr)) return false;
-                if (ptr == IntPtr.Zero) return true;
-                orig = NativeHooks.Attach(ptr, detour, out hook);
-                MelonLogger.Msg($"[native] {label} native detour ATTACHED (orig={orig != null}).");
-            }
-            catch (Exception e) { MelonLogger.Error($"[native] {label} install failed: " + e); }
-            return true;
-        }
-
+        // Called, not hooked. False while the class is not live yet: try again next frame.
         private static bool FindRoutine()
         {
             try
             {
-                if (!Resolve(typeof(Distraction), nameof(Distraction.DistractionRoutine),
-                    new[] { typeof(Vector3), typeof(float), typeof(float), typeof(bool), typeof(float), typeof(bool) }, out var ptr)) return false;
-                if (ptr != IntPtr.Zero) _routine = Marshal.GetDelegateForFunctionPointer<RoutineDel>(ptr);
+                var method = AccessTools.Method(typeof(Distraction), nameof(Distraction.DistractionRoutine),
+                    new[] { typeof(Vector3), typeof(float), typeof(float), typeof(bool), typeof(float), typeof(bool) });
+                IntPtr ptr = NativeHooks.ResolveNative(method, "Distraction.DistractionRoutine");
+                if (method == null) return true;
+                if (ptr == IntPtr.Zero) return false;
+                _routine = Marshal.GetDelegateForFunctionPointer<RoutineDel>(ptr);
             }
             catch (Exception e) { MelonLogger.Error("[native] Distraction.DistractionRoutine not found: " + e); }
             return true;

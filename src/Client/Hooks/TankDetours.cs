@@ -1,12 +1,10 @@
 using System;
 using System.Runtime.InteropServices;
-using HarmonyLib;
 using Il2Cpp;
 using Il2CppInterop.Runtime;
 using IronBlightMP.Net;
 using IronBlightMP.Sync;
 using MelonLoader;
-using MelonLoader.NativeUtils;
 using UnityEngine;
 
 namespace IronBlightMP.Hooks
@@ -22,18 +20,10 @@ namespace IronBlightMP.Hooks
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate void SoundDel(IntPtr self, IntPtr location, IntPtr soundName, byte longRange, IntPtr transform, IntPtr mi);
 
-        private static readonly BiasDel _bias = UpdateBias;
-        private static readonly FleeDel _flee = Flee;
-        private static readonly SlowDel _slow = TankReduceSpeed;
-        private static readonly SoundDel _sound = PlayAtLocation;
         private static BiasDel _origBias;
         private static FleeDel _origFlee;
         private static SlowDel _origSlow;
         private static SoundDel _origSound;
-        private static NativeHook<BiasDel> _biasHook;
-        private static NativeHook<FleeDel> _fleeHook;
-        private static NativeHook<SlowDel> _slowHook;
-        private static NativeHook<SoundDel> _soundHook;
         private static bool _biasDone, _fleeDone, _slowDone, _soundDone;
         private static int _errors;
 
@@ -42,32 +32,14 @@ namespace IronBlightMP.Hooks
 
         internal static void TryInstall()
         {
-            if (TankSync.Disabled || Player.instance == null) return;
-            if (!_biasDone) _biasDone = Install(typeof(TankZombie), "UpdateBias", Type.EmptyTypes, _bias, ref _origBias, ref _biasHook);
-            if (!_fleeDone) _fleeDone = Install(typeof(TankZombie), nameof(TankZombie.Flee), new[] { typeof(bool), typeof(bool) }, _flee, ref _origFlee, ref _fleeHook);
-            if (!_slowDone) _slowDone = Install(typeof(Player), nameof(Player.TankReduceSpeed), new[] { typeof(float) }, _slow, ref _origSlow, ref _slowHook);
-            if (!_soundDone) _soundDone = Install(typeof(AudioManager), nameof(AudioManager.PlayAtLocation),
-                new[] { typeof(Vector3), typeof(string), typeof(bool), typeof(Transform) }, _sound, ref _origSound, ref _soundHook);
-        }
-
-        private static bool Install<T>(Type type, string name, Type[] args, T detour, ref T orig, ref NativeHook<T> hook) where T : Delegate
-        {
-            string label = type.Name + "." + name;
-            try
-            {
-                var method = AccessTools.Method(type, name, args);
-                if (method == null)
-                {
-                    MelonLogger.Error($"[native] {label}: method is null (signature changed by a game update?)");
-                    return true;
-                }
-                IntPtr ptr = NativeHooks.ResolveNative(method, label);
-                if (ptr == IntPtr.Zero) return false;
-                orig = NativeHooks.Attach(ptr, detour, out hook);
-                MelonLogger.Msg($"[native] {label} native detour ATTACHED (orig={orig != null}).");
-            }
-            catch (Exception e) { MelonLogger.Error($"[native] {label} install failed: " + e); }
-            return true;
+            if (TankSync.Disabled) return;
+            if (!_biasDone) _biasDone = NativeHooks.Install(typeof(TankZombie), "UpdateBias", Type.EmptyTypes, UpdateBias, ref _origBias);
+            if (!_fleeDone) _fleeDone = NativeHooks.Install(typeof(TankZombie), nameof(TankZombie.Flee),
+                new[] { typeof(bool), typeof(bool) }, Flee, ref _origFlee);
+            if (!_slowDone) _slowDone = NativeHooks.Install(typeof(Player), nameof(Player.TankReduceSpeed),
+                new[] { typeof(float) }, TankReduceSpeed, ref _origSlow);
+            if (!_soundDone) _soundDone = NativeHooks.Install(typeof(AudioManager), nameof(AudioManager.PlayAtLocation),
+                new[] { typeof(Vector3), typeof(string), typeof(bool), typeof(Transform) }, PlayAtLocation, ref _origSound);
         }
 
         private static void LogError(string method, Exception e)

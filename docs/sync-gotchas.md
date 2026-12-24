@@ -37,9 +37,9 @@ Consolidated 2026-12-18 from older per-subsystem notes.
   default `GUI.Label(rect, text)` overload.
 - **Never assume a free layer.** A late-2026 update named all 32 layers (31 = `Critter`). Choose layers at
   runtime by usage (see Self-shadow).
-- **Native-detour shims fail open** (catch, log, run the original) and install lazily: the methodinfo
-  pointer is 0 until the class is live (gate on `Player.instance != null`). A game update that changes a
-  signature shows up as `[native] <Type.Method>: method is null` in `Latest.log`.
+- **Native-detour shims fail open** (catch, log, run the original). They are installed in the main menu, so a shim
+  also runs without a `Player` and through the whole first load (`docs/handoff-native-detours.md` §4). A game update that
+  changes a signature shows up as `[native] <Type.Method>: method is null` in `Latest.log`.
 
 ## Interop / hooking
 
@@ -65,7 +65,7 @@ Consolidated 2026-12-18 from older per-subsystem notes.
 - **`Application.runInBackground = true`** (re-asserted on scene load) + `MainMenu.OnApplicationFocus`
   pause suppression: without them an unfocused instance stalls polling and drops the connection.
 - **Connect window:** the host only accepts connections during its main-thread poll and stalls ~10 s at
-  startup (detour install + autoload), so the client uses `MaxConnectAttempts = 60` (~30 s).
+  startup (autoload), so the client uses `MaxConnectAttempts = 60` (~30 s).
 - **Two instances on one PC work** (Steam doesn't block it) — but **Steam relay P2P cannot loop to the
   same SteamID**: testing the Steam path needs two accounts. LiteNetLib stays the dev/loopback transport.
 - **Steam P2P (`SteamTransport.cs`) uses raw `SteamNetworkingSockets.Internal` calls** on the game's
@@ -995,7 +995,7 @@ at their doll. Kill-switch `IBMP_NO_INVENTORY_SYNC=1`.
   - It used to be a catch-up: the host loaded, saved and played on, and the client left the lobby only then. It missed the start of the prologue (live 2026-12-23: 45-60 s).
   - **Never save right after a scene comes up.** `SaveSystem.LoadGame` runs 0.5 s later on EVERY level start. Without a save it only calls `NPCManager.SpawnNPCS`; with one it restores it. The old early save was loaded
     over the half-built level: in Chapter 1 the host lost 11 of 21 living enemies, the client had them all. Wait for `WorldUp` (the round's own save, `JoinTick`).
-  - **The opening must not run behind the black screen**, neither while the teammate loads nor during the own first load, where installing the hooks stalls for 15-45 s after `Player.Start`. Three holds until the release:
+  - **The opening must not run behind the black screen**, neither while the teammate loads nor during the own first load, which can stall after `Player.Start` (a slow PC, or a loader where the hooks go in only then: 15-45 s). Three holds until the release:
     level cutscenes (`CutsceneSync.TryHold`); game time once this machine is ready (`HoldTime`, `Time.timeScale` 0: the prologue's typed location text, enemies); and entering an `NPCEventTrigger`
     (`TriggerSync.HoldEnter`), because its entries wait on REAL time. Chapter 1 starts inside "First Talk": 28 s of radio talk, then it switches the intro cutscene on.
   - The round lasts up to 120 s instead of 45 s: it is often the first level load of the run. Any round ends at once when the client is gone.

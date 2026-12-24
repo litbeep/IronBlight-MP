@@ -1,11 +1,9 @@
 using System;
 using System.Runtime.InteropServices;
-using HarmonyLib;
 using Il2Cpp;
 using IronBlightMP.Net;
 using IronBlightMP.Sync;
 using MelonLoader;
-using MelonLoader.NativeUtils;
 
 namespace IronBlightMP.Hooks
 {
@@ -16,32 +14,15 @@ namespace IronBlightMP.Hooks
     {
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate float GetAgentSpeedDel(IntPtr self, IntPtr methodInfo);
-        private static NativeHook<GetAgentSpeedDel> _hook;
-        private static GetAgentSpeedDel _detour, _orig;
+        private static GetAgentSpeedDel _orig;
         private static bool _done;
         private static int _errors;
         internal static long Calls;   // speeds worked out for an enemy that chases a teammate
 
         internal static void TryInstall()
         {
-            if (_done || BikeSync.IsDisabled || Player.instance == null) return;
-            const string label = "NPC.GetAgentSpeed";
-            try
-            {
-                var method = AccessTools.Method(typeof(NPC), nameof(NPC.GetAgentSpeed), Type.EmptyTypes);
-                if (method == null)
-                {
-                    MelonLogger.Error($"[native] {label}: method is null (signature changed by a game update?)");
-                    _done = true; return;
-                }
-                IntPtr ptr = NativeHooks.ResolveNative(method, label);
-                if (ptr == IntPtr.Zero) return;
-                _detour = Detour;
-                _orig = NativeHooks.Attach(ptr, _detour, out _hook);
-                _done = true;
-                MelonLogger.Msg($"[native] {label} native detour ATTACHED (orig={(_orig != null)}).");
-            }
-            catch (Exception e) { MelonLogger.Error($"[native] {label} install failed: " + e); _done = true; }
+            if (_done || BikeSync.IsDisabled) return;
+            _done = NativeHooks.Install(typeof(NPC), nameof(NPC.GetAgentSpeed), Type.EmptyTypes, Detour, ref _orig);
         }
 
         private static float Detour(IntPtr self, IntPtr mi)

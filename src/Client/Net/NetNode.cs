@@ -54,9 +54,9 @@ namespace IronBlightMP.Net
             _tag = tag;
             _isHost = isHost;
             // MaxConnectAttempts: connection requests are only accepted during the host's main-thread
-            // PollEvents, and the host can stall for ~10 s at startup (native-detour install + autoload
-            // scene load). LiteNetLib's default (10 x 500 ms = 5 s) gives up before the host polls, so
-            // allow ~30 s. Established connections are unaffected (pings run on LiteNetLib's own thread).
+            // PollEvents, and the host can stall for ~10 s at startup (autoload scene load). LiteNetLib's
+            // default (10 x 500 ms = 5 s) gives up before the host polls, so allow ~30 s. Established
+            // connections are unaffected (pings run on LiteNetLib's own thread).
             _mgr = new NetManager(_listener) { AutoRecycle = true, MaxConnectAttempts = 60, EnableStatistics = true };
 
             _listener.ConnectionRequestEvent += request =>

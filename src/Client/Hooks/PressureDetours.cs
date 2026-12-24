@@ -2,11 +2,8 @@ using System;
 using System.Runtime.InteropServices;
 using HarmonyLib;
 using Il2Cpp;
-using Il2CppInterop.Common;
 using IronBlightMP.Net;
 using IronBlightMP.Sync;
-using MelonLoader;
-using MelonLoader.NativeUtils;
 using UnityEngine;
 
 namespace IronBlightMP.Hooks
@@ -18,40 +15,16 @@ namespace IronBlightMP.Hooks
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate void ResetDel(IntPtr self, byte sfx, byte over, IntPtr methodInfo);
 
-        private static NativeHook<ResetDel> _hook;
-        private static ResetDel _detour, _orig;
+        private static ResetDel _orig;
         private static IntPtr _methodInfo;
         private static bool _done;
-        private static float _nextTry;
 
         internal static void TryInstall()
         {
             if (_done || PressureSync.IsDisabled) return;
-            float now = Time.realtimeSinceStartup;
-            if (now < _nextTry) return;
-            _nextTry = now + 2f;
-            try
-            {
-                if (Player.instance == null) return;
-                System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(typeof(PressurePuzzleLock).TypeHandle);
-            }
-            catch { return; }
-
-            const string label = "PressurePuzzleLock.ResetPuzzle";
-            try
-            {
-                var method = AccessTools.Method(typeof(PressurePuzzleLock), "ResetPuzzle", new[] { typeof(bool), typeof(bool) });
-                if (method == null) throw new MissingMethodException(label);
-                IntPtr ptr = NativeHooks.ResolveNative(method, label);
-                if (ptr == IntPtr.Zero) return;
-                var field = Il2CppInteropUtils.GetIl2CppMethodInfoPointerFieldForGeneratedMethod(method);
-                _methodInfo = (IntPtr)field.GetValue(null);
-                _detour = ResetDetour;
-                _orig = NativeHooks.Attach(ptr, _detour, out _hook);
-                _done = true;
-                MelonLogger.Msg($"[native] {label} native detour ATTACHED (orig={_orig != null}).");
-            }
-            catch (Exception e) { PressureSync.LogErrorOnce(label, e); _done = true; }
+            var args = new[] { typeof(bool), typeof(bool) };
+            _done = NativeHooks.Install(typeof(PressurePuzzleLock), "ResetPuzzle", args, ResetDetour, ref _orig);
+            if (_orig != null) _methodInfo = NativeHooks.MethodInfo(AccessTools.Method(typeof(PressurePuzzleLock), "ResetPuzzle", args));
         }
 
         private static void ResetDetour(IntPtr self, byte sfx, byte over, IntPtr methodInfo)

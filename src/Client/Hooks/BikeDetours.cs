@@ -1,11 +1,9 @@
 using System;
 using System.Runtime.InteropServices;
-using HarmonyLib;
 using Il2Cpp;
 using IronBlightMP.Net;
 using IronBlightMP.Sync;
 using MelonLoader;
-using MelonLoader.NativeUtils;
 using UnityEngine;
 
 namespace IronBlightMP.Hooks
@@ -16,32 +14,15 @@ namespace IronBlightMP.Hooks
     {
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate void HopOnBikeDel(IntPtr self, IntPtr bike, int color, IntPtr methodInfo);
-        private static NativeHook<HopOnBikeDel> _hook;
-        private static HopOnBikeDel _detour, _orig;
+        private static HopOnBikeDel _orig;
         private static IntPtr _methodInfo;
         private static bool _done;
 
         internal static void TryInstall()
         {
-            if (_done || BikeSync.IsDisabled || Player.instance == null) return;
-            const string label = "BicycleMovement.HopOnBike";
-            try
-            {
-                var method = AccessTools.Method(typeof(BicycleMovement), nameof(BicycleMovement.HopOnBike),
-                    new[] { typeof(Transform), typeof(BicycleMovement.BikeColor) });
-                if (method == null)
-                {
-                    MelonLogger.Error($"[native] {label}: method is null (signature changed by a game update?)");
-                    _done = true; return;
-                }
-                IntPtr ptr = NativeHooks.ResolveNative(method, label);
-                if (ptr == IntPtr.Zero) return;
-                _detour = Detour;
-                _orig = NativeHooks.Attach(ptr, _detour, out _hook);
-                _done = true;
-                MelonLogger.Msg($"[native] {label} native detour ATTACHED (orig={(_orig != null)}).");
-            }
-            catch (Exception e) { MelonLogger.Error($"[native] {label} install failed: " + e); _done = true; }
+            if (_done || BikeSync.IsDisabled) return;
+            _done = NativeHooks.Install(typeof(BicycleMovement), nameof(BicycleMovement.HopOnBike),
+                new[] { typeof(Transform), typeof(BicycleMovement.BikeColor) }, Detour, ref _orig);
         }
 
         private static void Detour(IntPtr self, IntPtr bike, int color, IntPtr mi)

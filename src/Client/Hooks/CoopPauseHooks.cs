@@ -3,7 +3,6 @@ using System.Runtime.InteropServices;
 using HarmonyLib;
 using Il2Cpp;
 using MelonLoader;
-using MelonLoader.NativeUtils;
 using UnityEngine;
 using IronBlightMP.Net;
 
@@ -135,30 +134,28 @@ namespace IronBlightMP.Hooks
         [UnmanagedFunctionPointer(System.Runtime.InteropServices.CallingConvention.Cdecl)]
         public delegate void CtxHandlerDel(IntPtr self, IntPtr ctx, IntPtr methodInfo);
 
-        // One installed native detour over a single input handler.
+        // One native detour over a single input handler.
         private sealed class InputBlockHook
         {
-            private NativeHook<CtxHandlerDel> _hook;
-            private CtxHandlerDel _detour, _orig;   // keep managed refs alive (GC)
-            private readonly string _label;
-            public bool Installed { get; private set; }
+            private readonly Type _type;
+            private readonly string _method;
+            private CtxHandlerDel _orig;
+            private bool _done;
+            public bool Hooked => _orig != null;
 
             // Release/close handlers still run while the F1 debug menu is open or the player is downed, so a
             // trigger or aim held at that moment is let go normally.
             private readonly bool _releaseOrClose;
-            public InputBlockHook(string label)
+            public InputBlockHook(Type type, string method)
             {
-                _label = label;
-                _releaseOrClose = Array.IndexOf(ReleaseOrCloseHandlers, label) >= 0;
+                _type = type;
+                _method = method;
+                _releaseOrClose = Array.IndexOf(ReleaseOrCloseHandlers, type.Name + "." + method) >= 0;
             }
 
-            public bool Install(IntPtr nativePtr)
-            {
-                _detour = Detour;
-                _orig = Net.NativeHooks.Attach(nativePtr, _detour, out _hook);
-                Installed = true;
-                return _orig != null;
-            }
+            // True = settled (see NativeHooks.Install).
+            public bool Install() =>
+                _done || (_done = Net.NativeHooks.Install(_type, _method, null, Detour, ref _orig, quiet: true));
 
             private void Detour(IntPtr self, IntPtr ctx, IntPtr mi)
             {
@@ -179,12 +176,8 @@ namespace IronBlightMP.Hooks
             catch { return false; }
         }
 
-        private static readonly System.Collections.Generic.List<InputBlockHook> _hooks =
-            new System.Collections.Generic.List<InputBlockHook>();
-        private static readonly System.Collections.Generic.HashSet<string> _done =
-            new System.Collections.Generic.HashSet<string>();
-        private static bool _disabled;
-        private static int _installedCount;
+        private static InputBlockHook[] _hooks;
+        private static bool _disabled, _settled;
 
         private static readonly string[] ReleaseOrCloseHandlers =
         {
@@ -222,47 +215,28 @@ namespace IronBlightMP.Hooks
             (typeof(ReadableSwapper), "OnCloseJournal"),
         };
 
-        // Called each frame from ModEntry.OnUpdate. Installs a native detour over each handler once its
-        // declaring class is initialized (the interop methodinfo pointer is 0 until then), retrying the
-        // stragglers on later frames. Honors the same opt-out flags ModEntry used for the old Apply().
+        // Called each frame from ModEntry.OnUpdate until every handler is settled. Honors the same opt-out flags
+        // ModEntry used for the old Apply().
         internal static void TryInstall()
         {
-            if (_disabled) return;
-            if (_done.Count >= Handlers.Length) return; // all handled
+            if (_disabled || _settled) return;
 
             if (!string.IsNullOrEmpty(System.Environment.GetEnvironmentVariable("IBMP_UNPATCH"))
                 || System.Environment.GetEnvironmentVariable("IBMP_NO_INPUTBLOCK") == "1"
                 || System.Environment.GetEnvironmentVariable("IBMP_NO_DAMAGE_DETOUR") == "1")
             { _disabled = true; return; }
-            if (Player.instance == null) return; // gameplay not live yet
 
-            foreach (var (type, method) in Handlers)
+            if (_hooks == null) _hooks = Array.ConvertAll(Handlers, h => new InputBlockHook(h.type, h.method));
+            bool settled = true;
+            int hooked = 0;
+            foreach (var hook in _hooks)
             {
-                string key = $"{type.Name}.{method}";
-                if (_done.Contains(key)) continue;
-                try
-                {
-                    var mi = AccessTools.Method(type, method);
-                    if (mi == null) { MelonLogger.Warning($"[coop] pause-block: {key} not found"); _done.Add(key); continue; }
-
-                    IntPtr ptr = Net.NativeHooks.ResolveNative(mi, key);
-                    if (ptr == IntPtr.Zero) continue; // class not initialized yet — retry next frame
-
-                    var hook = new InputBlockHook(key);
-                    hook.Install(ptr);
-                    _hooks.Add(hook);
-                    _done.Add(key);
-                    _installedCount++;
-                }
-                catch (System.Exception e)
-                {
-                    MelonLogger.Warning($"[coop] pause-block: failed to hook {key}: {e.Message}");
-                    _done.Add(key);
-                }
+                settled &= hook.Install();
+                if (hook.Hooked) hooked++;
             }
-
-            if (_done.Count >= Handlers.Length)
-                MelonLogger.Msg($"[coop] pause-block: native-detoured {_installedCount}/{Handlers.Length} gameplay input handler(s).");
+            if (!settled) return;
+            _settled = true;
+            MelonLogger.Msg($"[coop] pause-block: native-detoured {hooked}/{Handlers.Length} gameplay input handler(s).");
         }
     }
 }

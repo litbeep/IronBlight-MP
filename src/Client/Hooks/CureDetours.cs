@@ -4,7 +4,6 @@ using Il2Cpp;
 using IronBlightMP.Net;
 using IronBlightMP.Sync;
 using MelonLoader;
-using MelonLoader.NativeUtils;
 using CureList = Il2CppSystem.Collections.Generic.List<Il2Cpp.InteractionObject.CureType>;
 
 namespace IronBlightMP.Hooks
@@ -15,32 +14,14 @@ namespace IronBlightMP.Hooks
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate IntPtr GetCuresDel(int slotIndex, IntPtr methodInfo);
 
-        private static NativeHook<GetCuresDel> _hook;
-        private static GetCuresDel _detour, _orig;
+        private static GetCuresDel _orig;
         private static bool _done;
-        private static float _nextTry;
 
         public static void TryInstall()
         {
             if (_done) return;
             if (UnlockSync.IsDisabled) { _done = true; return; }
-            float now = UnityEngine.Time.realtimeSinceStartup;
-            if (now < _nextTry) return;
-            _nextTry = now + 2f;
-            try { _ = Player.instance; }
-            catch { return; }
-
-            const string label = "SaveSystem.GetObtainedCuresFromSave";
-            try
-            {
-                IntPtr ptr = NativeHooks.ResolveNative(typeof(SaveSystem), "GetObtainedCuresFromSave", new[] { typeof(int) }, label);
-                if (ptr == IntPtr.Zero) return;
-                _detour = GetCuresDetour;
-                _orig = NativeHooks.Attach(ptr, _detour, out _hook);
-                MelonLogger.Msg($"[native] {label} native detour ATTACHED (orig={_orig != null}).");
-                _done = true;
-            }
-            catch (Exception e) { MelonLogger.Error($"[native] {label} install failed: {e}"); _done = true; }
+            _done = NativeHooks.Install(typeof(SaveSystem), "GetObtainedCuresFromSave", new[] { typeof(int) }, GetCuresDetour, ref _orig);
         }
 
         /// <summary>Bench: what the ending would read now (through the hook), and what the save file alone holds.</summary>

@@ -1,9 +1,7 @@
 using System;
 using System.Runtime.InteropServices;
-using HarmonyLib;
 using Il2Cpp;
 using MelonLoader;
-using MelonLoader.NativeUtils;
 using UnityEngine;
 using IronBlightMP.Net;
 using IronBlightMP.Sync;
@@ -15,9 +13,8 @@ namespace IronBlightMP.Hooks
     //   * NPC.TakeDamage(float)                            — client→host enemy damage routing
     //   * DamageableObject.TakeDamage(float,float,bool×5)  — friendly-fire on remote avatars
     // Each detour is a thin shim over the plain co-op logic (§6): NPC_TakeDamage_Patch.HandleTakeDamage
-    // and DamageableObject_TakeDamage_FriendlyFire_Patch.HandleTakeDamage. Install is lazy — the interop
-    // methodinfo pointer is 0 until the declaring class is initialized, so TryInstall retries each frame
-    // until ResolveNative succeeds. Opt-out: IBMP_NO_DAMAGE_DETOUR=1 (shared with PlayerDamageDetour).
+    // and DamageableObject_TakeDamage_FriendlyFire_Patch.HandleTakeDamage.
+    // Opt-out: IBMP_NO_DAMAGE_DETOUR=1 (shared with PlayerDamageDetour).
     internal static unsafe class CombatDamageDetours
     {
         // il2cpp instance-method ABI (x64): (this, <args by native type>, MethodInfo*). il2cpp bools are
@@ -53,133 +50,36 @@ namespace IronBlightMP.Hooks
             return new Vector3(f[0], f[1], f[2]);
         }
 
-        private static NativeHook<NpcTakeDamageDel> _npcHook;
-        private static NpcTakeDamageDel _npcDetour, _npcOrig;
-        private static NativeHook<DmgTakeDamageDel> _dmgHook;
-        private static DmgTakeDamageDel _dmgDetour, _dmgOrig;
+        private static NpcTakeDamageDel _npcOrig;
+        private static DmgTakeDamageDel _dmgOrig;
 
-        private static NativeHook<GetExplosionDecalDel> _expHook;
-        private static GetExplosionDecalDel _expDetour, _expOrig;
-        private static NativeHook<BulletHole3Del> _bh3Hook;
-        private static BulletHole3Del _bh3Detour, _bh3Orig;
-        private static NativeHook<BulletHole4Del> _bh4Hook;
-        private static BulletHole4Del _bh4Detour, _bh4Orig;
-        private static NativeHook<WallBloodDel> _wbHook;
-        private static WallBloodDel _wbDetour, _wbOrig;
+        private static GetExplosionDecalDel _expOrig;
+        private static BulletHole3Del _bh3Orig;
+        private static BulletHole4Del _bh4Orig;
+        private static WallBloodDel _wbOrig;
 
         private static bool _npcInstalled, _dmgInstalled, _expInstalled, _bh3Done, _bh4Done, _wbDone, _disabled;
 
         public static void TryInstall()
         {
-            if (_disabled) return;
-            if (!_npcInstalled || !_dmgInstalled || !_expInstalled || !_bh3Done || !_bh4Done || !_wbDone)
-            {
-                if (Environment.GetEnvironmentVariable("IBMP_NO_DAMAGE_DETOUR") == "1") { _disabled = true; return; }
-                // Gate on gameplay being live (matches PlayerDamageDetour) to avoid spamming resolves at
-                // the menu; the classes we hook only initialize once a level is loaded.
-                if (Player.instance == null) return;
-            }
+            if (_disabled || (_npcInstalled && _dmgInstalled && _expInstalled && _bh3Done && _bh4Done && _wbDone)) return;
+            if (Environment.GetEnvironmentVariable("IBMP_NO_DAMAGE_DETOUR") == "1") { _disabled = true; return; }
 
-            if (!_npcInstalled) InstallNpc();
-            if (!_dmgInstalled) InstallDmg();
-            if (!_expInstalled) InstallExp();
-            if (!_bh3Done) _bh3Done = InstallBulletHole3();
-            if (!_bh4Done) _bh4Done = InstallBulletHole4();
-            if (!_wbDone) _wbDone = InstallWallBlood();
-        }
-
-        private static void InstallNpc()
-        {
-            try
-            {
-                IntPtr ptr = NativeHooks.ResolveNative(
-                    typeof(NPC), nameof(NPC.TakeDamage), new Type[] { typeof(float) }, "NPC.TakeDamage");
-                if (ptr == IntPtr.Zero) return; // class not initialized yet — retry next frame
-                _npcDetour = NpcDetour;
-                _npcOrig = NativeHooks.Attach(ptr, _npcDetour, out _npcHook);
-                _npcInstalled = true;
-                MelonLogger.Msg($"[native] NPC.TakeDamage native detour ATTACHED (orig={(_npcOrig != null)}).");
-            }
-            catch (Exception e) { MelonLogger.Error("[native] NPC.TakeDamage install failed: " + e); _npcInstalled = true; }
-        }
-
-        private static void InstallDmg()
-        {
-            try
-            {
-                IntPtr ptr = NativeHooks.ResolveNative(
-                    typeof(DamageableObject), nameof(DamageableObject.TakeDamage),
-                    new Type[] { typeof(float), typeof(float), typeof(bool), typeof(bool), typeof(bool), typeof(bool), typeof(bool) },
-                    "DamageableObject.TakeDamage");
-                if (ptr == IntPtr.Zero) return; // class not initialized yet — retry next frame
-                _dmgDetour = DmgDetour;
-                _dmgOrig = NativeHooks.Attach(ptr, _dmgDetour, out _dmgHook);
-                _dmgInstalled = true;
-                MelonLogger.Msg($"[native] DamageableObject.TakeDamage native detour ATTACHED (orig={(_dmgOrig != null)}).");
-            }
-            catch (Exception e) { MelonLogger.Error("[native] DamageableObject.TakeDamage install failed: " + e); _dmgInstalled = true; }
-        }
-
-        private static void InstallExp()
-        {
-            try
-            {
-                IntPtr ptr = NativeHooks.ResolveNative(
-                    typeof(PrefabHandler), nameof(PrefabHandler.GetRandomExplosionDecal),
-                    new Type[] { typeof(Vector3), typeof(Quaternion) }, "PrefabHandler.GetRandomExplosionDecal");
-                if (ptr == IntPtr.Zero) return; // class not initialized yet — retry next frame
-                _expDetour = ExpDetour;
-                _expOrig = NativeHooks.Attach(ptr, _expDetour, out _expHook);
-                _expInstalled = true;
-                MelonLogger.Msg($"[native] PrefabHandler.GetRandomExplosionDecal native detour ATTACHED (orig={(_expOrig != null)}).");
-            }
-            catch (Exception e) { MelonLogger.Error("[native] PrefabHandler.GetRandomExplosionDecal install failed: " + e); _expInstalled = true; }
-        }
-
-        private static bool InstallBulletHole3()
-        {
-            try
-            {
-                IntPtr ptr = NativeHooks.ResolveNative(typeof(Surface), nameof(Surface.CreateBulletHole),
-                    new Type[] { typeof(Vector3), typeof(Vector3), typeof(Vector3) }, "Surface.CreateBulletHole(3)");
-                if (ptr == IntPtr.Zero) return false;
-                _bh3Detour = BulletHole3Detour;
-                _bh3Orig = NativeHooks.Attach(ptr, _bh3Detour, out _bh3Hook);
-                MelonLogger.Msg($"[native] Surface.CreateBulletHole(3) native detour ATTACHED (orig={(_bh3Orig != null)}).");
-                return true;
-            }
-            catch (Exception e) { MelonLogger.Error("[native] Surface.CreateBulletHole(3) install failed: " + e); return true; }
-        }
-
-        private static bool InstallBulletHole4()
-        {
-            try
-            {
-                IntPtr ptr = NativeHooks.ResolveNative(typeof(Surface), nameof(Surface.CreateBulletHole),
-                    new Type[] { typeof(Vector3), typeof(Vector3), typeof(Vector3), typeof(UnityEngine.Transform) }, "Surface.CreateBulletHole(4)");
-                if (ptr == IntPtr.Zero) return false;
-                _bh4Detour = BulletHole4Detour;
-                _bh4Orig = NativeHooks.Attach(ptr, _bh4Detour, out _bh4Hook);
-                MelonLogger.Msg($"[native] Surface.CreateBulletHole(4) native detour ATTACHED (orig={(_bh4Orig != null)}).");
-                return true;
-            }
-            catch (Exception e) { MelonLogger.Error("[native] Surface.CreateBulletHole(4) install failed: " + e); return true; }
-        }
-
-        private static bool InstallWallBlood()
-        {
-            try
-            {
-                IntPtr ptr = NativeHooks.ResolveNative(
-                    AccessTools.Method(typeof(GunHandler), "SpawnWallBloodDecal", new Type[] { typeof(Vector3), typeof(Vector3) }),
-                    "GunHandler.SpawnWallBloodDecal");
-                if (ptr == IntPtr.Zero) return false;
-                _wbDetour = WallBloodDetour;
-                _wbOrig = NativeHooks.Attach(ptr, _wbDetour, out _wbHook);
-                MelonLogger.Msg($"[native] GunHandler.SpawnWallBloodDecal native detour ATTACHED (orig={(_wbOrig != null)}).");
-                return true;
-            }
-            catch (Exception e) { MelonLogger.Error("[native] GunHandler.SpawnWallBloodDecal install failed: " + e); return true; }
+            if (!_npcInstalled) _npcInstalled = NativeHooks.Install(typeof(NPC), nameof(NPC.TakeDamage),
+                new[] { typeof(float) }, NpcDetour, ref _npcOrig);
+            if (!_dmgInstalled) _dmgInstalled = NativeHooks.Install(typeof(DamageableObject), nameof(DamageableObject.TakeDamage),
+                new[] { typeof(float), typeof(float), typeof(bool), typeof(bool), typeof(bool), typeof(bool), typeof(bool) },
+                DmgDetour, ref _dmgOrig);
+            if (!_expInstalled) _expInstalled = NativeHooks.Install(typeof(PrefabHandler), nameof(PrefabHandler.GetRandomExplosionDecal),
+                new[] { typeof(Vector3), typeof(Quaternion) }, ExpDetour, ref _expOrig);
+            if (!_bh3Done) _bh3Done = NativeHooks.Install(typeof(Surface), nameof(Surface.CreateBulletHole),
+                new[] { typeof(Vector3), typeof(Vector3), typeof(Vector3) }, BulletHole3Detour, ref _bh3Orig,
+                label: "Surface.CreateBulletHole(3)");
+            if (!_bh4Done) _bh4Done = NativeHooks.Install(typeof(Surface), nameof(Surface.CreateBulletHole),
+                new[] { typeof(Vector3), typeof(Vector3), typeof(Vector3), typeof(Transform) }, BulletHole4Detour, ref _bh4Orig,
+                label: "Surface.CreateBulletHole(4)");
+            if (!_wbDone) _wbDone = NativeHooks.Install(typeof(GunHandler), "SpawnWallBloodDecal",
+                new[] { typeof(Vector3), typeof(Vector3) }, WallBloodDetour, ref _wbOrig);
         }
 
         // Run the game's own TakeDamage (no friendly-fire shim). The interop method would box the floats and crash.

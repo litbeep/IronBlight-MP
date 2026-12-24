@@ -1,10 +1,8 @@
 using System;
-using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using Il2Cpp;
 using Il2CppInterop.Runtime;
 using MelonLoader;
-using MelonLoader.NativeUtils;
 using IronBlightMP.Net;
 using IronBlightMP.Sync;
 
@@ -34,91 +32,39 @@ namespace IronBlightMP.Hooks
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate IntPtr PathGetDel(IntPtr mi);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate void DeleteSaveDel(IntPtr mi);
 
-        private static NativeHook<SaveGameDel> _sgHook;      private static SaveGameDel _sgDetour, _sgOrig;
-        private static NativeHook<OnContinueDel> _ocHook;    private static OnContinueDel _ocDetour, _ocOrig;
-        private static NativeHook<PathIntDel> _gspHook;      private static PathIntDel _gspDetour, _gspOrig;
-        private static NativeHook<PathIntDel> _rspHook;      private static PathIntDel _rspDetour, _rspOrig;
-        private static NativeHook<PathGetDel> _sipHook;      private static PathGetDel _sipDetour, _sipOrig;
-        private static NativeHook<PathGetDel> _sdHook;       private static PathGetDel _sdDetour, _sdOrig;
-        private static NativeHook<PathGetDel> _modHook;      private static PathGetDel _modDetour, _modOrig;
-        private static NativeHook<PathGetDel> _gmHook;       private static PathGetDel _gmDetour, _gmOrig;
-        private static NativeHook<PathGetDel> _tutHook;      private static PathGetDel _tutDetour, _tutOrig;
-        private static NativeHook<PathGetDel> _fowHook;      private static PathGetDel _fowDetour, _fowOrig;   // FogOfWarManager.DefaultSavePath (map fog, 'FOW<scene>')
-        private static NativeHook<DeleteSaveDel> _dsHook;    private static DeleteSaveDel _dsDetour, _dsOrig;
+        private static SaveGameDel _sgOrig;
+        private static OnContinueDel _ocOrig;
+        private static PathIntDel _gspOrig, _rspOrig;
+        private static PathGetDel _sipOrig, _sdOrig, _modOrig, _gmOrig, _tutOrig;
+        private static PathGetDel _fowOrig;   // FogOfWarManager.DefaultSavePath (map fog, 'FOW<scene>')
+        private static DeleteSaveDel _dsOrig;
         private static IntPtr _sgPtr, _ocPtr;
         private static bool _sgDone, _ocDone, _gspDone, _rspDone, _sipDone, _sdDone, _modDone, _gmDone, _tutDone, _fowDone, _dsDone, _disabled;
-        private static readonly HashSet<string> _nullLogged = new HashSet<string>();
 
         public static bool Ready => _sgDone && _ocDone && _gspDone && _rspDone && _sipDone && _sdDone && _modDone && _gmDone && _tutDone && _fowDone && _dsDone;
 
+        // Urgent: the co-op save redirect must stand before the menu can be used.
         public static void TryInstall()
         {
             if (_disabled || Ready) return;
             if (SaveSync.Disabled) { _disabled = true; return; }
-            try
-            {
-                // Touch the classes so the interop static ctors run and the methodinfo pointers get filled.
-                _ = SaveSystem.SAVE_SLOT_COUNT;
-                _ = MainMenu.instance;
-            }
-            catch { return; }
 
-            if (!_sgDone) _sgDone = Install(typeof(SaveSystem), "SaveGame", new[] { typeof(bool) }, ref _sgPtr,
-                ref _sgDetour, SaveGameDetour, ref _sgOrig, ref _sgHook, "SaveSystem.SaveGame");
-            if (!_ocDone) _ocDone = Install(typeof(MainMenu), "OnContinue", new[] { typeof(bool) }, ref _ocPtr,
-                ref _ocDetour, OnContinueDetour, ref _ocOrig, ref _ocHook, "MainMenu.OnContinue");
-            IntPtr dummy = IntPtr.Zero;
-            if (!_dsDone) _dsDone = Install(typeof(SaveSystem), "DeleteSave", Type.EmptyTypes, ref dummy,
-                ref _dsDetour, DeleteSaveDetour, ref _dsOrig, ref _dsHook, "SaveSystem.DeleteSave");
-            if (!_gspDone) _gspDone = Install(typeof(SaveSystem), "GetSlotPath", new[] { typeof(int) }, ref dummy,
-                ref _gspDetour, GetSlotPathDetour, ref _gspOrig, ref _gspHook, "SaveSystem.GetSlotPath");
-            if (!_rspDone) _rspDone = Install(typeof(SaveSystem), "ResolveSavePath", new[] { typeof(int) }, ref dummy,
-                ref _rspDetour, ResolveSavePathDetour, ref _rspOrig, ref _rspHook, "SaveSystem.ResolveSavePath");
-            if (!_sipDone) _sipDone = InstallPathGetter("saveIndexPath", SaveIndexPathDetour, ref _sipDetour, ref _sipOrig, ref _sipHook);
-            if (!_sdDone) _sdDone = InstallPathGetter("saveDirectory", SaveDirectoryDetour, ref _sdDetour, ref _sdOrig, ref _sdHook);
-            if (!_modDone) _modDone = InstallPathGetter("modifiersSavePath", ModifiersSavePathDetour, ref _modDetour, ref _modOrig, ref _modHook);
-            if (!_gmDone) _gmDone = InstallPathGetter("gameModeSavePath", GameModeSavePathDetour, ref _gmDetour, ref _gmOrig, ref _gmHook);
-            if (!_tutDone) _tutDone = InstallPathGetter("tutorialSavePath", TutorialSavePathDetour, ref _tutDetour, ref _tutOrig, ref _tutHook);
-            if (!_fowDone) _fowDone = InstallPathGetter("DefaultSavePath", FowSavePathDetour, ref _fowDetour, ref _fowOrig, ref _fowHook, typeof(FogOfWarManager));
-        }
-
-        private static bool Install<T>(Type type, string name, Type[] ps, ref IntPtr ptrField, ref T detourField, T detour,
-            ref T origField, ref NativeHook<T> hookField, string label) where T : Delegate
-        {
-            try
-            {
-                IntPtr ptr = NativeHooks.ResolveNative(type, name, ps, label);
-                if (ptr == IntPtr.Zero) return false;
-                ptrField = ptr;
-                detourField = detour;
-                origField = NativeHooks.Attach(ptr, detourField, out hookField);
-                MelonLogger.Msg($"[native] {label} native detour ATTACHED (orig={(origField != null)}).");
-                return true;
-            }
-            catch (Exception e) { MelonLogger.Error($"[native] {label} install failed: " + e); return true; }
-        }
-
-        private static bool InstallPathGetter(string propName, PathGetDel detour, ref PathGetDel detourField,
-            ref PathGetDel origField, ref NativeHook<PathGetDel> hookField, Type owner = null)
-        {
-            owner ??= typeof(SaveSystem);
-            string label = $"{owner.Name}.get_{propName}";
-            try
-            {
-                var getter = owner.GetProperty(propName)?.GetGetMethod(true);
-                if (getter == null)
-                {
-                    if (_nullLogged.Add(label)) MelonLogger.Warning($"[native] {label}: method is null");
-                    return false;
-                }
-                IntPtr ptr = NativeHooks.ResolveNative(getter, label);
-                if (ptr == IntPtr.Zero) return false;
-                detourField = detour;
-                origField = NativeHooks.Attach(ptr, detourField, out hookField);
-                MelonLogger.Msg($"[native] {label} native detour ATTACHED (orig={(origField != null)}).");
-                return true;
-            }
-            catch (Exception e) { MelonLogger.Error($"[native] {label} install failed: " + e); return true; }
+            if (!_sgDone) _sgDone = NativeHooks.Install(typeof(SaveSystem), "SaveGame", new[] { typeof(bool) },
+                SaveGameDetour, ref _sgOrig, urgent: true);
+            if (!_ocDone) _ocDone = NativeHooks.Install(typeof(MainMenu), "OnContinue", new[] { typeof(bool) },
+                OnContinueDetour, ref _ocOrig, urgent: true);
+            if (!_dsDone) _dsDone = NativeHooks.Install(typeof(SaveSystem), "DeleteSave", Type.EmptyTypes,
+                DeleteSaveDetour, ref _dsOrig, urgent: true);
+            if (!_gspDone) _gspDone = NativeHooks.Install(typeof(SaveSystem), "GetSlotPath", new[] { typeof(int) },
+                GetSlotPathDetour, ref _gspOrig, urgent: true);
+            if (!_rspDone) _rspDone = NativeHooks.Install(typeof(SaveSystem), "ResolveSavePath", new[] { typeof(int) },
+                ResolveSavePathDetour, ref _rspOrig, urgent: true);
+            if (!_sipDone) _sipDone = NativeHooks.InstallGetter(typeof(SaveSystem), "saveIndexPath", SaveIndexPathDetour, ref _sipOrig, urgent: true);
+            if (!_sdDone) _sdDone = NativeHooks.InstallGetter(typeof(SaveSystem), "saveDirectory", SaveDirectoryDetour, ref _sdOrig, urgent: true);
+            if (!_modDone) _modDone = NativeHooks.InstallGetter(typeof(SaveSystem), "modifiersSavePath", ModifiersSavePathDetour, ref _modOrig, urgent: true);
+            if (!_gmDone) _gmDone = NativeHooks.InstallGetter(typeof(SaveSystem), "gameModeSavePath", GameModeSavePathDetour, ref _gmOrig, urgent: true);
+            if (!_tutDone) _tutDone = NativeHooks.InstallGetter(typeof(SaveSystem), "tutorialSavePath", TutorialSavePathDetour, ref _tutOrig, urgent: true);
+            if (!_fowDone) _fowDone = NativeHooks.InstallGetter(typeof(FogOfWarManager), "DefaultSavePath", FowSavePathDetour, ref _fowOrig, urgent: true);
         }
 
         /// <summary>Calls the saveDirectory trampoline to obtain the un-redirected vanilla save folder.</summary>
@@ -142,6 +88,8 @@ namespace IronBlightMP.Hooks
         /// <summary>SaveSystem.SaveGame(isTriggerSave). viaDetour=true goes through the hooked entry (host mirror runs).</summary>
         public static bool CallSaveGame(bool isTrigger, bool viaDetour = true)
         {
+            if (_sgPtr == IntPtr.Zero)
+                _sgPtr = NativeHooks.ResolveNative(typeof(SaveSystem), "SaveGame", new[] { typeof(bool) }, "SaveSystem.SaveGame");
             var d = (viaDetour || _sgOrig == null) ? (_sgPtr != IntPtr.Zero ? Marshal.GetDelegateForFunctionPointer<SaveGameDel>(_sgPtr) : null) : _sgOrig;
             if (d == null) { MelonLogger.Warning("[save-sync] SaveGame native not resolved"); return false; }
             d((byte)(isTrigger ? 1 : 0), IntPtr.Zero);
@@ -153,6 +101,8 @@ namespace IronBlightMP.Hooks
         {
             var mm = MainMenu.instance;
             if (mm == null) { MelonLogger.Warning("[save-sync] MainMenu.instance null"); return false; }
+            if (_ocPtr == IntPtr.Zero)
+                _ocPtr = NativeHooks.ResolveNative(typeof(MainMenu), "OnContinue", new[] { typeof(bool) }, "MainMenu.OnContinue");
             var d = (viaDetour || _ocOrig == null) ? (_ocPtr != IntPtr.Zero ? Marshal.GetDelegateForFunctionPointer<OnContinueDel>(_ocPtr) : null) : _ocOrig;
             if (d == null) { MelonLogger.Warning("[save-sync] OnContinue native not resolved"); return false; }
             d(mm.Pointer, (byte)(reset ? 1 : 0), IntPtr.Zero);

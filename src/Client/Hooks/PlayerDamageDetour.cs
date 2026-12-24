@@ -1,9 +1,7 @@
 using System;
 using System.Runtime.InteropServices;
-using HarmonyLib;
 using Il2Cpp;
 using MelonLoader;
-using MelonLoader.NativeUtils;
 using IronBlightMP.Net;
 
 namespace IronBlightMP.Hooks
@@ -24,35 +22,18 @@ namespace IronBlightMP.Hooks
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         public delegate void TakeDamageDel(IntPtr self, float amount, IntPtr methodInfo);
 
-        private static NativeHook<TakeDamageDel> _hook;
-        private static TakeDamageDel _detourDel; // keep a managed ref alive (GC)
         private static TakeDamageDel _orig;
-        private static bool _installed;
+        private static bool _done;
         private static bool _disabled;
 
         public static void TryInstall()
         {
-            if (_installed || _disabled) return;
+            if (_done || _disabled) return;
 
             // Opt-out (isolation / bisection): IBMP_NO_DAMAGE_DETOUR=1 leaves the method un-hooked.
             if (Environment.GetEnvironmentVariable("IBMP_NO_DAMAGE_DETOUR") == "1") { _disabled = true; return; }
 
-            // Wait until Player's class is live — the interop methodinfo pointer is 0 before then.
-            if (Player.instance == null) return;
-            _installed = true;
-
-            try
-            {
-                IntPtr nativePtr = NativeHooks.ResolveNative(
-                    typeof(Player), nameof(Player.TakeDamage), new Type[] { typeof(float) },
-                    "Player.TakeDamage");
-                if (nativePtr == IntPtr.Zero) { _installed = false; return; } // class not ready — retry next frame
-
-                _detourDel = Detour;
-                _orig = NativeHooks.Attach(nativePtr, _detourDel, out _hook);
-                MelonLogger.Msg($"[native] Player.TakeDamage native detour ATTACHED (orig={(_orig != null)}).");
-            }
-            catch (Exception e) { MelonLogger.Error("[native] Player.TakeDamage install failed: " + e); }
+            _done = NativeHooks.Install(typeof(Player), nameof(Player.TakeDamage), new[] { typeof(float) }, Detour, ref _orig);
         }
 
         // Thin shim: delegate the decision to the plain logic method, then run the original unless

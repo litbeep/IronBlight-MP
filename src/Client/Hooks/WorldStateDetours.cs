@@ -1,9 +1,7 @@
 using System;
 using System.Runtime.InteropServices;
-using HarmonyLib;
 using Il2Cpp;
 using MelonLoader;
-using MelonLoader.NativeUtils;
 using IronBlightMP.Net;
 using IronBlightMP.Sync;
 
@@ -29,90 +27,26 @@ namespace IronBlightMP.Hooks
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         public delegate void PressButtonDel(IntPtr self, byte playSfx, IntPtr methodInfo);
 
-        private static NativeHook<ToggleDoorDel> _tdHook;
-        private static ToggleDoorDel _tdDetour, _tdOrig;
-        private static NativeHook<UnlockDoorDel> _udHook;
-        private static UnlockDoorDel _udDetour, _udOrig;
-        private static NativeHook<SetStateDel> _ssHook;
-        private static SetStateDel _ssDetour, _ssOrig;
-        private static NativeHook<PressButtonDel> _pbHook;
-        private static PressButtonDel _pbDetour, _pbOrig;
+        private static ToggleDoorDel _tdOrig;
+        private static UnlockDoorDel _udOrig;
+        private static SetStateDel _ssOrig;
+        private static PressButtonDel _pbOrig;
 
         private static bool _tdDone, _udDone, _ssDone, _pbDone, _disabled;
 
         public static void TryInstall()
         {
-            if (_disabled) return;
-            if (!_tdDone || !_udDone || !_ssDone || !_pbDone)
-            {
-                if (Environment.GetEnvironmentVariable("IBMP_NO_DAMAGE_DETOUR") == "1") { _disabled = true; return; }
-                if (Player.instance == null) return;
-            }
+            if (_disabled || (_tdDone && _udDone && _ssDone && _pbDone)) return;
+            if (Environment.GetEnvironmentVariable("IBMP_NO_DAMAGE_DETOUR") == "1") { _disabled = true; return; }
 
-            if (!_tdDone) _tdDone = InstallTd();
-            if (!_udDone) _udDone = InstallUd();
-            if (!_ssDone) _ssDone = InstallSs();
-            if (!_pbDone) _pbDone = InstallPb();
-        }
-
-        private static bool InstallTd()
-        {
-            try
-            {
-                IntPtr ptr = NativeHooks.ResolveNative(typeof(InteractionObject), nameof(InteractionObject.ToggleDoor),
-                    new Type[] { typeof(bool), typeof(bool), typeof(float), typeof(bool), typeof(bool) }, "InteractionObject.ToggleDoor");
-                if (ptr == IntPtr.Zero) return false;
-                _tdDetour = TdDetour;
-                _tdOrig = NativeHooks.Attach(ptr, _tdDetour, out _tdHook);
-                MelonLogger.Msg($"[native] InteractionObject.ToggleDoor native detour ATTACHED (orig={(_tdOrig != null)}).");
-                return true;
-            }
-            catch (Exception e) { MelonLogger.Error("[native] InteractionObject.ToggleDoor install failed: " + e); return true; }
-        }
-
-        private static bool InstallUd()
-        {
-            try
-            {
-                IntPtr ptr = NativeHooks.ResolveNative(typeof(InteractionObject), nameof(InteractionObject.UnlockDoor),
-                    new Type[] { typeof(bool) }, "InteractionObject.UnlockDoor");
-                if (ptr == IntPtr.Zero) return false;
-                _udDetour = UdDetour;
-                _udOrig = NativeHooks.Attach(ptr, _udDetour, out _udHook);
-                MelonLogger.Msg($"[native] InteractionObject.UnlockDoor native detour ATTACHED (orig={(_udOrig != null)}).");
-                return true;
-            }
-            catch (Exception e) { MelonLogger.Error("[native] InteractionObject.UnlockDoor install failed: " + e); return true; }
-        }
-
-        private static bool InstallSs()
-        {
-            try
-            {
-                IntPtr ptr = NativeHooks.ResolveNative(typeof(InteractionObject), nameof(InteractionObject.SetState),
-                    new Type[] { typeof(int) }, "InteractionObject.SetState");
-                if (ptr == IntPtr.Zero) return false;
-                _ssDetour = SsDetour;
-                _ssOrig = NativeHooks.Attach(ptr, _ssDetour, out _ssHook);
-                MelonLogger.Msg($"[native] InteractionObject.SetState native detour ATTACHED (orig={(_ssOrig != null)}).");
-                return true;
-            }
-            catch (Exception e) { MelonLogger.Error("[native] InteractionObject.SetState install failed: " + e); return true; }
-        }
-
-        private static bool InstallPb()
-        {
-            try
-            {
-                IntPtr ptr = NativeHooks.ResolveNative(typeof(InteractionObject), nameof(InteractionObject.PressButton),
-                    new Type[] { typeof(bool) }, "InteractionObject.PressButton");
-                if (ptr == IntPtr.Zero) return false;
-                _pbDetour = PbDetour;
-                _pbOrig = NativeHooks.Attach(ptr, _pbDetour, out _pbHook);
-                MelonLogger.Msg($"[native] InteractionObject.PressButton native detour ATTACHED (orig={(_pbOrig != null)}).");
-                return true;
-            }
-            catch (Exception e) { MelonLogger.Error("[native] InteractionObject.PressButton install failed: " + e); return true; }
+            if (!_tdDone) _tdDone = NativeHooks.Install(typeof(InteractionObject), nameof(InteractionObject.ToggleDoor),
+                new[] { typeof(bool), typeof(bool), typeof(float), typeof(bool), typeof(bool) }, TdDetour, ref _tdOrig);
+            if (!_udDone) _udDone = NativeHooks.Install(typeof(InteractionObject), nameof(InteractionObject.UnlockDoor),
+                new[] { typeof(bool) }, UdDetour, ref _udOrig);
+            if (!_ssDone) _ssDone = NativeHooks.Install(typeof(InteractionObject), nameof(InteractionObject.SetState),
+                new[] { typeof(int) }, SsDetour, ref _ssOrig);
+            if (!_pbDone) _pbDone = NativeHooks.Install(typeof(InteractionObject), nameof(InteractionObject.PressButton),
+                new[] { typeof(bool) }, PbDetour, ref _pbOrig);
         }
 
         // ---- shims (broadcast BEFORE the original, matching the former prefixes; then run vanilla) ----

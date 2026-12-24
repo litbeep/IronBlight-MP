@@ -2,7 +2,6 @@ using System;
 using System.Runtime.InteropServices;
 using Il2Cpp;
 using MelonLoader;
-using MelonLoader.NativeUtils;
 using UnityEngine;
 using IronBlightMP.Net;
 using IronBlightMP.Sync;
@@ -18,10 +17,8 @@ namespace IronBlightMP.Hooks
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         public delegate void RotateTowardsDel(IntPtr self, IntPtr targetPos, IntPtr mi);
 
-        private static NativeHook<RotateTowardsDel> _hook;
-        private static RotateTowardsDel _detour, _orig;
-        private static bool _done, _disabled, _warned;
-        private static int _tries;
+        private static RotateTowardsDel _orig;
+        private static bool _done, _disabled;
         public static long Swapped;
         private static int _errs;
 
@@ -29,18 +26,7 @@ namespace IronBlightMP.Hooks
         {
             if (_disabled || _done) return;
             if (Environment.GetEnvironmentVariable("IBMP_NO_FACING_DETOUR") == "1") { _disabled = true; return; }
-            if (Player.instance == null) return;
-            if (++_tries > 300) { if (!_warned) { _warned = true; MelonLogger.Warning("[native] NPC.RotateTowards: not resolved after 300 tries, giving up"); } _disabled = true; return; }
-            try
-            {
-                IntPtr ptr = NativeHooks.ResolveNative(typeof(NPC), nameof(NPC.RotateTowards), new Type[] { typeof(Vector3) }, "NPC.RotateTowards");
-                if (ptr == IntPtr.Zero) return;
-                _detour = Detour;
-                _orig = NativeHooks.Attach(ptr, _detour, out _hook);
-                _done = true;
-                MelonLogger.Msg($"[native] NPC.RotateTowards native detour ATTACHED (orig={(_orig != null)}).");
-            }
-            catch (Exception e) { MelonLogger.Error("[native] NPC.RotateTowards install failed: " + e); _done = true; }
+            _done = NativeHooks.Install(typeof(NPC), nameof(NPC.RotateTowards), new[] { typeof(Vector3) }, Detour, ref _orig);
         }
 
         private static void Detour(IntPtr self, IntPtr targetPos, IntPtr mi)

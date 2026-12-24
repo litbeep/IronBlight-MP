@@ -1,9 +1,7 @@
 using System;
 using System.Runtime.InteropServices;
-using HarmonyLib;
 using Il2Cpp;
 using MelonLoader;
-using MelonLoader.NativeUtils;
 using UnityEngine;
 using IronBlightMP.Net;
 using IronBlightMP.Sync;
@@ -15,8 +13,7 @@ namespace IronBlightMP.Hooks
     //   * NPC.UpdateHeadlessTarget(float)              — suppress vanilla headless-target reset in co-op
     //   * NPC.ZombieRanged(float,float,float,int,float) — record each ranged attack (RangedFallback stall detection)
     //   * NPC.CanSeeTarget(Vector3,bool,bool,bool) -> bool  (4th bool bypassHeadlessForAttackCheck added by a late-2026 game update)   — augment line-of-sight for co-op targets
-    // Each detour is a thin shim over the plain logic in the corresponding *_Patch class (§6). Install
-    // is lazy (methodinfo ptr is 0 until the NPC class initializes); TryInstall retries each frame.
+    // Each detour is a thin shim over the plain logic in the corresponding *_Patch class (§6).
     // Opt-out: IBMP_NO_DAMAGE_DETOUR=1 (shared with the other combat detours).
     internal static unsafe class EnemyAiDetours
     {
@@ -34,12 +31,9 @@ namespace IronBlightMP.Hooks
         public delegate bool CanSeeTargetDel(IntPtr self, IntPtr targetPosition, byte isInfiniteFOV,
             byte onlyCheckBack, byte bypassHeadlessForAttackCheck, IntPtr methodInfo);
 
-        private static NativeHook<UpdateHeadlessTargetDel> _uhtHook;
-        private static UpdateHeadlessTargetDel _uhtDetour, _uhtOrig;
-        private static NativeHook<ZombieRangedDel> _zrHook;
-        private static ZombieRangedDel _zrDetour, _zrOrig;
-        private static NativeHook<CanSeeTargetDel> _csHook;
-        private static CanSeeTargetDel _csDetour, _csOrig;
+        private static UpdateHeadlessTargetDel _uhtOrig;
+        private static ZombieRangedDel _zrOrig;
+        private static CanSeeTargetDel _csOrig;
 
         private static bool _uhtDone, _zrDone, _csDone, _disabled;
 
@@ -48,61 +42,15 @@ namespace IronBlightMP.Hooks
 
         public static void TryInstall()
         {
-            if (_disabled) return;
-            if (!_uhtDone || !_zrDone || !_csDone)
-            {
-                if (Environment.GetEnvironmentVariable("IBMP_NO_DAMAGE_DETOUR") == "1") { _disabled = true; return; }
-                if (Player.instance == null) return; // gate on gameplay being live (NPC class not up at menu)
-            }
+            if (_disabled || AllInstalled) return;
+            if (Environment.GetEnvironmentVariable("IBMP_NO_DAMAGE_DETOUR") == "1") { _disabled = true; return; }
 
-            if (!_uhtDone) _uhtDone = InstallUht();
-            if (!_zrDone) _zrDone = InstallZr();
-            if (!_csDone) _csDone = InstallCs();
-        }
-
-        private static bool InstallUht()
-        {
-            try
-            {
-                IntPtr ptr = NativeHooks.ResolveNative(typeof(NPC), nameof(NPC.UpdateHeadlessTarget),
-                    new Type[] { typeof(float) }, "NPC.UpdateHeadlessTarget");
-                if (ptr == IntPtr.Zero) return false;
-                _uhtDetour = UhtDetour;
-                _uhtOrig = NativeHooks.Attach(ptr, _uhtDetour, out _uhtHook);
-                MelonLogger.Msg($"[native] NPC.UpdateHeadlessTarget native detour ATTACHED (orig={(_uhtOrig != null)}).");
-                return true;
-            }
-            catch (Exception e) { MelonLogger.Error("[native] NPC.UpdateHeadlessTarget install failed: " + e); return true; }
-        }
-
-        private static bool InstallZr()
-        {
-            try
-            {
-                IntPtr ptr = NativeHooks.ResolveNative(typeof(NPC), nameof(NPC.ZombieRanged),
-                    new Type[] { typeof(float), typeof(float), typeof(float), typeof(int), typeof(float) }, "NPC.ZombieRanged");
-                if (ptr == IntPtr.Zero) return false;
-                _zrDetour = ZrDetour;
-                _zrOrig = NativeHooks.Attach(ptr, _zrDetour, out _zrHook);
-                MelonLogger.Msg($"[native] NPC.ZombieRanged native detour ATTACHED (orig={(_zrOrig != null)}).");
-                return true;
-            }
-            catch (Exception e) { MelonLogger.Error("[native] NPC.ZombieRanged install failed: " + e); return true; }
-        }
-
-        private static bool InstallCs()
-        {
-            try
-            {
-                IntPtr ptr = NativeHooks.ResolveNative(typeof(NPC), nameof(NPC.CanSeeTarget),
-                    new Type[] { typeof(Vector3), typeof(bool), typeof(bool), typeof(bool) }, "NPC.CanSeeTarget");
-                if (ptr == IntPtr.Zero) return false;
-                _csDetour = CsDetour;
-                _csOrig = NativeHooks.Attach(ptr, _csDetour, out _csHook);
-                MelonLogger.Msg($"[native] NPC.CanSeeTarget native detour ATTACHED (orig={(_csOrig != null)}).");
-                return true;
-            }
-            catch (Exception e) { MelonLogger.Error("[native] NPC.CanSeeTarget install failed: " + e); return true; }
+            if (!_uhtDone) _uhtDone = NativeHooks.Install(typeof(NPC), nameof(NPC.UpdateHeadlessTarget),
+                new[] { typeof(float) }, UhtDetour, ref _uhtOrig);
+            if (!_zrDone) _zrDone = NativeHooks.Install(typeof(NPC), nameof(NPC.ZombieRanged),
+                new[] { typeof(float), typeof(float), typeof(float), typeof(int), typeof(float) }, ZrDetour, ref _zrOrig);
+            if (!_csDone) _csDone = NativeHooks.Install(typeof(NPC), nameof(NPC.CanSeeTarget),
+                new[] { typeof(Vector3), typeof(bool), typeof(bool), typeof(bool) }, CsDetour, ref _csOrig);
         }
 
         // ---- shims (fail open: on any exception, run the original) ----

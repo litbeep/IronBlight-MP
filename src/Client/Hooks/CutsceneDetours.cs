@@ -1,9 +1,7 @@
 using System;
 using System.Runtime.InteropServices;
-using HarmonyLib;
 using Il2Cpp;
 using MelonLoader;
-using MelonLoader.NativeUtils;
 using IronBlightMP.Net;
 using IronBlightMP.Sync;
 
@@ -19,8 +17,7 @@ namespace IronBlightMP.Hooks
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         public delegate void BoolArgDel(IntPtr self, byte arg, IntPtr methodInfo);
 
-        private static NativeHook<BoolArgDel> _playHook, _stopHook;
-        private static BoolArgDel _playDetour, _playOrig, _stopDetour, _stopOrig;
+        private static BoolArgDel _playOrig, _stopOrig;
         private static IntPtr _playPtr, _stopPtr;
         private static bool _playDone, _stopDone, _disabled, _moveDone;
 
@@ -29,22 +26,7 @@ namespace IronBlightMP.Hooks
         // is the only place that sees the live iterator.) No value-type params -> plain native detour, fails open.
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         public delegate byte MoveNextDel(IntPtr self, IntPtr methodInfo);
-        private static NativeHook<MoveNextDel> _moveHook;
-        private static MoveNextDel _moveDetour, _moveOrig;
-
-        private static bool InstallMoveNext()
-        {
-            try
-            {
-                IntPtr ptr = NativeHooks.ResolveNative(typeof(CutsceneManager._PlayCutsceneRoutine_d__29), "MoveNext", Type.EmptyTypes, "CutsceneRoutine.MoveNext");
-                if (ptr == IntPtr.Zero) return false;
-                _moveDetour = MoveNextDetour;
-                _moveOrig = NativeHooks.Attach(ptr, _moveDetour, out _moveHook);
-                MelonLogger.Msg($"[native] CutsceneRoutine.MoveNext native detour ATTACHED (orig={(_moveOrig != null)}).");
-                return true;
-            }
-            catch (Exception e) { MelonLogger.Error("[native] CutsceneRoutine.MoveNext install failed: " + e); return true; }
-        }
+        private static MoveNextDel _moveOrig;
 
         private static byte MoveNextDetour(IntPtr self, IntPtr mi)
         {
@@ -61,43 +43,34 @@ namespace IronBlightMP.Hooks
             if (!_playDone || !_stopDone)
             {
                 if (Environment.GetEnvironmentVariable("IBMP_NO_CUTSCENE_SYNC") == "1") { _disabled = true; return; }
-                if (Player.instance == null) return;
             }
-            if (!_playDone) _playDone = Install(nameof(CutsceneManager.PlayCutscene), "PlayCutscene",
-                ref _playPtr, ref _playDetour, ref _playOrig, ref _playHook, PlayDetour);
-            if (!_moveDone && !CutsceneSync.CatchupDisabled) _moveDone = InstallMoveNext();
-            if (!_stopDone) _stopDone = Install("StopCurrentCutscene", "StopCurrentCutscene",
-                ref _stopPtr, ref _stopDetour, ref _stopOrig, ref _stopHook, StopDetour);
-        }
-
-        private static bool Install(string name, string label, ref IntPtr ptrField, ref BoolArgDel detourField,
-            ref BoolArgDel origField, ref NativeHook<BoolArgDel> hookField, BoolArgDel detour)
-        {
-            try
-            {
-                IntPtr ptr = NativeHooks.ResolveNative(typeof(CutsceneManager), name, new Type[] { typeof(bool) }, "CutsceneManager." + label);
-                if (ptr == IntPtr.Zero) return false;
-                ptrField = ptr;
-                detourField = detour;
-                origField = NativeHooks.Attach(ptr, detourField, out hookField);
-                MelonLogger.Msg($"[native] CutsceneManager.{label} native detour ATTACHED (orig={(origField != null)}).");
-                return true;
-            }
-            catch (Exception e) { MelonLogger.Error($"[native] CutsceneManager.{label} install failed: " + e); return true; }
+            if (!_playDone) _playDone = NativeHooks.Install(typeof(CutsceneManager), nameof(CutsceneManager.PlayCutscene),
+                new[] { typeof(bool) }, PlayDetour, ref _playOrig);
+            if (!_moveDone && !CutsceneSync.CatchupDisabled) _moveDone = NativeHooks.Install(
+                typeof(CutsceneManager._PlayCutsceneRoutine_d__29), "MoveNext", Type.EmptyTypes, MoveNextDetour, ref _moveOrig,
+                label: "CutsceneRoutine.MoveNext");
+            if (!_stopDone) _stopDone = NativeHooks.Install(typeof(CutsceneManager), "StopCurrentCutscene",
+                new[] { typeof(bool) }, StopDetour, ref _stopOrig);
         }
 
         // broadcast=false: invoke the ORIGINAL (bypasses our detour → no echo; used to apply a received
         // cutscene). broadcast=true: call the hooked entry point, so our detour runs and sends it to the
         // peer exactly as a game-triggered call would (debug menu). Either way no il2cpp_value_box.
         public static bool CallPlay(IntPtr mgr, bool arg, bool broadcast = false) =>
-            Call(broadcast ? null : _playOrig, _playPtr, mgr, arg);
+            Call(broadcast ? null : _playOrig, ref _playPtr, nameof(CutsceneManager.PlayCutscene), mgr, arg);
         public static bool CallStop(IntPtr mgr, bool arg, bool broadcast = false) =>
-            Call(broadcast ? null : _stopOrig, _stopPtr, mgr, arg);
+            Call(broadcast ? null : _stopOrig, ref _stopPtr, "StopCurrentCutscene", mgr, arg);
 
-        private static bool Call(BoolArgDel orig, IntPtr nativePtr, IntPtr mgr, bool arg)
+        private static bool Call(BoolArgDel orig, ref IntPtr nativePtr, string name, IntPtr mgr, bool arg)
         {
             if (mgr == IntPtr.Zero) return false;
-            var d = orig ?? (nativePtr != IntPtr.Zero ? Marshal.GetDelegateForFunctionPointer<BoolArgDel>(nativePtr) : null);
+            var d = orig;
+            if (d == null)
+            {
+                if (nativePtr == IntPtr.Zero)
+                    nativePtr = NativeHooks.ResolveNative(typeof(CutsceneManager), name, new[] { typeof(bool) }, "CutsceneManager." + name);
+                if (nativePtr != IntPtr.Zero) d = Marshal.GetDelegateForFunctionPointer<BoolArgDel>(nativePtr);
+            }
             if (d == null) { MelonLogger.Warning("[cut] native cutscene method not resolved yet"); return false; }
             d(mgr, (byte)(arg ? 1 : 0), IntPtr.Zero);
             return true;

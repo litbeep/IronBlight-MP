@@ -79,47 +79,43 @@ detours are **only** for the Mode-B holdouts.
 
 ## 4. The native-detour recipe (validated)
 
-Reference `Il2CppInterop.Common.dll` in the csproj (already added). Pattern (see
-`NativeDetourTest.cs` for the working version):
+`Net/NativeHooks.cs` does the installing; a hook is a delegate type, a thin shim and one `Install` call
+(examples: every `Hooks/*Detours.cs`; `NativeDetourTest.cs` is the original spike without the helper):
 
 ```csharp
-using System.Runtime.InteropServices;
-using MelonLoader.NativeUtils;                 // NativeHook<T>
-using Il2CppInterop.Common;                    // Il2CppInteropUtils
-using Il2CppInterop.Runtime.Runtime;           // UnityVersionHandler, Il2CppMethodInfo
-using HarmonyLib;                              // AccessTools
-
-// 1. delegate matches the il2cpp instance-method ABI: (this, <args by native type>, MethodInfo*)
+// delegate = the il2cpp instance-method ABI: (this, <args by native type>, MethodInfo*)
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
 delegate void TakeDamageDel(IntPtr self, float amount, IntPtr methodInfo);
+static TakeDamageDel _orig;      // the trampoline: runs the game's own code
+static bool _done;
 
-static NativeHook<TakeDamageDel> _hook;
-static TakeDamageDel _detour, _orig;           // keep _detour alive (GC)
-
-unsafe void Install() {
-    var mi   = AccessTools.Method(typeof(Il2Cpp.Player), nameof(Il2Cpp.Player.TakeDamage),
-                                  new[] { typeof(float) });
-    var fld  = Il2CppInteropUtils.GetIl2CppMethodInfoPointerFieldForGeneratedMethod(mi);
-    var miP  = (IntPtr)fld.GetValue(null);     // ZERO until the class is live — install after
-                                               // Player.instance != null (or the type is used)
-    var ptr  = UnityVersionHandler.Wrap((Il2CppMethodInfo*)miP).MethodPointer;
-
-    _detour  = Detour;
-    _hook    = new NativeHook<TakeDamageDel>(ptr, Marshal.GetFunctionPointerForDelegate(_detour));
-    _hook.Attach();
-    _orig    = _hook.Trampoline;               // call this to run the original
+static void TryInstall()         // called every frame from ModEntry.OnUpdate
+{
+    if (!_done) _done = NativeHooks.Install(typeof(Player), nameof(Player.TakeDamage), new[] { typeof(float) }, Detour, ref _orig);
 }
 
 static void Detour(IntPtr self, float amount, IntPtr mi) {
-    // ... co-op logic (see §6: keep logic OUT of here, call a plain method) ...
-    _orig(self, amount, mi);                    // omit to SUPPRESS the original
+    // ... co-op logic (see §6: keep logic OUT of here, call a plain method; fail open) ...
+    _orig(self, amount, mi);     // omit to SUPPRESS the original
 }
 ```
 
+**Installing (`NativeHooks.Install`)**
+- The hooks go in **in the main menu**, one per frame (90 hooks: 0.06 s of work, done about 2 s after the mod started). What is left when a `Player` appears is installed at once; the save hooks are
+  `urgent` and all go into the first frame, because the co-op save redirect must stand before the menu is used. At the end one line: `[native] N hooks attached, M off; ... done without a level.`
+- **Never through `NativeHook<T>.Attach()` directly.** It checks every detour with a snapshot of the whole process (`CoreClrDelegateFixer.SanityCheckDetour`): 0.15-0.7 s per hook, more in a loaded level, and Windows
+  sometimes refuses it (`Could not create snapshot to process. Error 1450`). 90 hooks were 15-45 s of the first level load. Spreading those snapshots over the frames of the menu is no way out: 1 of 10
+  game starts crashed in the renderer (cause not proven; 0 of 12 without snapshots), and the menu stutters for 40 s.
+  The check only looks for detours that are a bare managed method instead of a delegate, which `Install` cannot produce. So it calls the loader's internal `BootstrapInterop.NativeHookAttachDirect`, the same attach
+  without the check (tested on MelonLoader 0.7.4-ci.2707 and 0.7.5).
+- **A loader without that method** (one warning in the log): `NativeHook<T>` with the check, and only from the first `Player` on, back to back. Slow, but it works. Test: `IBMP_HOOK_CHECK=1`.
+- **A failed hook is tried again** every 2 s, up to 10 times, as long as the game's code is unchanged (Error 1450 comes before the change). Then either `ATTACHED ... after N failed tries` or one
+  `[ERROR] ... NOT hooked after 10 tries, it stays off`. Test: `IBMP_HOOKFAIL="<part of the label>:<n>,..."` lets the first n tries of those hooks fail.
+- **No hook needs a `Player`.** The methodinfo pointers are filled by the static constructor of the interop class (`RunClassConstructor`), which also makes the game's class live. That is harmless as long as
+  the game's class has no static constructor of its own that needs a level. Check that for a new class (Cpp2IL `diffable-cs`: `private static <Class>()`); on v1.08 only `GunHandler` has one, and our Harmony patches run it at start.
+- A shim therefore runs in the menu and through the whole first load: do not expect `Player.instance` in it.
+
 **Gotchas**
-- The methodinfo pointer field is **0 until the class is initialized** — install lazily
-  (poll `Player.instance != null`, or touch the type first). `NativeDetourTest.TryInstall`
-  shows the pattern.
 - **x64 calling convention:** args map positionally to RCX / then XMM for floats / R8… —
   declaring the delegate with the right *managed* types (`IntPtr`, `float`, …) makes
   P/Invoke marshal them correctly. Floats land in XMM automatically; don't fight it.
@@ -130,8 +126,8 @@ static void Detour(IntPtr self, float amount, IntPtr mi) {
 - **By-value struct args** (e.g. `InputAction.CallbackContext`) are awkward to read from a
   raw `IntPtr` — fine when you only need to **suppress** the call (ignore the arg), harder
   when you need its contents. Primitives and reference types are trivial.
-- Keep a **managed reference to the detour delegate** for the process lifetime or the GC
-  collects it and the native call jumps into freed memory.
+- A **managed reference to the detour delegate** must live as long as the process, or the GC
+  collects it and the native call jumps into freed memory (`Install` keeps it).
 
 ---
 

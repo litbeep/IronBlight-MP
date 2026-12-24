@@ -1,10 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
-using HarmonyLib;
 using Il2Cpp;
 using MelonLoader;
-using MelonLoader.NativeUtils;
 using UnityEngine.Rendering.Universal;
 using IronBlightMP.Net;
 using IronBlightMP.Sync;
@@ -25,42 +23,25 @@ namespace IronBlightMP.Hooks
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] public delegate void OneArgDel(IntPtr self, IntPtr a, IntPtr mi);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] public delegate void TwoArgDel(IntPtr self, IntPtr a, IntPtr b, IntPtr mi);
 
-        private static readonly List<object> _keep = new List<object>();   // hooks and delegates must stay alive
         private static NoArgDel _pushOrig, _fxOrig, _projOrig;
         private static OneArgDel _particleOrig, _meleeOrig;
         private static TwoArgDel _chunkOrig;
-        private static bool _done;
+        private static bool _pushDone, _fxDone, _projDone, _particleDone, _chunkDone, _meleeDone, _disabled;
         private static int _capturing;
         private static readonly List<IntPtr> _placed = new List<IntPtr>();
         public static int ForceMeleeSeed;   // bench: 0 = off
 
         public static void TryInstall()
         {
-            if (_done || Player.instance == null) return;
-            _done = true;
-            if (Environment.GetEnvironmentVariable("IBMP_NO_DAMAGE_DETOUR") == "1") return;
-            Hook<NoArgDel>(typeof(ExplosionPushForce), "Start", PushDetour, o => _pushOrig = o);
-            Hook<NoArgDel>(typeof(ParticleCollisionCallback), "Start", FxDetour, o => _fxOrig = o);
-            Hook<NoArgDel>(typeof(DecalProjector), "OnEnable", ProjectorDetour, o => _projOrig = o);
-            Hook<OneArgDel>(typeof(ParticleCollisionCallback), "OnParticleCollision", ParticleDetour, o => _particleOrig = o);
-            Hook<TwoArgDel>(typeof(MeshCollisionSpawner), "SpawnPrefabAt", ChunkDetour, o => _chunkOrig = o);
-            Hook<OneArgDel>(typeof(GunHandler), "MeleeLand", MeleeDetour, o => _meleeOrig = o);
-        }
-
-        private static void Hook<T>(Type type, string name, T detour, Action<T> setOrig) where T : Delegate
-        {
-            string label = type.Name + "." + name;
-            try
-            {
-                var m = AccessTools.Method(type, name);
-                if (m == null) { MelonLogger.Error($"[native] {label}: method is null (signature changed by a game update?)"); return; }
-                IntPtr ptr = NativeHooks.ResolveNative(m, label);
-                if (ptr == IntPtr.Zero) return;
-                setOrig(NativeHooks.Attach(ptr, detour, out NativeHook<T> hook));
-                _keep.Add(hook); _keep.Add(detour);
-                MelonLogger.Msg($"[native] {label} native detour ATTACHED.");
-            }
-            catch (Exception e) { MelonLogger.Error($"[native] {label} install failed: " + e); }
+            if (_disabled || (_pushDone && _fxDone && _projDone && _particleDone && _chunkDone && _meleeDone)) return;
+            if (Environment.GetEnvironmentVariable("IBMP_NO_DAMAGE_DETOUR") == "1") { _disabled = true; return; }
+            if (!_pushDone) _pushDone = NativeHooks.Install(typeof(ExplosionPushForce), "Start", null, PushDetour, ref _pushOrig);
+            if (!_fxDone) _fxDone = NativeHooks.Install(typeof(ParticleCollisionCallback), "Start", null, FxDetour, ref _fxOrig);
+            if (!_projDone) _projDone = NativeHooks.Install(typeof(DecalProjector), "OnEnable", null, ProjectorDetour, ref _projOrig);
+            if (!_particleDone) _particleDone = NativeHooks.Install(typeof(ParticleCollisionCallback), "OnParticleCollision", null,
+                ParticleDetour, ref _particleOrig);
+            if (!_chunkDone) _chunkDone = NativeHooks.Install(typeof(MeshCollisionSpawner), "SpawnPrefabAt", null, ChunkDetour, ref _chunkOrig);
+            if (!_meleeDone) _meleeDone = NativeHooks.Install(typeof(GunHandler), "MeleeLand", null, MeleeDetour, ref _meleeOrig);
         }
 
         private static void Fail(string what, Exception e) => MelonLogger.Error($"[gib] {what} shim threw: " + e);

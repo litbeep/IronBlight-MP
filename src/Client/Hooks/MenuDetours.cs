@@ -2,7 +2,6 @@ using System;
 using System.Runtime.InteropServices;
 using Il2Cpp;
 using MelonLoader;
-using MelonLoader.NativeUtils;
 using IronBlightMP.Net;
 
 namespace IronBlightMP.Hooks
@@ -17,11 +16,9 @@ namespace IronBlightMP.Hooks
     {
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate void OnMainMenuDel(IntPtr self, byte isSave, IntPtr mi);
 
-        private static NativeHook<OnMainMenuDel> _hook;
-        private static OnMainMenuDel _detour, _orig;
+        private static OnMainMenuDel _orig;
         private static IntPtr _ptr;
         private static bool _done;
-        private static float _nextTry;
 
         public static bool Disabled => Environment.GetEnvironmentVariable("IBMP_NO_LOBBY_RETURN") == "1";
 
@@ -29,23 +26,7 @@ namespace IronBlightMP.Hooks
         {
             if (_done) return;
             if (Disabled) { _done = true; return; }
-            float now = UnityEngine.Time.realtimeSinceStartup;   // a renamed method would log an error per try: retry every 2 s
-            if (now < _nextTry) return;
-            _nextTry = now + 2f;
-            try { _ = MainMenu.instance; }
-            catch { return; }
-
-            try
-            {
-                IntPtr ptr = NativeHooks.ResolveNative(typeof(MainMenu), "OnMainMenu", new[] { typeof(bool) }, "MainMenu.OnMainMenu");
-                if (ptr == IntPtr.Zero) return;
-                _ptr = ptr;
-                _detour = OnMainMenuDetour;
-                _orig = NativeHooks.Attach(ptr, _detour, out _hook);
-                MelonLogger.Msg($"[native] MainMenu.OnMainMenu native detour ATTACHED (orig={(_orig != null)}).");
-                _done = true;
-            }
-            catch (Exception e) { MelonLogger.Error("[native] MainMenu.OnMainMenu install failed: " + e); _done = true; }
+            _done = NativeHooks.Install(typeof(MainMenu), "OnMainMenu", new[] { typeof(bool) }, OnMainMenuDetour, ref _orig);
         }
 
         /// <summary>MainMenu.OnMainMenu(isSave). asPlayer=false runs the original only; true goes through the detour.</summary>

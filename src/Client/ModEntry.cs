@@ -84,7 +84,7 @@ public class ModEntry : MelonMod
 
         // The curated gameplay input handlers that must be swallowed while the co-op pause menu is open
         // are hooked with native detours (CallbackContext can't be Harmony-patched on 1.01); installed
-        // lazily from OnUpdate — see CoopPauseInputBlock.TryInstall.
+        // from OnUpdate — see CoopPauseInputBlock.TryInstall.
 
         // Mode can be forced via IBMP_MODE env / cfg "mode=" (host|client|loopback|steamhost|steamclient|off)
         // for dev, but by DEFAULT the mod is a live Steam host: it opens a friends-only lobby so friends can
@@ -239,6 +239,7 @@ public class ModEntry : MelonMod
         Debugging.BenchThrottle.Tick(); // IBMP_FPS_CAP / `fpscap`: bench-only frame cap (no-op otherwise)
         if (System.Environment.GetEnvironmentVariable("IBMP_NATIVE_TEST") == "1") { Hooks.NativeDetourTest.TryInstall(); Hooks.NativeDetourTest.Tick(); }
         if (System.Environment.GetEnvironmentVariable("IBMP_MINIMAL") == "1") { TryAutoLoad(); return; }
+        NativeHooks.Tick();           // may this frame install a native hook? (before the TryInstall calls)
         CoopNet.Poll();
         CoopSession.Tick();
         PlayerSync.Tick();            // broadcast our transform
