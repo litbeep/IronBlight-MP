@@ -285,6 +285,7 @@ public class ModEntry : MelonMod
         Sync.PressureSync.Tick();         // host: pressure puzzle gauge, reset, solve
         Sync.PunchCardSync.Tick();
         Sync.TriggerSync.Tick();          // delayed entries of the teammate's event triggers
+        Sync.TreeFall.Tick();             // the tree in Prasnova stays up
         Sync.EnemyGroupSync.Tick();
         Sync.BreakableSync.Tick();
         Sync.ElevatorSync.Tick();         // elevator moves, state sync, exit rule
@@ -386,6 +387,7 @@ public class ModEntry : MelonMod
         Sync.PressureSync.OnWorldReset();
         Sync.PunchCardSync.OnWorldReset();
         Sync.TriggerSync.OnWorldReset();
+        Sync.TreeFall.OnWorldReset();
         Sync.EnemyGroupSync.OnWorldReset();
         Sync.BreakableSync.OnWorldReset();
         Sync.KeyItemSync.OnWorldReset();

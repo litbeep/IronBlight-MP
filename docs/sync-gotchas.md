@@ -341,6 +341,16 @@ Consolidated 2026-12-18 from older per-subsystem notes.
 - Not covered: fired while the teammate is in another level; closing an OPEN door through `doorBreakState` on a rejoin is untested; the second
   door-break sound is not played for the teammate.
 
+### The falling tree in Prasnova (`Sync/TreeFall.cs`; key /51, kill-switch `IBMP_NO_TREE_EDIT=1`, set it on both sides)
+- In the game "Tree Fall" (`e4215d9f`) drops a tree across the road and there is no way around it: two players could end up apart, and a downed one could not be revived.
+  In co-op the tree stays up. Single player is unchanged.
+- The trigger's `events` list is cut once per level load, on every machine: 15 of 19 entries are about the tree (fall, dust, jump aside, stopped input, looks, holster,
+  "I'm blocked off!"). Left: `Tree Ambush` after 8 s, the two music tracks, the trigger switching itself off. The game and `TriggerSync` run those as before.
+- `TriggerSet` bits are entry indexes, so both sides need the same list: that is why the key went up without a new packet.
+- Both trees are in the save. One that already lies in an older save is put back up; checked every frame, because the game's restore and `DelayedSetActive` run after the scene is up.
+- "Wood Crack" just before it (the tree creaks and leans) is untouched, the road is still open then.
+- Bench: `treefall`. The usual bench save is from after the army event: no zombies, so no ambush either.
+
 ### Breakables (`Sync/BreakableSync.cs`, `Kind.BreakReq/BreakHit/BreakSet/Broke`; key /32, kill-switch `IBMP_NO_BREAKABLE_SYNC=1`)
 - Synced: every `DamageableObject` with a save guid and an `objectToDestroy` that is not an enemy (doors and bottles: Prasnova 147, Dormitory 64, Epilogue 5).
   Rats, cockroaches and crows stay local. No scene uses `isSpawnItem`, so there is no random crate loot.

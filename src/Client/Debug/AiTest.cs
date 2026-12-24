@@ -186,6 +186,7 @@ namespace IronBlightMP.Debugging
             ("triggers", "triggers [full=1] [name=<part>]  (NPCEventTriggers: key, done, what each entry switches; full = target components and streaming owners)", CmdTriggers),
             ("triggerenter", "triggerenter key=<key from triggers> [wake=1]  (the local player enters it, through the game's OnTriggerEnter)", CmdTriggerEnter),
             ("trigsync", "trigsync  (TriggerSync state: fired keys with age, scheduled entries, fired/received/ignored counters)", a => Sync.TriggerSync.Bench()),
+            ("treefall", "treefall  (the tree in Prasnova: entries taken out of its event, fallen, standing, times put back up)", a => Sync.TreeFall.Bench()),
             ("breakables", "breakables [name=<part>] [all=1]  (doors, planks, ... that are not enemies: health, broken, awake)", CmdBreakables),
             ("breakhit", "breakhit key=<guid|key> [amount=10] [n=1] [random=1]  (the game's TakeDamage, n pellets in one frame)", CmdBreakHit),
             ("breakwake", "breakwake key=<guid|key> on=0|1  (switch its area on or off, as streaming does)", CmdBreakWake),
