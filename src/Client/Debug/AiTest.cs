@@ -206,6 +206,8 @@ namespace IronBlightMP.Debugging
             ("toolhand", "toolhand [type=<KeyType int>] [lock=<guid>]  (type: take that tool in hand, with the inventory open; lock: does it move the player, and where to)", CmdToolHand),
             ("journal", "journal  (owned journal pages, index, open state, pending)", a => IronBlightMP.Sync.JournalSync.BenchJournal()),
             ("mapfog", "mapfog  (MapSync counters and the explored map areas)", a => IronBlightMP.Sync.MapSync.Bench()),
+            ("mapinfo", "mapinfo  (floors, cameras and icons of the level's map)", CmdMapInfo),
+            ("mapplayers", "mapplayers  (teammate icons on the map)", a => IronBlightMP.UI.MapPlayers.Bench()),
             ("doors", "doors [name=<part>]  (every door, sleeping ones too: awake, started, open, locked, yaw)", CmdDoors),
             ("doorlocks", "doorlocks  (every PuzzleLock, sleeping ones too: unlocked, its door, what onUnlock calls)", CmdDoorLocks),
             ("areawake", "areawake key=<key from doors or doorlocks> on=0|1  (switch the area around it off or on, as streaming does)", CmdAreaWake),
@@ -298,7 +300,7 @@ namespace IronBlightMP.Debugging
             ("emdie", "emdie id=<id> mode=damage|die [amount=N]  (kill, record method)", CmdEmDie),
             ("dbgmenu", "dbgmenu op=dump|menu open=0|1|reset|grant_ammo|refill|grant_weapon|equip_weapon|grant_all|catalog|spawn|break_melee|get_ammo|swing|pickup", CmdDbgMenu),
             ("quitmenu", "quitmenu [save=0|1]  (pause-menu 'Main Menu' as the player: host -> everyone to the lobby; client -> leaves the session at the menu)", a => new Dictionary<string, object> { ["called"] = Hooks.MenuDetours.CallOnMainMenu(a.Bool("save", true), asPlayer: true) }),
-            ("coopmenu","coopmenu op=open|close|save|back|start|newgame|slot n=<1..3>|vanillaload|click name=<GameObject>|state", CmdCoopMenu),
+            ("coopmenu","coopmenu op=open|close|save|back|start|newgame|slot n=<1..3>|vanillaload|click name=<GameObject>|name text=<teammate>|forcecolor n=<i>|state", CmdCoopMenu),
             ("help", "help", CmdHelp),
         };
 
@@ -2023,6 +2025,8 @@ namespace IronBlightMP.Debugging
                         if (b != null && b.name == n && b.gameObject.activeInHierarchy) { b.onClick.Invoke(); break; }
                     break;
                 }
+                case "name": PlayerSync.SetPeerName(0, a.ReqStr("text")); break;   // the teammate's name in the list
+                case "forcecolor": PlayerColors.BenchForce(a.Int("n", 0)); break;
                 case "state": break;
                 default: throw new ArgumentException($"unknown coopmenu op '{op}'");
             }
@@ -2033,7 +2037,8 @@ namespace IronBlightMP.Debugging
                 ["folder"] = SaveSync.CoopFolder ?? "",
                 ["open"] = IronBlightMP.UI.LobbyMenu.IsOpen,
                 ["campaign"] = CampaignSlots.Selected,
-                ["rows"] = IronBlightMP.UI.LobbyMenu.RowTexts()
+                ["rows"] = IronBlightMP.UI.LobbyMenu.RowTexts(),
+                ["colors"] = PlayerColors.Bench()
             };
         }
 

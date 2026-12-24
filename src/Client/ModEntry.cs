@@ -232,6 +232,7 @@ public class ModEntry : MelonMod
         Debugging.AiTest.LateTick();   // bench recorder samples the same moment on both peers
         UI.ReviveMeter.LateTick();     // after the camera moved; hides itself outside a session
         UI.DownedScreen.LateTick();    // downed message and call-out marker
+        UI.MapPlayers.LateTick();      // teammates on the paper map
     }
 
     public override void OnUpdate()

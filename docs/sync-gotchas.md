@@ -546,6 +546,24 @@ Consolidated 2026-12-18 from older per-subsystem notes.
 - Bench: `mapfog`; the map opens with `key name=M`. `newcampaign` from inside a level keeps the old map of that level (the game saves once more after the delete); from the menu, the only way for a player, it is fresh.
   Tests: `python .review/map-test.py join live save reload rejoin level new logs`, `menunew` on a fresh pair, control `off` with `bench-up-nomap.ps1`. Not tested: Steam, 3+ players.
 
+### Teammates on the map (`UI/MapPlayers.cs`; nothing on the wire, kill-switch `IBMP_NO_MAP_PLAYERS=1`, each side for itself)
+- Game (v1.08): every map (`MapManager.mapObjects`, one is on; `WorldMap.OveralMap` while the whole town is unfolded) has an orthographic camera that looks straight down on the level and draws only layer 17.
+  An icon is a sprite at the object's WORLD position. Sprites sort by `sortingOrder` (player 10001, others 9999), not by height.
+- The player's Body has two `MapIcon`s: "PlayerIcon" (`isPlayer`) for the area maps and the larger "PlayerIcon Overall" for the town. We copy the matching prefab and tint it (`PlayerColors`); our own arrow is tinted too. Its arrow mesh is on layer 0, so in the world: switched off.
+- The icon hangs 10 m under the map camera, not at the feet: cutscene cameras draw every layer.
+- The camera objects are scaled: `InverseTransformPoint` gives wrong metres. The picture lies upside down on the paper (camera "up" = down on the paper), and the paper shows only about 0.8 of it.
+- Outside the shown map the icon stays at the edge. More than 2.5 m higher or lower: a mark above or below it (not on the town map). Downed: it blinks.
+- Bench: `mapplayers`, `mapinfo` (floors, cameras, icons). `key name=M down=1` + `keys release=1` opens the map, once more the town, once more closes it; Escape with a closed map opens the pause menu. `look pitch=50` shows the whole paper.
+
+### Player colors (`Sync/PlayerColors.cs`, `PlayerColor` = 83; key /54; picker in `UI/LobbyMenu.cs`)
+- The host decides, so two picks at the same moment cannot give the same color. It starts with the game's red, a joiner gets the first free other one, the host may change too. A client sends a wish; the answer is always the whole list, so a refusal shows the old color.
+- A client keeps its wish while the game runs and asks for it again after a rejoin until it has it: its own dead link can still hold the color for a few seconds. A refused click is forgotten. Nothing is saved to disk.
+- Palette: red, cyan, pink, white. Measured (CIEDE2000) against every icon of the game's maps, the paper and each other. **Not possible:** yellow (key in Dormitory), green (tools, key), blue (objectives, items, lockers), purple (puzzles), orange (one-way doors, bikes). Bench `mapinfo` lists all icon colors as `tints`.
+- White alone is lost on explored ground: every color but red gets a wider black edge (`MapPlayers.Paint`), the same sprite larger and behind.
+- Lobby: the color buttons are copies of the game's menu button, for its sounds and gamepad handling. The map's arrow sprite is not loaded in the menu, so the lobby draws its own.
+- The name column is widened in the player list only (`NameColumn`); the save view gets the game's layout back. Names shrink to 15 pt, then "...".
+- Bench: `coopmenu op=click name=IBMP_Color_<0..3>`, `op=forcecolor n=` (a wish past the lobby's own check), `op=name text=` (teammate's name); `state` has `colors`. There is no `sameScene` in the bench's `state`: compare `localScene` and `remoteScene`.
+
 ### Attachments and cures (`Sync/UnlockSync.cs`, `UnlockPickup` = 66, `UnlockSet` = 67; key /33, kill-switch `IBMP_NO_UNLOCK_SYNC=1`)
 - Decision (2026-12-22): one pickup gives it to BOTH players and the world copy goes for both. Active attachments stay each player's own choice. Backpack upgrades stay one each.
 - Game: `Player.attachments` is filled inline in `InteractObject` (nothing to hook), `obtainedCures` by `ObtainCureItem` (value param: never call it; add to the list + `ActivateCureItems()`). Neither shrinks in play. A load

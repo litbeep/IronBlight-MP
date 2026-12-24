@@ -926,6 +926,14 @@ namespace IronBlightMP.Sync
             return best < float.MaxValue;
         }
 
+        /// <summary>Every teammate shown in this level.</summary>
+        internal static IEnumerable<(int Key, Vector3 Position, float Yaw, bool Down)> Teammates()
+        {
+            foreach (var kv in _avatars)
+                if (kv.Value.Go != null && kv.Value.Go.activeInHierarchy)
+                    yield return (kv.Key, kv.Value.Go.transform.position, kv.Value.TargetYaw, kv.Value.Down);
+        }
+
         internal static void CollectAvatars(List<Transform> into)
         {
             foreach (var a in _avatars.Values)

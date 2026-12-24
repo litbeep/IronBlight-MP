@@ -302,6 +302,7 @@ namespace IronBlightMP.Net
             Sync.LootZoneSync.OnSessionEnded();
             Sync.DropSync.OnSessionEnded();
             Sync.BikeSync.OnSessionEnded();
+            Sync.PlayerColors.OnSessionEnded();
             Sync.PlayerSoundSync.OnSessionEnded();
             Sync.EnemyLoot.OnSessionEnded();
             RemoteKey = null;

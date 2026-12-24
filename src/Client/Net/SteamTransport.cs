@@ -184,6 +184,7 @@ namespace IronBlightMP.Net
             CoopNet.ClearRejectedPeer(0);
             IronBlightMP.Sync.KeyItemSync.HostOnPeerLeft(0);
             IronBlightMP.Sync.BikeSync.HostOnPeerLeft(0);
+            IronBlightMP.Sync.PlayerColors.HostOnPeerLeft(0);
             IronBlightMP.Sync.PlayerSync.RemovePeer(0);
             MelonLogger.Msg($"[steam] peer 0 state cleared ({reason})");
         }

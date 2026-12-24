@@ -36,6 +36,7 @@ namespace IronBlightMP.UI
             public Button Button;
             public GameObject Highlight;
             public Transform SlotName, SceneName, Date, PlayTime;
+            public Image Arrow;   // the player's map color (Players view)
         }
 
         private static GameObject _panel;
@@ -48,6 +49,12 @@ namespace IronBlightMP.UI
         private static Button _btnStart;
         private static Button _btnInvite;
         private static Button _btnSaveFile;
+
+        // Players view: the map color row
+        private const string ColorsName = "IBMP_Colors";
+        private static GameObject _colorsRoot;
+        private static readonly List<(Button Button, Image Arrow, GameObject Mark)> _colors = new List<(Button, Image, GameObject)>();
+        private static Sprite _arrowSprite;
 
         // Save view buttons
         private static Button _btnContinue;
@@ -293,6 +300,7 @@ namespace IronBlightMP.UI
                 return;
             }
             EnsureActionButtons();
+            EnsureColors();
             _openPending = false;
             _view = View.Players;
             Disarm();
@@ -354,6 +362,7 @@ namespace IronBlightMP.UI
             if (_gridCache != null && _gridCache.gameObject.activeSelf) _gridCache.gameObject.SetActive(false);
 
             EnsureActionButtons();
+            EnsureColors();
 
             // ESC handling: in Save view goes Back; in Players view leaves lobby.
             try
@@ -493,10 +502,14 @@ namespace IronBlightMP.UI
                         SlotName = r.Find("SlotName"),
                         SceneName = r.Find("SceneName"),
                         Date = r.Find("Date"),
-                        PlayTime = r.Find("PlayTime")
+                        PlayTime = r.Find("PlayTime"),
+                        Arrow = RowArrow(r)
                     });
                 }
             }
+
+            var colors = _scaled?.Find(ColorsName);
+            if (colors != null && _colorsRoot == null) UObject.Destroy(colors.gameObject);   // made again by EnsureColors
 
             var actions = _scaled?.Find("IBMP_Actions");
             if (actions != null)
@@ -575,6 +588,125 @@ namespace IronBlightMP.UI
             }
         }
 
+        /// <summary>The game's column fits a level name. In the player list it takes the empty room beside the number, on one line;
+        /// a very long name gets smaller letters.</summary>
+        private static void NameColumn(RowRefs r, bool players)
+        {
+            if (r.Arrow != null && !players) r.Arrow.enabled = false;
+            var rect = r.SceneName != null ? r.SceneName.GetComponent<RectTransform>() : null;
+            var tmp = MenuClone.GetTmp(r.SceneName);
+            if (rect == null || tmp == null) return;
+            rect.anchoredPosition = new Vector2(players ? 95f : 250f, 0f);
+            rect.sizeDelta = new Vector2(players ? 320f : 170f, 76f);
+            tmp.textWrappingMode = players ? TextWrappingModes.NoWrap : TextWrappingModes.Normal;
+            tmp.overflowMode = players ? TextOverflowModes.Ellipsis : TextOverflowModes.Overflow;
+            tmp.alignment = players ? TextAlignmentOptions.Left : TextAlignmentOptions.Center;
+            tmp.fontSizeMin = 15f;
+            tmp.fontSizeMax = 26f;
+            tmp.enableAutoSizing = players;
+            if (!players) tmp.fontSize = 26f;
+        }
+
+        private static Image RowArrow(Transform row)
+        {
+            var old = row.Find("IBMP_Arrow");
+            if (old != null) return old.GetComponent<Image>();
+            var img = UiParts.Picture("IBMP_Arrow", row, 40f, 40f, Color.white);
+            img.rectTransform.anchoredPosition = new Vector2(-315f, 0f);   // between the number and the name
+            img.sprite = ArrowSprite();
+            img.enabled = false;
+            return img;
+        }
+
+        /// <summary>"Map Color" and one arrow button for each color, under the actions.</summary>
+        private static void EnsureColors()
+        {
+            if (_scaled == null || _colorsRoot != null) return;
+            var srcBtn = MenuClone.Find(LoadGameBtnPath);
+            if (srcBtn == null) return;
+            var root = UiParts.Node(ColorsName, _scaled, 750f, 80f, new Vector2(0f, -325f));
+            _colorsRoot = root.gameObject;
+            _colors.Clear();
+
+            Transform Copy(string name, float x, float width)   // the game's button: its font, sounds and gamepad handling
+            {
+                var t = MenuClone.Clone(srcBtn.gameObject, root, name).transform;
+                t.localScale = Vector3.one;
+                var rt = t.GetComponent<RectTransform>();
+                rt.anchorMin = rt.anchorMax = rt.pivot = new Vector2(0.5f, 0.5f);
+                rt.sizeDelta = new Vector2(width, 70f);
+                rt.anchoredPosition = new Vector2(x, 0f);
+                var tmp = MenuClone.GetTmp(t);
+                if (tmp != null) { tmp.enableAutoSizing = false; tmp.fontSize = 46f; }
+                return t;
+            }
+
+            const float step = 90f;
+            float left = 60f - step * (PlayerColors.Palette.Length - 1) / 2f + 80f;
+            var label = Copy("IBMP_ColorLabel", left - 210f, 290f);
+            MenuClone.SetText(label, "Map Color");
+            var labelButton = label.GetComponent<Button>();
+            if (labelButton != null) { labelButton.transition = Selectable.Transition.None; labelButton.interactable = false; }   // else grey
+
+            for (int i = 0; i < PlayerColors.Palette.Length; i++)
+            {
+                int color = i;
+                var t = Copy("IBMP_Color_" + i, left + step * i, 70f);
+                MenuClone.SetText(t, "");
+                var arrow = UiParts.Picture("Arrow", t, 54f, 54f, PlayerColors.Palette[i]);
+                arrow.sprite = ArrowSprite();
+                var mark = UiParts.Picture("Mark", t, 54f, 5f, Color.white);
+                mark.rectTransform.anchoredPosition = new Vector2(0f, -36f);
+                var b = t.GetComponent<Button>();
+                MenuClone.OnClick(b, () => { PlayerColors.Pick(color); Refresh(); });
+                _colors.Add((b, arrow, mark.gameObject));
+            }
+            _colorsRoot.SetActive(_view == View.Players);
+        }
+
+        private static void ShowColors(bool isHost, bool hasPeer)
+        {
+            int mine = PlayerColors.Mine, mate = hasPeer ? PlayerColors.FirstTeammate : -1;
+            for (int i = 0; i < _rows.Count; i++)
+            {
+                if (_rows[i].Arrow == null) continue;
+                int c = i > 1 ? -1 : (i == 0) == isHost ? mine : mate;
+                _rows[i].Arrow.enabled = c >= 0;
+                if (c >= 0) _rows[i].Arrow.color = PlayerColors.Palette[c];
+            }
+            for (int i = 0; i < _colors.Count; i++)
+            {
+                var (button, arrow, mark) = _colors[i];
+                bool free = mine >= 0 && !PlayerColors.TakenByOther(i);
+                if (button != null) button.interactable = free;
+                var tint = PlayerColors.Palette[i];
+                tint.a = free ? 1f : 0.08f;
+                arrow.color = tint;
+                mark.SetActive(i == mine);
+            }
+        }
+
+        /// <summary>Our drawing of the map's arrow (the game's own is not loaded in the menu): white, so an Image can tint it.</summary>
+        private static Sprite ArrowSprite()
+        {
+            if (_arrowSprite != null) return _arrowSprite;
+            const int n = 32;
+            var tex = new Texture2D(n, n, TextureFormat.RGBA32, false);
+            for (int y = 0; y < n; y++)
+                for (int x = 0; x < n; x++)
+                {
+                    float off = Mathf.Abs(x - (n - 1) * 0.5f);
+                    bool head = y >= 15 && off <= (n - 2 - y) * 0.8f, shaft = y >= 2 && y < 15 && off <= 5f;
+                    tex.SetPixel(x, y, head || shaft ? Color.white : Color.clear);
+                }
+            tex.Apply();
+            tex.filterMode = FilterMode.Point;
+            tex.hideFlags = HideFlags.HideAndDontSave;
+            _arrowSprite = Sprite.Create(tex, new Rect(0f, 0f, n, n), new Vector2(0.5f, 0.5f), n);
+            _arrowSprite.hideFlags = HideFlags.HideAndDontSave;
+            return _arrowSprite;
+        }
+
         private static void ApplyView()
         {
             bool players = _view == View.Players;
@@ -585,6 +717,8 @@ namespace IronBlightMP.UI
             if (_btnStart != null) _btnStart.gameObject.SetActive(players);
             if (_btnInvite != null) _btnInvite.gameObject.SetActive(players);
             if (_btnSaveFile != null) _btnSaveFile.gameObject.SetActive(players);
+            if (_colorsRoot != null) _colorsRoot.SetActive(players);
+            foreach (var row in _rows) NameColumn(row, players);
 
             if (_btnContinue != null) _btnContinue.gameObject.SetActive(hostSave);
             if (_btnNewCampaign != null) _btnNewCampaign.gameObject.SetActive(hostSave);
@@ -653,6 +787,7 @@ namespace IronBlightMP.UI
 
             SetRow(2, "3", "Locked", "—", "—", 0.35f);
             SetRow(3, "4", "Locked", "—", "—", 0.35f);
+            ShowColors(isHost, hasPeer);
 
             if (_btnStart != null)
             {

@@ -75,6 +75,7 @@ namespace IronBlightMP.Net
                     SendMyName(reply);            // tell the host our display name
                     if (Sync.SaveSync.Disabled) { MelonLogger.Msg("[net] save sync disabled here: telling the host the campaign gate is off"); CoopNet.SendCampaignInfo("*"); }
                     Sync.SceneSync.OnConnected(peerId);
+                    if (!isHost) Sync.PlayerColors.OnWelcome();
                     Sync.SaveSync.OnWelcome();    // client: redirect saves into the per-host mod folder
                     break;
                 }
@@ -95,6 +96,7 @@ namespace IronBlightMP.Net
                     Sync.SceneSync.OnConnected(peerId);
                     Sync.DifficultySync.HostSend();   // host: push difficulty/modifiers before catch-up LoadBegin
                     Sync.PlaytimeSync.HostSend();
+                    if (isHost) Sync.PlayerColors.HostOnPeerJoined(peerId);
                     Sync.SaveSync.HostOnPeerJoined(); // host: push our save + pull the client into our world
                     break;
                 }
@@ -114,6 +116,7 @@ namespace IronBlightMP.Net
                 {
                     if (isHost) Sync.KeyItemSync.HostOnPeerLeft(peerId);   // before RemovePeer: the name is still known
                     if (isHost) Sync.BikeSync.HostOnPeerLeft(peerId);
+                    if (isHost) Sync.PlayerColors.HostOnPeerLeft(peerId);
                     Sync.PlayerSync.RemovePeer(peerId);   // instant, no heartbeat-timeout wait
                     if (!isHost && peerId == 0) { CoopSession.OnHostLeft(); CoopNet.HostLeft(); CoopNet.ResetMyPlayerId(); Sync.EnemySync.OnDisconnected(); }   // Steam has no other notice of a host that quit
                     break;
@@ -635,6 +638,7 @@ namespace IronBlightMP.Net
                 case PacketType.EnemyGroups: Sync.EnemyGroupSync.OnPacket(reader, peerId, isHost); break;
                 case PacketType.Noise: if (isHost) Sync.NoiseSync.OnPacket(reader); break;
                 case PacketType.PlayerSound: Sync.PlayerSoundSync.OnPacket(reader, peerId, isHost); break;
+                case PacketType.PlayerColor: Sync.PlayerColors.OnPacket(reader, peerId, isHost); break;
                 case PacketType.MapReveal: Sync.MapSync.OnPacket(reader, peerId, isHost); break;
                 case PacketType.LoadDeny:
                 {
