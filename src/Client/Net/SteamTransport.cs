@@ -252,6 +252,7 @@ namespace IronBlightMP.Net
                 }
                 else if (ev.Decoded && ev.Handle == (uint)_clientConn && (ev.State == 4 || ev.State == 5))   // undecoded: negative-receive fallback
                 {
+                    if (ev.State == 4) CoopSession.OnHostLeft();   // closed by the host; its PlayerLeave may still be unread and goes with the handle
                     try { SteamNetworkingSockets.Internal.CloseConnection(_clientConn, 0, "host connection lost", false); } catch { }
                     _clientConn = default; ClientConnectionLost();
                 }
@@ -316,14 +317,15 @@ namespace IronBlightMP.Net
         {
             try
             {
-                // linger:true so Steam flushes the pending reliable PlayerLeave before tearing down.
+                // Host: no linger. The close would wait behind everything reliable that is still going out (a save takes
+                // seconds), and a client whose session ends needs none of it. Client: linger, the host wants its last changes.
                 // Use the static CloseConnection (not the value-type Connection.Close instance method,
                 // which hits the same il2cpp value-type-instance pitfall as Connection.Id's setter).
                 if (_isHost)
                 {
                     foreach (var c in _connectedClients)
                     {
-                        try { SteamNetworkingSockets.Internal.CloseConnection(c, 0, "Host stopped", true); } catch { }
+                        try { SteamNetworkingSockets.Internal.CloseConnection(c, 0, "Host stopped", false); } catch { }
                     }
                     _connectedClients.Clear();
                     _acceptedConns.Clear();

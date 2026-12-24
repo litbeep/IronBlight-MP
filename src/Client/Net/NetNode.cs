@@ -89,6 +89,7 @@ namespace IronBlightMP.Net
 
             _listener.PeerDisconnectedEvent += (peer, info) =>
             {
+                if (!_isHost && info.Reason == DisconnectReason.RemoteConnectionClose) CoopSession.OnHostLeft();
                 if (!_isHost) { _serverPeer = null; CoopNet.ResetMyPlayerId(); Sync.EnemySync.OnDisconnected(); }
                 else { _assigned.Remove(peer.Id); CoopNet.ClearRejectedPeer(peer.Id); }
                 Log($"peer disconnected: {info.Reason}");

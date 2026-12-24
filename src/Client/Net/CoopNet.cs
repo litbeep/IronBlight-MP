@@ -135,6 +135,7 @@ namespace IronBlightMP.Net
             MelonLogger.Msg($"[net] CLIENT mode — connecting to {address}:{port}");
             _client = new NetNode("client", isHost: false);
             RemoteKey = $"lan_{address}_{port}";
+            CoopSession.OnConnecting();
             _client.StartClient(address, port);
             _running = true; _rejectedSelf = false; ClearVerified();
         }
@@ -165,6 +166,7 @@ namespace IronBlightMP.Net
             if (_running) return;
             _steam = true; _steamHost = false;
             RemoteKey = "steam_" + hostSteamId;
+            CoopSession.OnConnecting();
             SteamTransport.Connect(hostSteamId);
             _running = true; _rejectedSelf = false; ClearVerified();
         }

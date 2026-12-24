@@ -1142,6 +1142,18 @@ at their doll. Kill-switch `IBMP_NO_INVENTORY_SYNC=1`.
   up and `!SaveSystem.isSaving` it calls `LeaveLobby()` (vanilla main menu, can rejoin the host's running game). Never leave
   while still in a gameplay scene. Our own calls (`SaveDetours.CallOnMainMenu`, Iron Man game over) use the trampoline
   (`asPlayer:false`): everyone stays in the session and lands in the lobby. Bench: `quitmenu [save=0|1]`.
+- **The host is gone** (`CoopSession.HostGone`, no wire change). Two kinds. The host closed the session itself: `PlayerLeave`, Steam state 4 (closed by peer), LiteNetLib `RemoteConnectionClose` -> `OnHostLeft`, no waiting. The link is
+  just lost (Steam state 5, silence, timeout): 5 s first.
+  - In the lobby the client leaves at once. In a level it takes the lobby-return path to the menu (1.5 s, load and capture settled, 8 s cap, never into a running scene load) and leaves the session there; before, it stood alone in a level
+    without enemies' AI or saves for good. `IBMP_NO_LOBBY_RETURN=1` keeps it in the level.
+  - A running cutscene is left to finish (cap 180 s), and then 6 s more: an ending goes to the menu by itself, and a second `OnMainMenu` loads the menu twice.
+  - `LeaveLobby(force: true)`: a load that waits for the host never ends by itself, so it must not block the way out here.
+  - Steam, from the playtest logs: the goodbye queued 8.8 s behind a save that was still going out, so the host now closes WITHOUT linger (the client keeps it, the host wants its last changes). And the client dropped the connection on
+    state 4 before it had read the `PlayerLeave`, so state 4 itself counts as the goodbye.
+  - A client that joined through a Steam lobby stayed a member of it, and Steam made it the owner once the host had left. `SteamLobby` now leaves the joined lobby with the session, and the own hosted one before joining a friend.
+  - A host that crashed comes back with its last save, so the client's bag is the one from that save (new world id, see "Saves & loads").
+  - Verified 2026-12-24 on two local instances: lobby closed (0.1 s, was 5.2 s), host gone in a level, crash, gone during each stage of a client load, during an ending, both quit at once, the same client process joining a new host after
+    each. Not tested: anything Steam (no linger, state 4, the lobbies), 3+ players. Bench: `coopmenu op=close|state`; `netstop` on the host = closing the game.
 - `scripts/launch-coop.ps1` defaults to `-Autoload $false`: both instances stop in the connected lobby; `aitest.ps1 up`
   passes `-Autoload $true`.
 

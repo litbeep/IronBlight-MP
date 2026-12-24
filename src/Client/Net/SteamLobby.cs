@@ -22,16 +22,24 @@ namespace IronBlightMP.Net
         private static bool _inited;
         private static Lobby _lobby;
         private static bool _haveLobby;
+        private static Lobby _joined;       // client: the host's lobby we are a member of
+        private static bool _haveJoined;
 
         public static bool HaveLobby => _haveLobby;
 
+        /// <summary>Leave our own lobby and the one we joined. Steam makes a member who stays behind the owner of the host's
+        /// old lobby, and friends who join that one end up with somebody who does not host.</summary>
         public static void LeaveLobby()
         {
-            if (_haveLobby)
-            {
-                try { _lobby.Leave(); } catch { }
-            }
-            _haveLobby = false;
+            if (_haveLobby) Leave(_lobby);
+            if (_haveJoined) Leave(_joined);
+            _haveLobby = _haveJoined = false;
+        }
+
+        private static void Leave(Lobby lobby)
+        {
+            try { lobby.Leave(); MelonLogger.Msg($"[lobby] left lobby {lobby.Id.Value}"); }
+            catch (Exception e) { MelonLogger.Warning("[lobby] leaving the lobby failed: " + e.Message); }
         }
 
         public static int MemberCount
@@ -102,6 +110,13 @@ namespace IronBlightMP.Net
                 {
                     // We joined someone else's lobby → connect to its owner over the relay.
                     ulong hostId = lobby.Owner.Id.Value;
+                    if (hostId == SteamClient.SteamId.Value)   // our own, up only after we had closed it again
+                    {
+                        Leave(lobby);
+                        return;
+                    }
+                    if (_haveJoined && _joined.Id.Value != lobby.Id.Value) Leave(_joined);
+                    _joined = lobby; _haveJoined = true;
                     MelonLogger.Msg($"[lobby] entered lobby id={lobby.Id.Value}, owner={hostId} — connecting over relay");
                     if (!CoopNet.IsRunning) CoopNet.ConnectSteam(hostId);
                 }
@@ -138,6 +153,7 @@ namespace IronBlightMP.Net
                 MelonLogger.Msg("[lobby] leaving our own session to join the host");
                 CoopNet.Stop();
             }
+            if (_haveLobby) { Leave(_lobby); _haveLobby = false; }   // a lobby joined before goes in OnLobbyEntered: it can be this one
             CoopNet.ConnectSteam(hostSteamId);
         }
 

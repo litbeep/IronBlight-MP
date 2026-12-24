@@ -23,13 +23,20 @@ namespace IronBlightMP.Net
         private static bool _hadPeer;
         private static float _lostPeerAt = -1f;
         private static bool _loggedHostLossInGame;
+        private static bool _hostSaidBye;          // client: the host closed the session itself, so there is nothing to wait for
+        private static bool _welcomed;             // client: the host had accepted us
+        private static bool _hostGone;             // client: the host is gone for good, we are on our way out
+        private static bool _goneSaid;             // client: the player was told so in the level
+        private static float _cutsceneAt = -1f;    // client: when one last played after the host was gone
+        private static float _menuCalledAt = -1f;  // client: we sent ourselves to the menu then; -1 again once it is up
         private static float _stoppedAtMenuAt = -1f;
 
         private static bool _leaveAtMenu;         // client quit to the menu: leave the session once the menu is up
         private static float _menuEnteredAt = -1f; // when Tick first saw the MainMenu scene
         private static float _returnAt = -1f;      // client: host sent ReturnToLobby at this time
 
-        public static bool LeavingAtMenu => _leaveAtMenu;
+        /// <summary>On the way out of the session through the menu: the lobby panel stays shut.</summary>
+        public static bool LeavingAtMenu => _leaveAtMenu || _hostGone;
 
         private static float Now => Time.realtimeSinceStartup;
 
@@ -69,6 +76,51 @@ namespace IronBlightMP.Net
             MelonLogger.Msg("[session] host returned to the lobby - following");
         }
 
+        /// <summary>Client: the host closed the session (its goodbye, or the transport says the other side closed).</summary>
+        public static void OnHostLeft()
+        {
+            if (Disabled || !CoopNet.IsClient || CoopNet.IsLoopback || _hostSaidBye) return;
+            _hostSaidBye = true;
+            MelonLogger.Msg("[session] the host closed the session");
+        }
+
+        /// <summary>Client: a new connection starts; what the last host did no longer counts.</summary>
+        public static void OnConnecting()
+        {
+            _hostSaidBye = _hostGone = _goneSaid = _hadPeer = _welcomed = _loggedHostLossInGame = false;
+            _lostPeerAt = _returnAt = _menuCalledAt = _cutsceneAt = -1f;
+        }
+
+        private static bool InCutscene()
+        {
+            try { var m = CutsceneManager.instance; return m != null && m.IsCutscenePlaying; } catch { return false; }
+        }
+
+        private static string GoneText(bool atMenu) =>
+            !_welcomed ? "Could not join the host"
+            : !_hostSaidBye ? "Lost the connection to the host"
+            : atMenu ? "The host closed the lobby" : "The host closed the game";
+
+        /// <summary>Client, every tick once the host is gone for good. In a level: back to the menu first (Tick, _returnAt).
+        /// True = the session is over.</summary>
+        private static bool HostGone(bool atMenu, bool menuSettled)
+        {
+            if (!atMenu)
+            {
+                if (Hooks.MenuDetours.Disabled)
+                {
+                    if (!_loggedHostLossInGame) MelonLogger.Warning("[session] host gone during gameplay - staying in the level (IBMP_NO_LOBBY_RETURN)");
+                    _loggedHostLossInGame = true;
+                }
+                else if (InGameplayScene() && !_leaveAtMenu && _returnAt < 0f && (_menuCalledAt < 0f || Now - _menuCalledAt > 15f)) _returnAt = Now;
+                return false;
+            }
+            if (_leaveAtMenu || !menuSettled || SaveSync.SceneLoadRunning) return false;   // a level that is coming up: from there
+            if (!_goneSaid) CoopMessages.Push(GoneText(true));
+            LeaveLobby(force: true);
+            return true;
+        }
+
         public static void OpenLobbyAsHost()
         {
             if (Disabled) return;
@@ -95,9 +147,10 @@ namespace IronBlightMP.Net
             }
         }
 
-        public static void LeaveLobby()
+        /// <param name="force">Also in the middle of a load: the host it waits for is gone.</param>
+        public static void LeaveLobby(bool force = false)
         {
-            if (SaveSync.LoadInFlight) return;
+            if (!force && SaveSync.LoadInFlight) return;
             SteamLobby.LeaveLobby();
             CoopNet.Stop();
             if (Current != State.Off)
@@ -137,6 +190,18 @@ namespace IronBlightMP.Net
             bool atMenu = scene == "MainMenu";
             if (!string.IsNullOrEmpty(scene))
                 Current = atMenu ? State.Lobby : State.InGame;
+            _hostGone = false;
+            if (atMenu) _menuCalledAt = _cutsceneAt = -1f;
+            if (CoopNet.IsClient)
+            {
+                _welcomed |= CoopNet.MyPlayerId > 0;
+                if (CoopNet.HasPeer && !_hostSaidBye) { _hadPeer = true; _lostPeerAt = -1f; }
+                else if (_hostSaidBye || _hadPeer || CoopNet.ClientTransportLost)   // a Steam connect can fail before any tick saw HasPeer
+                {
+                    if (_lostPeerAt < 0f) _lostPeerAt = Now;
+                    _hostGone = _hostSaidBye || Now - _lostPeerAt > 5f;
+                }
+            }
 
             // Client following the host back to the lobby (grace lets the host's quit-save blob and our profile capture finish).
             if (_returnAt >= 0f)
@@ -146,62 +211,35 @@ namespace IronBlightMP.Net
                 {
                     float waited = Now - _returnAt;
                     bool settled = !SaveSync.LoadInFlight && !SaveSync.CaptureBusy;
-                    if ((waited >= 1.5f && settled) || (waited >= 8f && !SaveSync.SceneLoadRunning))
+                    if (_hostGone && InCutscene()) _cutsceneAt = Now;
+                    bool hold = _cutsceneAt >= 0f && Now - _cutsceneAt < 6f && waited < 180f;   // an ending may finish, and then goes to the menu by itself
+                    if (!hold && ((waited >= 1.5f && settled) || (waited >= 8f && !SaveSync.SceneLoadRunning)))
                     {
                         _returnAt = -1f;
-                        CoopMessages.Push("The host returned to the lobby");
-                        MelonLogger.Msg("[session] returning to the main menu (host went back to the lobby)");
+                        CoopMessages.Push(_hostGone ? GoneText(false) : "The host returned to the lobby");
+                        MelonLogger.Msg("[session] returning to the main menu (" + (_hostGone ? "host gone)" : "host went back to the lobby)"));
+                        _goneSaid = _hostGone;
+                        _menuCalledAt = Now;
                         Hooks.MenuDetours.CallOnMainMenu(false, asPlayer: false);
                     }
                 }
             }
 
-            // Client quit to the menu: leave once the menu has been up a moment and no save is running.
-            if (_leaveAtMenu)
-            {
-                if (atMenu)
-                {
-                    if (_menuEnteredAt < 0f) _menuEnteredAt = Now;
-                    bool saving = false;
-                    try { saving = SaveSystem.isSaving; } catch { }
-                    if (Now - _menuEnteredAt >= 1f && !saving)
-                    {
-                        MelonLogger.Msg("[session] client at the main menu - leaving the co-op session");
-                        CoopMessages.Push("You left the co-op session");
-                        LeaveLobby();
-                        return;
-                    }
-                }
-            }
+            // Leave only once the menu has been up a moment and no save is running.
             if (!atMenu) _menuEnteredAt = -1f;
+            else if (_menuEnteredAt < 0f) _menuEnteredAt = Now;
+            bool saving = false;
+            if (LeavingAtMenu) try { saving = SaveSystem.isSaving; } catch { }
+            bool menuSettled = atMenu && Now - _menuEnteredAt >= 1f && !saving;
 
-            if (CoopNet.IsClient)
+            if (_leaveAtMenu && menuSettled)
             {
-                if (CoopNet.HasPeer)
-                {
-                    _hadPeer = true;
-                    _lostPeerAt = -1f;
-                    _loggedHostLossInGame = false;
-                }
-                else if (_hadPeer || CoopNet.ClientTransportLost)   // a Steam connect can fail before any tick saw HasPeer
-                {
-                    if (_lostPeerAt < 0f) _lostPeerAt = Now;
-                    else if (Now - _lostPeerAt > 5f)
-                    {
-                        if (atMenu)
-                        {
-                            CoopMessages.Push("The host left the session");
-                            LeaveLobby();
-                            return;
-                        }
-                        else if (!_loggedHostLossInGame)
-                        {
-                            _loggedHostLossInGame = true;
-                            MelonLogger.Warning("[session] host disconnected during gameplay — keeping co-op session active");
-                        }
-                    }
-                }
+                MelonLogger.Msg("[session] client at the main menu - leaving the co-op session");
+                CoopMessages.Push("You left the co-op session");
+                LeaveLobby();
+                return;
             }
+            if (_hostGone && HostGone(atMenu, menuSettled)) return;
 
             if (!CoopNet.IsRunning && !DevMode && atMenu)
             {
@@ -228,6 +266,8 @@ namespace IronBlightMP.Net
             _leaveAtMenu = false;
             _menuEnteredAt = -1f;
             _returnAt = -1f;
+            _hostSaidBye = _hostGone = _goneSaid = _welcomed = false;
+            _menuCalledAt = _cutsceneAt = -1f;
         }
     }
 }

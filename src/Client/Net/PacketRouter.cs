@@ -115,7 +115,7 @@ namespace IronBlightMP.Net
                     if (isHost) Sync.KeyItemSync.HostOnPeerLeft(peerId);   // before RemovePeer: the name is still known
                     if (isHost) Sync.BikeSync.HostOnPeerLeft(peerId);
                     Sync.PlayerSync.RemovePeer(peerId);   // instant, no heartbeat-timeout wait
-                    if (!isHost && peerId == 0) { CoopNet.HostLeft(); CoopNet.ResetMyPlayerId(); Sync.EnemySync.OnDisconnected(); }   // Steam has no other notice of a host that quit
+                    if (!isHost && peerId == 0) { CoopSession.OnHostLeft(); CoopNet.HostLeft(); CoopNet.ResetMyPlayerId(); Sync.EnemySync.OnDisconnected(); }   // Steam has no other notice of a host that quit
                     break;
                 }
                 case PacketType.Ping:
