@@ -739,12 +739,16 @@ namespace IronBlightMP.Sync
                             if (!wantOpen) { io.isOpenAtStart = false; _closedBeforeStart.Add(io.GetInstanceID()); }
                             break;
                         }
-                        if (wantOpen && io.isLocked) io.UnlockDoor(false); // peer opened it, so it is unlocked there
+                        if (wantOpen && io.isLocked)   // peer opened it, so it is unlocked there
+                        {
+                            io.UnlockDoor(false);
+                            RemoveOneWayLock(io, replay);
+                        }
                         // isDoorOpen flips at the end of the swing: a moving door that is not there yet is already on its way (both used it at once).
                         if (io.isDoorOpen != wantOpen && !io.isAnimating)
                             io.ToggleDoor(false, !wantOpen, 1f, true, true); // forceClose when closing
                         break;
-                    case Kind.Unlock:       io.UnlockDoor(true); break;
+                    case Kind.Unlock:       io.UnlockDoor(true); RemoveOneWayLock(io, replay); break;
                     case Kind.SetState:     io.SetState(state); break;
                     case Kind.Generator:    if (state != 0) io.ActivateGenerator();
                                             else { io.DeactivateGenerator(); if (replay) ReplayPowerReset(io); }
@@ -773,6 +777,21 @@ namespace IronBlightMP.Sync
             if (on == null || on.activeSelf) return;
             on.SetActive(true);
             MelonLogger.Msg($"[world] '{io.name}' was used by the teammate: '{on.name}' on");
+        }
+
+        // A door that opens from one side only has its lock as an object of its own, often with a plank across the door. The
+        // game drops the plank and switches the lock off for the player who used it; UnlockDoor does neither. In a replay the
+        // plank is just gone, as after a load.
+        private static void RemoveOneWayLock(InteractionObject door, bool replay)
+        {
+            foreach (var io in UnityEngine.Object.FindObjectsOfType<InteractionObject>(true))
+            {
+                if (io == null || io.objectType != InteractionObject.ObjectType.unlockDoor || !io.gameObject.activeSelf || io.doorToUnlock != door) continue;
+                if (!replay) SwitchLinked(io);
+                else if (io.deactivateObject != null) io.deactivateObject.SetActive(false);
+                io.gameObject.SetActive(false);
+                MelonLogger.Msg($"[world] one-way lock {KeyOf(io)} of '{door.name}' removed");
+            }
         }
 
         // PressButton only moves the button and its gate. The rest of a press is done by InteractObject, for the player who

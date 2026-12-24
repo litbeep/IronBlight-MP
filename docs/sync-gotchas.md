@@ -285,7 +285,12 @@ Consolidated 2026-12-18 from older per-subsystem notes.
     - Car Batteries: the map objective "Find A Battery" goes away for both.
     - The switch happens when the packet arrives, not when the 0.35 s absorb ends: a save in between must hold both. In a replay the pickups come before the triggers, so an ambush that already ran ends switched off.
     - A pickup made while the host is alone goes into `ChangeLog` too (`OnGained`). Between 43c564e and this fix only a pickup that was sent got recorded, so a client that came back without a host save in between still saw the item.
-    - **Still for the picker only:** 7 "One Way Unlock" in Prasnova (one plank off, one on), and pairs where taking one removes its twin (9 pairs of attachments, the Workshop Alley Key Clue, the Dormitory Double-Barrel).
+    - **Still for the picker only:** pairs where taking one removes its twin (9 pairs of attachments, the Workshop Alley Key Clue, the Dormitory Double-Barrel).
+  - **One-way locks ("One Way Unlock", type `unlockDoor`)** are objects of their own that name their door in `doorToUnlock`. The game swaps the plank (`Plank.0xx` off, the falling pieces "Wood Plank" on), unlocks the door and switches the
+    lock off 0.3 s later. Only `UnlockDoor` was synced, so the teammate's door opened but still had its plank and a lock to use again. `WorldSync.RemoveOneWayLock` finds the lock by its door when an unlock arrives.
+    - In a rejoin replay the plank is just gone, nothing falls: "Wood Plank" is not in the save either. Lock, plank and door are.
+    - Prasnova has 139 of them, 8 are usable: 5 metal gates with a plank (6084feb2, 35caf6d8, 71df1032, eee46910, 3e0f95a7) and 3 doors without (28f44091, 26d8af47, 34b76f9b). The others are off from the start.
+    - No clean-up at load: "Taller Stop Door" (5d5c4882) is unlocked with its lock on by default. A save from an older build can hold an open gate with its plank; using the lock once clears it for both.
   - Bench: `objs` shows `turnsOff` / `turnsOn`, `state` shows `dormGate`, `dormgate open=0` clears it, `take id=Reno.013` uses the car.
 - **Identity**: gates, barricades, elevator doors have no `ObjectStateSave`, and many buttons share a PARENT's guid.
   `KeyOf(io)` uses the guid only if that `ObjectStateSave` maps back to this object, else a path key
