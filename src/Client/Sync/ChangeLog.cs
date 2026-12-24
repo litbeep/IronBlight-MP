@@ -363,6 +363,8 @@ namespace IronBlightMP.Sync
                     }
                 }
                 catch (Exception e) { MelonLogger.Warning("[replay] map icon hide threw: " + e.Message); }
+                try { if (KeyItemSync.TryGetItem(io, out _, out _)) WorldSync.SwitchLinked(io); }
+                catch (Exception e) { MelonLogger.Warning("[replay] linked objects threw: " + e.Message); }
             }
             go.SetActive(false);
             return true;

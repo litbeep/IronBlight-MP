@@ -372,7 +372,7 @@ namespace IronBlightMP.Sync
             _hasCand = true;
         }
 
-        private static bool TryGetItem(InteractionObject io, out byte kind, out int value)
+        internal static bool TryGetItem(InteractionObject io, out byte kind, out int value)
         {
             kind = 0;
             value = 0;
@@ -533,6 +533,7 @@ namespace IronBlightMP.Sync
                 _hasCand = false;
                 if (!IsPunchCard(kind, value)) _removed.Add((c.Guid, kind, value));
                 if (Linked) CoopNet.SendKeyItemPickup(c.Guid, c.Kind, c.Value, c.Name);
+                else if (!IsPunchCard(kind, value)) ChangeLog.RecordHide(c.Guid, ChangeLog.HideItem);   // host alone: for the client that comes back
                 _names[(kind, value)] = c.Name;
                 MelonLogger.Msg($"[keyitem] local pickup '{c.Name}' kind={c.Kind} value={c.Value} guid={c.Guid} -> {(Linked ? "broadcast" : "not shared (teammate in another campaign's world)")}");
                 return true;
@@ -1406,6 +1407,9 @@ namespace IronBlightMP.Sync
                     if (!string.IsNullOrEmpty(local)) shown = local;
                 }
                 catch { }
+                // At once, not when the absorb ends: a save in between must hold both.
+                try { WorldSync.SwitchLinked(io); }
+                catch (Exception e) { MelonLogger.Warning("[keyitem] linked objects threw: " + e.Message); }
                 var ioGo = io.gameObject;
                 // The map icon can live on the item itself or a parent: hiding it now would hide the item
                 // before the absorb. Then it is hidden with the item when the absorb finishes.

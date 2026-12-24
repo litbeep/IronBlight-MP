@@ -763,15 +763,24 @@ namespace IronBlightMP.Sync
             finally { Suppress = wasSuppressedBeforeApply; }
         }
 
-        // PressButton only moves the button and its gate. The rest of a press is done by InteractObject, for the player who
-        // pressed: one object off (the map objective "Open The Gate"), one on, and the flag Player.CheckLevelLeave asks for
-        // before the Dormitory car leaves. The game finds that switch by its name, too.
-        private static void ShareButtonUse(InteractionObject io)
+        // InteractObject does this first for whatever the player uses, on that player's side only: one object off (a map
+        // objective), one on (the ambush that comes with a Circuit Board).
+        internal static void SwitchLinked(InteractionObject io)
         {
             var off = io.deactivateObject;
             if (off != null) off.SetActive(false);
             var on = io.activateObject;
-            if (on != null) on.SetActive(true);
+            if (on == null || on.activeSelf) return;
+            on.SetActive(true);
+            MelonLogger.Msg($"[world] '{io.name}' was used by the teammate: '{on.name}' on");
+        }
+
+        // PressButton only moves the button and its gate. The rest of a press is done by InteractObject, for the player who
+        // pressed: the linked objects and the flag Player.CheckLevelLeave asks for before the Dormitory car leaves. The game
+        // finds that switch by its name, too.
+        private static void ShareButtonUse(InteractionObject io)
+        {
+            SwitchLinked(io);
             if (io.name != "Dorm Gate Switch") return;
             var player = Player.instance;
             if (player != null) player.isDormGateOpen = true;

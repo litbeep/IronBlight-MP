@@ -276,8 +276,16 @@ Consolidated 2026-12-18 from older per-subsystem notes.
   `Player.isDormGateOpen = true`. `ShareButtonUse` does all of it on the other side, for a live press and in the `ButtonSet` replay. The flag is in the save (a world key), so the host needs it after a client's press too.
   - `Player.CheckLevelLeave` (the car out of the Dormitory) wants the flag AND the Car Battery from the player who uses the car. The battery has one owner, so before this fix nobody could leave when one player
     pressed the switch and the other one held the battery (first Steam playtest). Now the holder of the battery can always leave; the other one still hears that a battery is missing, as with every single-owner item.
-  - **37 other objects use the same two fields and are still handled for the picker only** (`gatecar-test.py census` lists them). Dormitory: both Car Batteries (map objective "Find A Battery" off), the Double-Barrel pair.
-    Prasnova: 5 pickups switch an ambush on (both Circuit Boards, Crowbar, Blowtorch, Workshop Alley Key), 7 "One Way Unlock" swap a plank, and pairs of attachments and of the Workshop Alley Key Clue, where taking one removes its twin.
+  - **The same two fields sit on 37 other objects** (`gatecar-test.py census` lists them), and `InteractObject` switches them first, whatever the type. `WorldSync.SwitchLinked` does it for the teammate.
+    Done for keys and tools (`KeyItemSync.ApplyRemote`, and `ChangeLog.HideOne` for a rejoin):
+    - Both Circuit Boards (de3a21a3, da332c3e) switch on "Circuit Board Ambush" (d33b641d, a box next to the first one). Before, only the picker could set it off; when the client had taken the board, the host's save
+      had no board and no ambush, so after a load it never came for anybody.
+    - Crowbar, Blowtorch, Workshop Alley Key switch on "Rhodes 1 / 5 / 6". These are no ambushes: each is a sphere that plays a one-shot sound (6 also a talk line) for the player who walks in, on that side only. Event triggers switch on Rhodes 2, 3, 4, 7, 8, and
+      `TriggerSync` already did that for both.
+    - Car Batteries: the map objective "Find A Battery" goes away for both.
+    - The switch happens when the packet arrives, not when the 0.35 s absorb ends: a save in between must hold both. In a replay the pickups come before the triggers, so an ambush that already ran ends switched off.
+    - A pickup made while the host is alone goes into `ChangeLog` too (`OnGained`). Between 43c564e and this fix only a pickup that was sent got recorded, so a client that came back without a host save in between still saw the item.
+    - **Still for the picker only:** 7 "One Way Unlock" in Prasnova (one plank off, one on), and pairs where taking one removes its twin (9 pairs of attachments, the Workshop Alley Key Clue, the Dormitory Double-Barrel).
   - Bench: `objs` shows `turnsOff` / `turnsOn`, `state` shows `dormGate`, `dormgate open=0` clears it, `take id=Reno.013` uses the car.
 - **Identity**: gates, barricades, elevator doors have no `ObjectStateSave`, and many buttons share a PARENT's guid.
   `KeyOf(io)` uses the guid only if that `ObjectStateSave` maps back to this object, else a path key
