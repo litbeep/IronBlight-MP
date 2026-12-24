@@ -44,7 +44,7 @@ namespace IronBlightMP.Debugging
                     ["color"] = io.bikeColor.ToString(), ["layer"] = go.layer, ["ioOn"] = io.enabled, ["awake"] = go.activeInHierarchy, ["on"] = go.activeSelf,
                     ["guid"] = oss != null ? oss.GetGuid() : null, ["runtime"] = oss != null && oss.wasSpawnedAtRuntime, ["prefab"] = oss != null ? oss.prefabName : null,
                     ["ossOwn"] = oss != null && oss.gameObject == go,
-                    ["usable"] = io.enabled && Solid(go) && go.layer == 24,
+                    ["usable"] = io.enabled && Solid(go) && go.layer == 24 && !Sync.BikeSync.SeatOffered((int)io.bikeColor),
                 });
             }
             var r = new Dictionary<string, object> { ["bikes"] = list };
@@ -100,9 +100,50 @@ namespace IronBlightMP.Debugging
         {
             var bm = BicycleMovement.instance;
             bm.moveInput = new Vector2(args.Float("h", 0f), args.Float("v", 0f));
+            if (args.Has("yaw")) bm.bikeParent.rotation = Quaternion.Euler(0f, args.Float("yaw", 0f), 0f);
             if (args.Has("speed")) bm.currentSpeed = args.Float("speed", 0f);
             return new Dictionary<string, object> { ["input"] = $"{bm.moveInput.x:F2},{bm.moveInput.y:F2}", ["speed"] = bm.currentSpeed, ["riding"] = PlayerMovement.instance.isBikeMode };
         }
+
+        private static (float Deg, float Dist, float Up)? _bikeCam;
+        private static Vector3 _bikeCamHome;
+        private static Quaternion _bikeCamHomeRot;
+
+        private static Dictionary<string, object> CmdBikeCam(Args args)
+        {
+            var cam = Camera.main.transform;
+            if (!_bikeCam.HasValue) (_bikeCamHome, _bikeCamHomeRot) = (cam.localPosition, cam.localRotation);
+            _bikeCam = args.Bool("off", false) ? null : (args.Float("deg", 90f), args.Float("dist", 2.6f), args.Float("up", 0.4f));
+            if (!_bikeCam.HasValue) (cam.localPosition, cam.localRotation) = (_bikeCamHome, _bikeCamHomeRot);
+            return new Dictionary<string, object> { ["on"] = _bikeCam.HasValue };
+        }
+
+        private static void BikeCamTick()
+        {
+            if (!_bikeCam.HasValue || Camera.main == null || BicycleMovement.instance == null) return;
+            var bm = BicycleMovement.instance;
+            Vector3 at = bm.transform.position + bm.bikeParent.rotation * new Vector3(0f, 0f, -0.5f);
+            Vector3 from = at + Quaternion.Euler(0f, bm.bikeParent.eulerAngles.y + _bikeCam.Value.Deg, 0f) * Vector3.forward * _bikeCam.Value.Dist + Vector3.up * _bikeCam.Value.Up;
+            Camera.main.transform.SetPositionAndRotation(from, Quaternion.LookRotation(at - from));
+        }
+
+        private static Dictionary<string, object> CmdRayHits(Args args)
+        {
+            var cam = Camera.main.transform;
+            var hits = Physics.RaycastAll(cam.position, cam.forward, args.Float("dist", 8f), ~0, QueryTriggerInteraction.Collide);
+            var it = Interaction.instance;
+            var gun = GunHandler.instance;
+            return new Dictionary<string, object>
+            {
+                ["hits"] = hits.OrderBy(h => h.distance).Select(h => $"{h.distance:F2} {PathOf(h.collider.transform)} layer={h.collider.gameObject.layer} trigger={h.collider.isTrigger}").ToList(),
+                ["triggers"] = Physics.queriesHitTriggers, ["scan"] = it != null ? $"{it.interractable.value:X} max={it.maxDist} noScan={it.isNoScan}" : null,
+                ["gun"] = gun != null ? $"{gun.shootLayers.value:X}" : null,
+            };
+        }
+
+        private static Dictionary<string, object> CmdBitten(Args args) => new Dictionary<string, object> { ["bitten"] = PlayerMovement.instance.isBitten = args.ReqBool("on") };
+
+        private static Dictionary<string, object> CmdSeatRec(Args args) => Sync.BikePassenger.BenchPath(args.Bool("on", false));
 
         private static Dictionary<string, object> CmdChaseSpeed(Args args)
         {

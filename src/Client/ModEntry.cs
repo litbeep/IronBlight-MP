@@ -222,6 +222,7 @@ public class ModEntry : MelonMod
         }
         // After Animator evaluation: player-body dolls re-show the head/arms their clips scale to 0.
         PlayerSync.LateUpdateAvatars();
+        Sync.BikePassenger.LateTick();   // on the back of a teammate's bike, which has just moved
         Sync.PeerAudio.Tick();
         Sync.LocalShadowSync.LateTick();
         if (System.Environment.GetEnvironmentVariable("IBMP_MINIMAL") == "1") return;

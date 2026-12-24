@@ -13,7 +13,11 @@ namespace IronBlightMP.Hooks
 
         private static void Prefix(Interaction __instance)
         {
-            try { Sync.DownedState.ScanBlocked(__instance); }
+            try
+            {
+                Sync.BikePassenger.OnScan(__instance);
+                Sync.DownedState.ScanBlocked(__instance);
+            }
             catch (System.Exception e)
             {
                 if (!_warned) { _warned = true; MelonLogger.Warning("[downed] scan block threw: " + e.Message); }

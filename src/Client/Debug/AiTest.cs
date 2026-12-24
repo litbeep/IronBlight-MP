@@ -218,7 +218,11 @@ namespace IronBlightMP.Debugging
             ("drops", "drops [id=<npc>] [dead=1]  (the loot enemies carry or dropped, and every runtime item)", CmdDrops),
             ("bikes", "bikes [tree=1]  (every bicycle, the local rider; tree = prefabs and ride visuals in full)", CmdBikes),
             ("bikeoff", "bikeoff  (get off through the game's own HopOffBike; get on with take id=<bike guid>)", CmdBikeOff),
-            ("bikeride", "bikeride [v=-1..1] [h=-1..1] [speed=N]  (pedal and steer input, held until changed)", CmdBikeRide),
+            ("bikeride", "bikeride [v=-1..1] [h=-1..1] [speed=N] [yaw=deg]  (pedal and steer input, held until changed)", CmdBikeRide),
+            ("seatrec", "seatrec [on=1]  (passenger: record the seat frame by frame; without on=1 stop and report how even the speed was)", CmdSeatRec),
+            ("bikecam", "bikecam deg=<0..360> [dist=2.6] [up=0.4] | off=1  (rider: watch the own bike from outside, 0 = from the front)", CmdBikeCam),
+            ("rayhits", "rayhits [dist=8]  (every collider in the line of sight, triggers too, and the masks of the scan and the gun)", CmdRayHits),
+            ("bitten", "bitten on=0|1  (PlayerMovement.isBitten, as the game sets it during a bite)", CmdBitten),
             ("chasespeed", "chasespeed  (host: speed of every living enemy as the game gets it, and with the rider flag off and on)", CmdChaseSpeed),
             ("tanks", "tanks [bias=1]  (tank state and sync counters; bias checks input restoration)", CmdTanks),
             ("failload", "failload  (client: the next coordinated load fails before it leaves the old world)", a => { SaveSync.DebugFailStage = true; return new Dictionary<string, object> { ["armed"] = true }; }),
@@ -252,7 +256,7 @@ namespace IronBlightMP.Debugging
             ("take", "take id=<guid, or the name of an object without one>  (InteractionObject.InteractObject natively on that object: the game's own pickup/use path)", CmdTake),
             ("dormgate", "dormgate open=0|1  (this player's own flag that the Dormitory gate switch was used; the car asks for it, see state.dormGate)", a => { Player.instance.isDormGateOpen = a.Float("open", 1) != 0; return new Dictionary<string, object> { ["open"] = Player.instance.isDormGateOpen }; }),
             ("keypool", "keypool [give=kind:value] [remove=kind:value]  (kind 1 door key | 2 tool | 3 cassette; changes the local owned set as if the game did it, then lists it)", CmdKeyPool),
-            ("interact", "interact [id=<guid>]  (Interaction.Interact(); reports what it was aiming at, id= aims at that object first. Real input: demo step=t@use)", CmdInteract),
+            ("interact", "interact [id=<guid> | use=1]  (use: as if the use key went down, the next scan does the rest; else Interaction.Interact(); reports what it was aiming at, id= aims at that object first. Real input: demo step=t@use)", CmdInteract),
             ("crouch", "crouch on=0|1", CmdCrouch),
             ("god", "god on=0|1", CmdGod),
             ("netstats", "netstats  (LiteNetLib packet and byte counters since start)", CmdNetStats),
@@ -366,7 +370,7 @@ namespace IronBlightMP.Debugging
         {
             if (_listener != null && UnityEngine.Time.unscaledDeltaTime > 2f) MelonLoader.MelonLogger.Msg($"[aitest] main thread stalled {UnityEngine.Time.unscaledDeltaTime:0.0}s");
             if (Port == 0 || _failed) return;
-            try { EnemyRec.Tick(); }
+            try { EnemyRec.Tick(); BikeCamTick(); Sync.PlayerSync.SeatGauge(); }
             catch (Exception e) { MelonLogger.Warning("[aitest] rec tick error: " + e.Message); }
         }
 
@@ -1489,6 +1493,12 @@ namespace IronBlightMP.Debugging
         private static Dictionary<string, object> CmdInteract(Args args)
         {
             var it = UnityEngine.Object.FindObjectOfType<Interaction>() ?? throw new InvalidOperationException("no Interaction");
+            if (args.Bool("use", false))
+            {
+                string aim = it.interactGO != null ? it.interactGO.name : null;
+                it.isUsing = true;   // what the use key sets; the next scan acts on what is aimed at
+                return new Dictionary<string, object> { ["target"] = aim };
+            }
             if (args.Has("id"))
             {
                 var aimed = FindIo(args.ReqStr("id"));

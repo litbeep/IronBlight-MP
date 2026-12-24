@@ -33,6 +33,11 @@ namespace IronBlightMP.Sync
             public PlayerBodyModel.Driver Driver;      // drives the `Player` controller (player model only)
             public DollWeaponRig Weapon;               // held weapon + arm IK (player model only)
             public DollBike Bike;                      // set once the peer has been on a bicycle
+            public RideTrack Track;                    // their ride, for a passenger
+            public int Key;
+            public bool Seated;                        // on the back of somebody's bike
+            public float SeatedFor;
+            public Vector3 SeatFrom;
             public bool Down;                          // shown as downed
             public float? DownYaw;                     // body heading held while downed
             public DollBlood Blood;                    // while downed and fading out afterwards
@@ -217,6 +222,7 @@ namespace IronBlightMP.Sync
         private const float DisconnectTimeout = 8f;
         private static float _lastSend;
         private const float SendInterval = 0.05f; // ~20 Hz
+        private const float CarryInterval = 0.03f; // a passenger's camera follows this
 
         // Stance bit flags
         public const byte StanceCrouch = 1 << 0;
@@ -229,6 +235,11 @@ namespace IronBlightMP.Sync
         // The game drops canCrashSoundPlay for a moment on each crash; counted every frame, sent with the pose.
         private static bool _couldCrash = true;
         private static byte _crashCount;
+
+        // Where the own bike ended up last frame, and when: the position read in Tick is still that one if the game has not
+        // moved it yet this frame, and a passenger's playback needs the time that belongs to it.
+        private static Vector3 _ridePos;
+        private static float _rideTime;
 
         // Dev only. IBMP_DEMO_WALK=1: broadcast a 3 m circle around our feet (doll walks forward).
         // IBMP_DEMO_WALK=stances: scripted phases (walk, strafes, back, diagonal, crouch, sprint, idle, turn)
@@ -333,7 +344,7 @@ namespace IronBlightMP.Sync
                 _couldCrash = canCrash;
             }
 
-            if (Time.time - _lastSend < SendInterval) return;
+            if (Time.time - _lastSend < (BikeSync.Carrying ? CarryInterval : SendInterval)) return;
             _lastSend = Time.time;
 
             LocalFeetAndYaw(out Vector3 pos, out float yaw);
@@ -360,6 +371,7 @@ namespace IronBlightMP.Sync
                 if (pm.isCrouch) stance |= StanceCrouch;
                 if (pm.isSprinting) stance |= StanceSprint;
                 if (pm.isMoving) stance |= StanceMoving;
+                if (BikePassenger.Riding) stance = 0;
             }
 
             BikePose? bike = null;
@@ -378,6 +390,7 @@ namespace IronBlightMP.Sync
                     Pedalling = DollBike.Pedalling(bm),
                     Braking = !bm.canBrakeSoundPlay,
                     Crash = _crashCount,
+                    Time = bm.transform.position == _ridePos ? _rideTime : Time.time,
                 };
             }
 
@@ -425,7 +438,7 @@ namespace IronBlightMP.Sync
 
             if (a == null)
             {
-                a = new Avatar();
+                a = new Avatar { Key = key };
                 a.Go = CreateDoll(key, out a.Animator, out a.IsPlayerModel);
                 if (a.IsPlayerModel && a.Animator != null)
                 {
@@ -452,6 +465,8 @@ namespace IronBlightMP.Sync
             a.Stance = stance;
             if (bike.HasValue && a.Bike == null) a.Bike = new DollBike(key);
             a.Bike?.Set(bike);
+            if (bike.HasValue) (a.Track ??= new RideTrack()).Add(bike.Value.Time, pos, Quaternion.Euler(bike.Value.Euler));
+            else a.Track?.Clear();
             if (riding && car == null) return;
 
             if (riding)
@@ -644,6 +659,24 @@ namespace IronBlightMP.Sync
                     moveDist = worldDelta.magnitude;
                 }
                 bool onBike = a.Bike != null && a.Bike.Refresh();
+                int id = BikeSync.PlayerIdOf(a.Key);
+                if (a.Bike != null)
+                {
+                    a.Bike.Exact = null;
+                    if (onBike && a.Track != null && BikePassenger.IsMyRider(id) && a.Track.Play(dt, out Vector3 ridePos, out Quaternion rideRot))
+                    {
+                        tr.position = ridePos;
+                        a.Bike.Exact = rideRot;
+                    }
+                }
+                bool seated = !onBike && !a.Riding && BikePassenger.SeatOf(id, out _);
+                if (seated != a.Seated)
+                {
+                    a.Seated = seated;
+                    a.SeatedFor = 0f;
+                    a.SeatFrom = tr.position;
+                }
+                else if (seated) a.SeatedFor += dt;
                 bool down = ReviveSystem.RemoteDowned;
                 if (a.Driver != null && a.Driver.Downed != down) a.Driver.Downed = down;
                 else if (a.Driver == null && a.Down != down && a.Animator != null)
@@ -668,7 +701,7 @@ namespace IronBlightMP.Sync
                 bool isMovingExplicit = (a.Stance & StanceMoving) != 0;
                 bool isMoving = isMovingExplicit || a.SmoothSpeed > 0.2f;
 
-                if (a.Driver != null && onBike)
+                if (a.Driver != null && (onBike || seated))
                 {
                     a.Driver.Update(dt, Vector3.zero, tr.eulerAngles.y, false, false, false);
                 }
@@ -824,8 +857,19 @@ namespace IronBlightMP.Sync
         /// <summary>Reposition riders after the elevator car has moved this frame.</summary>
         public static void LateGlueRiders()
         {
+            var bm = BicycleMovement.instance;
+            if (bm != null)
+            {
+                _ridePos = bm.transform.position;
+                _rideTime = Time.time;
+            }
             foreach (var a in _avatars.Values)
             {
+                if (a.Seated && a.Go != null && BikePassenger.SeatOf(BikeSync.PlayerIdOf(a.Key), out var seat))
+                {
+                    a.Go.transform.position = Vector3.Lerp(a.SeatFrom, BikePassenger.Root(seat), Mathf.SmoothStep(0f, 1f, a.SeatedFor / 0.3f));
+                    continue;
+                }
                 if (!a.Riding || a.RideCar == null || a.Go == null) continue;
                 a.Go.transform.position = ElevatorSync.FromCar(a.RideCar, a.DollLocal);
             }
@@ -840,12 +884,14 @@ namespace IronBlightMP.Sync
                 bool onBike = false;
                 try { onBike = a.Bike != null && a.Bike.Refresh(); }
                 catch (Exception e) { MelonLogger.Warning("[bike] rider check: " + e.Message); }
+                SeatFrame? seat = null;
+                if (a.Seated && !onBike && BikePassenger.SeatOf(BikeSync.PlayerIdOf(a.Key), out var frame)) seat = frame;
                 if (a.Driver != null)
                 {
                     try
                     {
                         a.Driver.RestoreBoneScale();
-                        if (onBike) a.Driver.ResetGround();
+                        if (onBike || seat.HasValue) a.Driver.ResetGround();
                         else
                         {
                             a.Driver.GroundFeet(Time.deltaTime);
@@ -859,7 +905,9 @@ namespace IronBlightMP.Sync
                     try
                     {
                         bool downed = a.Driver.Downed || ReviveSystem.RemoteDowned;
+                        a.Weapon.Seat = seat;
                         a.Weapon.LateTick(Time.deltaTime, a.Pitch, downed);
+                        a.Weapon.SeatArms();
                         a.Weapon.HealTick(Time.deltaTime, !onBike && !downed);
                         FollowMuzzle(a);
                         if (!onBike) a.Weapon.BikeOff(Time.deltaTime);
@@ -868,7 +916,7 @@ namespace IronBlightMP.Sync
                 }
                 if (a.Driver != null)
                 {
-                    try { a.Driver.HangHead(Time.deltaTime, onBike); }
+                    try { a.Driver.HangHead(Time.deltaTime, onBike || seat.HasValue); }
                     catch (Exception e) { MelonLogger.Warning("[doll] head hang: " + e.Message); }
                 }
                 if (onBike)
@@ -891,6 +939,43 @@ namespace IronBlightMP.Sync
                 }
             }
             DollBike.EndFrame();
+        }
+
+        private static float _seatGap;
+        private static int _seatFrames, _seatStarts;
+
+        /// <summary>Bench, end of LateUpdate: how far a seated doll is from the rack behind the bike's place in this very frame.</summary>
+        internal static void SeatGauge()
+        {
+            foreach (var a in _avatars.Values)
+            {
+                if (a.Go == null || !a.Seated) continue;
+                if (a.SeatedFor <= 0f) _seatStarts++;
+                var bm = BicycleMovement.instance;
+                if (a.SeatedFor < 0.4f || !BikeSync.Carrying || bm == null) continue;
+                Vector3 rack = bm.transform.position + bm.bikeParent.rotation * new Vector3(0f, 0f, DollWeaponRig.RackBack), at = a.Go.transform.position;
+                _seatGap = Mathf.Max(_seatGap, new Vector2(rack.x - at.x, rack.z - at.z).magnitude);
+                _seatFrames++;
+            }
+        }
+
+        internal static Dictionary<string, object> SeatBench()
+        {
+            float gap = _seatGap;
+            int frames = _seatFrames, starts = _seatStarts;
+            _seatGap = 0f;
+            _seatFrames = _seatStarts = 0;
+            foreach (var a in _avatars.Values)
+            {
+                if (a.Go == null || !a.Seated || a.Weapon == null) continue;
+                var p = a.Go.transform.position;
+                return new Dictionary<string, object>
+                {
+                    ["key"] = a.Key, ["gap"] = gap, ["frames"] = frames, ["starts"] = starts, ["pos"] = new[] { p.x, p.y, p.z }, ["back"] = a.Weapon.SeatBackwards,
+                    ["handErr"] = a.Weapon.SeatHandError, ["hipErr"] = a.Weapon.SeatHipError, ["armsBusy"] = a.Weapon.ArmsBusy,
+                };
+            }
+            return null;
         }
 
         /// <summary>Keep the muzzle-flash anchor on the held gun's barrel tip while a gun is shown.</summary>

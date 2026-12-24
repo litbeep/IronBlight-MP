@@ -106,6 +106,7 @@ namespace IronBlightMP.Sync
             {
                 bool mv = pmd != null && (pmd.isMoving || pmd.isSprinting);
                 _driver.Downed = DownedState.IsDowned;
+                if (BikePassenger.Riding) feetVel = Vector3.zero;
                 _driver.Update(fdt, feetVel, yaw, mv, pmd != null && pmd.isSprinting, pmd != null && pmd.isCrouch);
             }
             else if (_anim != null && _anim.runtimeAnimatorController != null)
@@ -253,6 +254,22 @@ namespace IronBlightMP.Sync
                     RideTick(Time.deltaTime);
                     _driver.HangHead(Time.deltaTime, true);
                     return;
+                }
+                if (BikePassenger.LocalSeat(out var seat))
+                {
+                    if (_bikeRig == null) _bikeRig = new DollWeaponRig(_anim.transform, _shadow.transform, DollWeaponRig.LocalShadowKey);
+                    _shadow.transform.position = BikePassenger.Root(seat);
+                    _driver.ResetGround();
+                    _bikeRig.Seat = seat;
+                    _bikeRig.SeatTick(Time.deltaTime);
+                    _bikeRig.SeatArms();
+                    _driver.HangHead(Time.deltaTime, true);
+                    return;
+                }
+                if (_bikeRig != null)
+                {
+                    _bikeRig.Seat = null;
+                    _bikeRig.SeatTick(Time.deltaTime);
                 }
                 _driver.GroundFeet(Time.deltaTime);
                 _driver.RelaxArms(0f);

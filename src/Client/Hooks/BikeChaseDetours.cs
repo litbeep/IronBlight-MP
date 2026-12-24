@@ -35,13 +35,13 @@ namespace IronBlightMP.Hooks
             return Run(self, mi, riding.Value);
         }
 
-        /// <summary>Null = not chasing a teammate, the game's own flag is right.</summary>
+        /// <summary>Null = the game's own flag is right: it chases the local player, who is not on the back of a bike.</summary>
         private static bool? TeammateRides(IntPtr self)
         {
             if (!CoopNet.IsHost || !CoopNet.HasPeer) return null;
             var npc = new NPC(self);
             if (npc.npcVariant != NPC.Variant.fast && npc.npcVariant != NPC.Variant.taller) return null;
-            if (!PlayerSync.TryGetAvatarPeer(npc.npcTarget, out int peerKey)) return null;
+            if (!PlayerSync.TryGetAvatarPeer(npc.npcTarget, out int peerKey)) return BikePassenger.Riding ? true : (bool?)null;
             return BikeSync.IsRiding(BikeSync.PlayerIdOf(peerKey));
         }
 

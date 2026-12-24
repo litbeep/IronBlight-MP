@@ -117,6 +117,8 @@ namespace IronBlightMP.Sync
 
         public static void ApplyFriendlyFireHit(DamageableObject dmg, int targetPeerKey, float damage, Vector3 hitPos)
         {
+            if (BikeSync.SharesBike(BikeSync.PlayerIdOf(targetPeerKey))) return;   // rider and passenger sit in each other's way
+
             // Debounce hits in the same frame
             if (Time.time == _lastHitTime && targetPeerKey == _lastHitTargetPeer) return;
             _lastHitTime = Time.time;

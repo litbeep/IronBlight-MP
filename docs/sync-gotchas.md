@@ -690,8 +690,22 @@ Consolidated 2026-12-18 from older per-subsystem notes.
 - As in the original: a save made while the HOST rides does not hold that bike, it is back at its first place after a load.
 - **Speed-up against a rider** (`Hooks/BikeChaseDetours.cs`): `NPC.GetAgentSpeed` gives alert `fast` and `taller` enemies up to 20 % more sprint speed (total capped at 1.1 x `sprintSpeed`) while `PlayerMovement.instance` rides, whoever
   they chase. On the host that is the host player only, so for an enemy whose `npcTarget` is a teammate the detour sets the flag to whether THAT player rides, for the length of the call. One call only eases `NPC.speed`: compare settled values (bench `chasespeed`).
+- **Passenger** (`Sync/BikePassenger.cs`, `Sync/DollWeaponRigSeat.cs`, `Sync/RideTrack.cs`; key /55, kill-switch `IBMP_NO_BIKE_PASSENGER=1`, set it on both sides): a teammate sits on the rear rack, keeps their hands free and gets off with the use key.
+  - The host's table also holds the passenger. No rider, no passenger. A client's request (`Board`) is answered by the next table; an empty seat in it is NO refusal, the regular update may have been under way before the request arrived.
+  - Getting on goes through the ridden bike's own `InteractionObject`: `OfferSeat` switches it on for a player on foot, within 3.5 m, below speed 2. Its box shrinks to the rack, because the whole one stops bullets, and it must not be a trigger, because the
+    game's scan does not see triggers; the local controller ignores it instead. The game switches only the interaction off after a press, never the box: check both.
+  - `canMove` stays TRUE: aiming, healing and kicking ask for it. Instead `PlayerMovement.Update` (Harmony prefix) and `FixedUpdate` are skipped. `FixedUpdate` already has a native hook in `PlayerSoundDetours`; a Harmony patch on top of it calls itself until the
+    stack is full, so the check sits in that hook.
+  - The player is put on the seat in LateUpdate, after the teammate's bike has moved. `isNoScan` is set only during the scan: while it is set the game does not open the backpack.
+  - The usual easing toward the newest position shakes a camera that sits on it. The rider sends the time with the pose and `RideTrack` plays it back 0.12 s late. The time has to belong to the position: in `OnUpdate` the position is still last frame's.
+    With the wrong frame the speed was 10-16 % uneven, now below 1 %.
+  - Getting off: beside or behind the rack, on ground as high as the bike's, nothing between at hip AND knee height (else the player lands on the parapet of the river), else where the rider is.
+  - Everybody draws the passenger on the bike as it stands on their own machine, not at the position sent. Looking back beyond 105 degrees turns the doll round. Tune with `IBMP_SEAT_POSE="rackY,rackZ,hipUp,lean,footSide,footDown,footForward"`.
+  - Rider and passenger cannot hit each other (`SetTeammateHits`, `BikeSync.SharesBike`). Pistols never hit teammates, their `shootLayers` lack the doll's layer; test with a long gun.
+  - Enemies speed up against a passenger as against a rider. A bite pulls the host off; the client gets bites as damage only and stays on.
 - Bench trap: a freshly spawned enemy moves to a start point of its own in its first frame, so `spawn at=` needs a `place` about 1 s later.
-- Bench: `bikes [tree=1]`, `take id=<bike guid>` (get on), `bikeride v= h= speed=`, `bikeoff`. Get off is refused above speed 2.
+- Bench: `bikes [tree=1]`, `take id=<bike guid>` (get on), `bikeride v= h= speed= yaw=`, `bikeoff`, `seatrec` (how even the ride is), `bikecam` (the own bike from outside), `rayhits`, `interact use=1` (the scan with the use key down). Get off is refused above speed 2 and in the river.
+  A clear road: `tp at=55.2,-28.6,36.5`, `yaw=180`. The parked green bike faces a parapet.
 
 ### Tank zombies (`Sync/TankSync.cs`, `Hooks/TankDetours.cs`, `TankEvent` = 76; key /43, kill-switch `IBMP_NO_TANK_SYNC=1`, set it on both sides)
 - `NPC_Tank_1/2` in the Prasnova apartments are the only enemies placed in a level: no spawner, no own save guid (the lookup in the parents would find the group's), not in `NPCManager.npcs`.

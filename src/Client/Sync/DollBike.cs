@@ -15,6 +15,7 @@ namespace IronBlightMP.Sync
         public float Steer, Speed, Light;
         public bool Pedalling, Braking;
         public byte Crash;
+        public float Time;   // the sender's clock
     }
 
     /// <summary>
@@ -58,7 +59,27 @@ namespace IronBlightMP.Sync
 
         public DollBike(int key) { _key = key; }
 
-        public float Yaw => _pose.Euler.y;
+        public float Yaw => _exact.HasValue ? _exact.Value.eulerAngles.y : _pose.Euler.y;
+
+        /// <summary>The rotation of this frame when the local player sits on this bike, else null.</summary>
+        public Quaternion? Exact { set => _exact = value; }
+        private Quaternion? _exact;
+
+        /// <summary>True while the teammate's bike is drawn with its rider.</summary>
+        public static bool Shown(int color)
+        {
+            var parts = _parts[color];
+            return parts != null && parts.Bike != null && Time.frameCount - parts.Frame <= 1;
+        }
+
+        public static float SpeedOf(int color) => Shown(color) ? _parts[color].Pose.Speed : 0f;
+
+        /// <summary>Somebody got on the back of the local player's bike.</summary>
+        public static void SeatSound(bool on)
+        {
+            var bm = BicycleMovement.instance;
+            if (bm != null) Hop(on ? "Hop On Bike" : "Hop Off Bike", bm.transform.position);
+        }
 
         public void Set(BikePose? pose)
         {
@@ -89,7 +110,7 @@ namespace IronBlightMP.Sync
         {
             if (_bike == null) return;
             var target = Quaternion.Euler(_pose.Euler);
-            _rot = _active ? Quaternion.Slerp(_rot, target, dt * 12f) : target;
+            _rot = _exact ?? (_active ? Quaternion.Slerp(_rot, target, dt * 12f) : target);
             _headYaw = _active ? Mathf.LerpAngle(_headYaw, cameraYaw, dt * 12f) : cameraYaw;
             _active = true;
             Vector3 pos = root.position + Vector3.up * OriginUp;

@@ -158,6 +158,8 @@ namespace IronBlightMP.Sync
                 _hasLastRootPos = true;
             }
 
+            SeatTick(dt);
+
             // While the journal weight is above 0, the journal owns the doll's arms and hides held weapons.
             if (JournalTick(dt, downed)) return;
 

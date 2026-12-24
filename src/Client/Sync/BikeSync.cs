@@ -21,14 +21,16 @@ namespace IronBlightMP.Sync
         internal static bool IsDisabled { get; } = Environment.GetEnvironmentVariable("IBMP_NO_BIKE_SYNC") == "1";
 
         private const int Colors = 4, None = -1;
-        private const byte Mount = 0, Claim = 1, Release = 2, Disown = 3;
+        private const byte Mount = 0, Claim = 1, Release = 2, Disown = 3, Board = 4, Leave = 5;
         private const int InteractableLayer = 24;
         private const float GlideTime = 0.25f, PendingTimeout = 2.5f, StateInterval = 2f;
+        private const float BoardReach = 3.5f, BoardSpeed = 2f;
 
         private sealed class Entry
         {
             public int Rider = None;
             public int PeerKey = None;
+            public int Passenger = None, PassengerKey = None;
             public bool Known;
             public Vector3 Pos;
             public Quaternion Rot = Quaternion.identity;
@@ -54,9 +56,9 @@ namespace IronBlightMP.Sync
         private static readonly float[] _disownedAt = { -100f, -100f, -100f, -100f };
         private static readonly HashSet<int> _reenable = new HashSet<int>();
 
-        private static int _mine = None, _pending = None;
+        private static int _mine = None, _pending = None, _boarding = None;
         private static bool _mounted, _hasBikes, _dirty, _wasDowned, _downedOnBike;
-        private static float _mineAt, _pendingAt, _claimAt, _hopOffAt, _sentAt, _warnAt, _scanAt = -100f;
+        private static float _mineAt, _pendingAt, _claimAt, _hopOffAt, _boardingAt, _seatLeftAt = -100f, _sentAt, _warnAt, _scanAt = -100f;
         private static int _nRequests, _nGrants, _nRefusals, _nStates, _nClaims;
 
         private static int Me => CoopNet.IsHost ? CoopNet.HostPlayerId : CoopNet.MyPlayerId;
@@ -115,6 +117,7 @@ namespace IronBlightMP.Sync
         private static void Unlock(int color)
         {
             var io = _lockedIo[color];
+            WholeBox(color, io);
             _locked[color] = false;
             _lockedIo[color] = null;
             if (io != null)
@@ -123,6 +126,71 @@ namespace IronBlightMP.Sync
                 io.gameObject.layer = InteractableLayer;
             }
             Freed?.Invoke(color);
+        }
+
+        // The offered seat: rack and rear wheel only. The whole box reaches the rider's chest and would stop bullets.
+        private static readonly Vector3 SeatBoxCenter = new Vector3(0f, -0.6f, -0.8f), SeatBoxSize = new Vector3(0.5f, 0.95f, 0.9f);
+        private static readonly (Vector3 Center, Vector3 Size)?[] _wholeBox = new (Vector3, Vector3)?[Colors];
+
+        // Not a trigger: the game's interaction scan does not see those.
+        private static void IgnorePlayer(BoxCollider box, bool on)
+        {
+            var pm = PlayerMovement.instance;
+            var cc = pm != null ? pm.playerController : null;
+            if (cc != null) Physics.IgnoreCollision(cc, box, on);
+        }
+
+        internal static bool SeatOffered(int color) => Valid(color) && _locked[color] && _lockedIo[color] != null && _lockedIo[color].enabled;
+
+        private static void ShowSeatBox(int color, BoxCollider box)
+        {
+            IgnorePlayer(box, true);
+            if (_wholeBox[color].HasValue) return;
+            _wholeBox[color] = (box.center, box.size);
+            Vector3 scale = box.transform.lossyScale;
+            box.center = new Vector3(SeatBoxCenter.x / scale.x, SeatBoxCenter.y / scale.y, SeatBoxCenter.z / scale.z);
+            box.size = new Vector3(SeatBoxSize.x / scale.x, SeatBoxSize.y / scale.y, SeatBoxSize.z / scale.z);
+        }
+
+        private static void WholeBox(int color, InteractionObject io)
+        {
+            var whole = _wholeBox[color];
+            _wholeBox[color] = null;
+            var box = io != null ? io.GetComponent<BoxCollider>() : null;
+            if (box == null) return;
+            if (!whole.HasValue) return;
+            (box.center, box.size) = whole.Value;
+            IgnorePlayer(box, false);
+        }
+
+        /// <summary>The free seat of a ridden bike can be aimed at like the parked bike, but nothing bumps into it.</summary>
+        private static void OfferSeat(int color)
+        {
+            var io = _lockedIo[color];
+            if (io == null) return;
+            bool offer = CanBoard(color);
+            var box = io.GetComponent<BoxCollider>();
+            // the game switches only the interaction off after a press, so look at both
+            if (box == null || (io.enabled == offer && box.enabled == offer)) return;
+            if (offer) io.gameObject.layer = InteractableLayer;
+            box.enabled = offer;
+            if (offer) ShowSeatBox(color, box);   // after enabling: a collider that was off forgets what it ignores
+            io.enabled = offer;
+        }
+
+        private static bool CanBoard(int color)
+        {
+            var entry = _table[color];
+            var player = Player.instance;
+            var pm = PlayerMovement.instance;
+            var bm = BicycleMovement.instance;
+            if (BikePassenger.IsDisabled || !Linked || player == null || pm == null || bm == null) return false;
+            if (entry.Rider == None || entry.Rider == Me || entry.Passenger != None || !_locked[color]) return false;
+            if (BikePassenger.Riding || _boarding != None || _mine != None || _pending != None) return false;
+            if (pm.isBikeMode || bm.isHopping || pm.isBitten || pm.isOnLadder || player.IsDead || DownedState.IsDowned) return false;
+            if (Mathf.Abs(DollBike.SpeedOf(color)) >= BoardSpeed) return false;
+            var io = _lockedIo[color];
+            return io != null && (io.transform.position - player.transform.position).sqrMagnitude <= BoardReach * BoardReach;
         }
 
         private static void Enable(int color)
@@ -165,6 +233,12 @@ namespace IronBlightMP.Sync
             if (pm == null || bm == null || pm.isBikeMode || bm.isHopping) return false;
             // the caller disables the bike right after we return, so it is enabled again in the next Tick
             var entry = _table[color];
+            if (BikePassenger.Riding) return true;
+            if (CanBoard(color))
+            {
+                BoardSeat(color);
+                return true;
+            }
             if (DownedState.IsDowned || (Linked && entry.Rider != None && entry.Rider != Me))
             {
                 _reenable.Add(color);
@@ -189,6 +263,48 @@ namespace IronBlightMP.Sync
             try { if (bm.isHopping) BeginMine(color); }
             catch (Exception e) { MelonLogger.Warning("[bike] hop on threw: " + e.Message); }
             return true;
+        }
+
+        private static void BoardSeat(int color)
+        {
+            if (CoopNet.IsHost)
+            {
+                _table[color].Passenger = Me;
+                _table[color].PassengerKey = None;
+                BroadCast();
+                BikePassenger.Begin(color);
+                return;
+            }
+            _boarding = color;
+            _boardingAt = Time.realtimeSinceStartup;
+            _nRequests++;
+            SendRequest(Board, color, Vector3.zero, Quaternion.identity);
+        }
+
+        /// <summary>The local player got off the back of this bike.</summary>
+        internal static void LeaveSeat(int color)
+        {
+            if (!Valid(color)) return;
+            _seatLeftAt = Time.realtimeSinceStartup;
+            var entry = _table[color];
+            if (entry.Passenger == Me) entry.Passenger = entry.PassengerKey = None;
+            if (CoopNet.IsHost) BroadCast();
+            else if (Linked) SendRequest(Leave, color, Vector3.zero, Quaternion.identity);
+        }
+
+        /// <summary>The table decides who sits on the back; take the local player on or off accordingly.</summary>
+        private static void TickSeat(float now)
+        {
+            if (_boarding != None && now - _boardingAt > PendingTimeout) _boarding = None;
+            if (BikePassenger.Riding && Linked && _table[BikePassenger.Color].Passenger != Me)
+                BikePassenger.End(true, "the ride is over");
+            BikePassenger.Tick(Linked);
+        }
+
+        private static void ClearRider(Entry entry)
+        {
+            entry.Rider = entry.PeerKey = None;
+            entry.Passenger = entry.PassengerKey = None;
         }
 
         private static void BeginMine(int color)
@@ -216,7 +332,7 @@ namespace IronBlightMP.Sync
             var entry = _table[color];
             if (CoopNet.IsHost)
             {
-                entry.Rider = entry.PeerKey = None;
+                ClearRider(entry);
                 entry.Known = true;
                 entry.Pos = pos;
                 entry.Rot = rot;
@@ -227,7 +343,7 @@ namespace IronBlightMP.Sync
             if (Linked) SendRequest(Release, color, pos, rot);
             if (entry.Rider == None || entry.Rider == Me)
             {
-                entry.Rider = None;
+                ClearRider(entry);
                 entry.Pos = pos;
                 entry.Rot = rot;
             }
@@ -362,6 +478,7 @@ namespace IronBlightMP.Sync
                 }
 
                 TickRemote();
+                TickSeat(now);
                 RunGlides();
 
                 if (CoopNet.IsHost && Linked && (_dirty || (now - _sentAt >= StateInterval && HasBikes()))) BroadCast();
@@ -376,7 +493,7 @@ namespace IronBlightMP.Sync
 
         private static bool Holding()
         {
-            if (_mine != None || _pending != None || _reenable.Count > 0) return true;
+            if (_mine != None || _pending != None || _reenable.Count > 0 || BikePassenger.Riding) return true;
             foreach (bool locked in _locked)
                 if (locked) return true;
             return false;
@@ -398,7 +515,7 @@ namespace IronBlightMP.Sync
                 var entry = _table[color];
                 if (apart && CoopNet.IsHost && entry.Rider != None && entry.Rider != Me)
                 {
-                    entry.Rider = entry.PeerKey = None;
+                    ClearRider(entry);
                     var io = World(color);
                     if (io != null)
                     {
@@ -407,10 +524,19 @@ namespace IronBlightMP.Sync
                     }
                     _dirty = true;
                 }
+                if (apart && CoopNet.IsHost && entry.Passenger != None && entry.Passenger != Me)
+                {
+                    entry.Passenger = entry.PassengerKey = None;
+                    _dirty = true;
+                }
                 if (same && entry.Known && entry.Rider != None && entry.Rider != Me && color != _mine)
                 {
                     // the new level's bike can be there before the table is cleared: it must not be locked for the old rider
-                    if (!loading) Lock(color);
+                    if (!loading)
+                    {
+                        Lock(color);
+                        OfferSeat(color);
+                    }
                 }
                 else if (_locked[color]) Unlock(color);
             }
@@ -472,6 +598,7 @@ namespace IronBlightMP.Sync
                 var entry = _table[color];
                 w.Put(color);
                 w.Put(entry.Rider);
+                w.Put(entry.Passenger);
                 WritePose(w, entry.Pos, entry.Rot);
             }
             CoopNet.SendBikeState(w);
@@ -513,9 +640,28 @@ namespace IronBlightMP.Sync
                     }
                     else _nRefusals++;
                 }
+                else if (action == Board)
+                {
+                    if (!BikePassenger.IsDisabled && entry.Rider != None && entry.Rider != id && entry.Passenger == None && !IsRiding(id))
+                    {
+                        entry.Passenger = id;
+                        entry.PassengerKey = peerId;
+                        _nGrants++;
+                        if (entry.Rider == Me) DollBike.SeatSound(true);
+                    }
+                    else _nRefusals++;
+                }
+                else if (action == Leave)
+                {
+                    if (entry.Passenger == id)
+                    {
+                        entry.Passenger = entry.PassengerKey = None;
+                        if (entry.Rider == Me) DollBike.SeatSound(false);
+                    }
+                }
                 else if ((action == Release || action == Disown) && entry.Rider == id)
                 {
-                    entry.Rider = entry.PeerKey = None;
+                    ClearRider(entry);
                     if (_locked[color]) Unlock(color);
                     var io = action == Release ? World(color, true) : null;
                     if (io != null)
@@ -532,6 +678,7 @@ namespace IronBlightMP.Sync
 
         private static void Take(Entry entry, int id, int peerId)
         {
+            if (entry.Rider != id) ClearRider(entry);
             entry.Rider = id;
             entry.PeerKey = peerId;
             entry.Known = true;
@@ -543,19 +690,41 @@ namespace IronBlightMP.Sync
             {
                 int count = r.GetInt();
                 if (IsDisabled || count < 0 || count > Colors) return;
-                var states = new (int Color, int Rider, Vector3 Pos, Quaternion Rot)[count];
+                var states = new (int Color, int Rider, int Passenger, Vector3 Pos, Quaternion Rot)[count];
                 for (int i = 0; i < count; i++)
                 {
                     int color = r.GetInt();
                     int rider = r.GetInt();
+                    int passenger = r.GetInt();
                     if (!ReadPose(r, out var pos, out var rot) || !Valid(color)) return;
-                    states[i] = (color, rider, pos, rot);
+                    states[i] = (color, rider, passenger, pos, rot);
                 }
                 if (!Linked) return;
                 _nStates++;
-                foreach (var state in states) Apply(state.Color, state.Rider, state.Pos, state.Rot);
+                foreach (var state in states)
+                {
+                    ApplySeat(state.Color, state.Rider, state.Passenger);
+                    Apply(state.Color, state.Rider, state.Pos, state.Rot);
+                }
             }
             catch (Exception e) { MelonLogger.Warning("[bike] state threw: " + e.Message); }
+        }
+
+        private static void ApplySeat(int color, int rider, int passenger)
+        {
+            var entry = _table[color];
+            if (entry.Passenger != passenger && rider == Me && _mine == color) DollBike.SeatSound(passenger != None);
+            entry.Passenger = passenger;
+            float now = Time.realtimeSinceStartup;
+            // an empty seat is no answer yet: the regular update may have been under way before the host got the request
+            if (_boarding == color && (passenger != None || rider == None))
+            {
+                _boarding = None;
+                if (passenger == Me && !DownedState.IsDowned) BikePassenger.Begin(color);
+            }
+            if (passenger != Me || (BikePassenger.Riding && BikePassenger.Color == color) || now - _seatLeftAt <= 2f) return;
+            _seatLeftAt = now;
+            SendRequest(Leave, color, Vector3.zero, Quaternion.identity);
         }
 
         private static void Apply(int color, int rider, Vector3 pos, Quaternion rot)
@@ -609,8 +778,13 @@ namespace IronBlightMP.Sync
             if (IsDisabled || !CoopNet.IsHost) return;
             foreach (var entry in _table)
             {
+                if (entry.Passenger != None && entry.PassengerKey == peerKey)
+                {
+                    entry.Passenger = entry.PassengerKey = None;
+                    _dirty = true;
+                }
                 if (entry.Rider == None || entry.PeerKey != peerKey) continue;
-                entry.Rider = entry.PeerKey = None;
+                ClearRider(entry);
                 _dirty = true;
             }
         }
@@ -628,7 +802,8 @@ namespace IronBlightMP.Sync
                 _releasedAt[color] = _disownedAt[color] = -100f;
             }
             _reenable.Clear();
-            _mine = _pending = None;
+            _mine = _pending = _boarding = None;
+            _seatLeftAt = -100f;
             _mounted = _hasBikes = _dirty = _wasDowned = _downedOnBike = false;
             _scanAt = -100f;
         }
@@ -636,6 +811,7 @@ namespace IronBlightMP.Sync
         internal static void OnSceneInitialized()
         {
             if (IsDisabled) return;
+            BikePassenger.End(false, "new level");
             for (int color = 0; color < Colors; color++)
                 if (_locked[color]) Unlock(color);
             Forget();
@@ -646,6 +822,7 @@ namespace IronBlightMP.Sync
             if (IsDisabled) return;
             try
             {
+                BikePassenger.End(true, "session over");
                 for (int color = 0; color < Colors; color++)
                     if (_locked[color]) Unlock(color);
                 if (_pending != None) Enable(_pending);
@@ -656,11 +833,60 @@ namespace IronBlightMP.Sync
             _nRequests = _nGrants = _nRefusals = _nStates = _nClaims = 0;
         }
 
-        /// <summary>True while the table has this player on any bike.</summary>
+        internal static int RiderOf(int color) => Valid(color) ? _table[color].Rider : None;
+
+        /// <summary>The bike this player sits on the back of, or -1.</summary>
+        internal static int PassengerColor(int playerId)
+        {
+            if (playerId == None) return None;
+            for (int color = 0; color < Colors; color++)
+                if (_table[color].Passenger == playerId && _table[color].Rider != None) return color;
+            return None;
+        }
+
+        /// <summary>True while somebody sits on the back of the local player's bike.</summary>
+        internal static bool Carrying => _mine != None && _mounted && _table[_mine].Passenger != None;
+
+        /// <summary>True if this teammate and the local player are on the same bike.</summary>
+        internal static bool SharesBike(int playerId)
+        {
+            if (playerId == None) return false;
+            foreach (var entry in _table)
+            {
+                if (entry.Rider == None || entry.Passenger == None) continue;
+                if ((entry.Rider == Me && entry.Passenger == playerId) || (entry.Passenger == Me && entry.Rider == playerId)) return true;
+            }
+            return false;
+        }
+
+        /// <summary>Where a bike with a rider is in this frame, on this machine.</summary>
+        internal static bool PoseOfRidden(int color, out Vector3 pos, out Quaternion rot)
+        {
+            pos = default;
+            rot = Quaternion.identity;
+            if (!Valid(color)) return false;
+            int rider = _table[color].Rider;
+            if (rider == None) return false;
+            if (rider == Me)
+            {
+                var bm = BicycleMovement.instance;
+                if (bm == null || _mine != color || !_mounted) return false;
+                pos = bm.transform.position;
+                rot = bm.bikeParent.rotation;
+                return true;
+            }
+            var bike = RiddenBy(rider, color);
+            if (bike == null || !DollBike.Shown(color)) return false;
+            pos = bike.position;
+            rot = bike.rotation;
+            return true;
+        }
+
+        /// <summary>True while the table has this player on any bike, in front or on the back.</summary>
         internal static bool IsRiding(int playerId)
         {
             foreach (var entry in _table)
-                if (playerId != None && entry.Rider == playerId) return true;
+                if (playerId != None && (entry.Rider == playerId || (entry.Passenger == playerId && entry.Rider != None))) return true;
             return false;
         }
 
@@ -672,6 +898,12 @@ namespace IronBlightMP.Sync
             return io != null ? io.transform : null;
         }
 
+        private static string BoxOf(int color)
+        {
+            var box = _world[color] != null ? _world[color].GetComponent<BoxCollider>() : null;
+            return box != null ? $"on={box.enabled} trigger={box.isTrigger} c={box.center} s={box.size} scale={box.transform.lossyScale}" : null;
+        }
+
         internal static Dictionary<string, object> Bench()
         {
             var table = new Dictionary<string, object>();
@@ -680,14 +912,14 @@ namespace IronBlightMP.Sync
                 var entry = _table[color];
                 table[Name(color)] = new Dictionary<string, object>
                 {
-                    ["rider"] = entry.Rider, ["pos"] = new[] { entry.Pos.x, entry.Pos.y, entry.Pos.z }, ["locked"] = _locked[color],
+                    ["rider"] = entry.Rider, ["passenger"] = entry.Passenger, ["offered"] = SeatOffered(color), ["box"] = BoxOf(color), ["pos"] = new[] { entry.Pos.x, entry.Pos.y, entry.Pos.z }, ["locked"] = _locked[color],
                 };
             }
             return new Dictionary<string, object>
             {
                 ["disabled"] = IsDisabled, ["linked"] = Linked, ["me"] = Me,
                 ["mine"] = _mine != None ? Name(_mine) : null, ["pending"] = _pending != None ? Name(_pending) : null,
-                ["table"] = table, ["doll"] = DollBike.Bench(),
+                ["table"] = table, ["doll"] = DollBike.Bench(), ["passenger"] = BikePassenger.Bench(), ["seated"] = PlayerSync.SeatBench(),
                 ["requests"] = _nRequests, ["grants"] = _nGrants, ["refusals"] = _nRefusals,
                 ["states"] = _nStates, ["claims"] = _nClaims,
             };

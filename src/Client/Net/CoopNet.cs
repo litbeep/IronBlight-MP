@@ -393,6 +393,7 @@ namespace IronBlightMP.Net
                 w.Put(b.Steer); w.Put(b.Speed); w.Put(b.Light);
                 w.Put((byte)((b.Pedalling ? 1 : 0) | (b.Braking ? 2 : 0)));
                 w.Put(b.Crash);
+                w.Put(b.Time);
             }
             Either(w, false); // frequent position update — unreliable
         }

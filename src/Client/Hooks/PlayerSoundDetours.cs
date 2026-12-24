@@ -44,8 +44,13 @@ namespace IronBlightMP.Hooks
 
         internal static void TryInstall()
         {
-            if (Ready || PlayerSoundSync.Disabled && !BenchOn) return;
+            if (Ready) return;
             _mainThread = Environment.CurrentManagedThreadId;   // before the first hook: the shims compare against it
+            // also without the sounds: a passenger on a bike needs it
+            if (!_fixedDone && !(PlayerSoundSync.Disabled && !BenchOn && BikePassenger.IsDisabled))
+                _fixedDone = NativeHooks.Install(typeof(PlayerMovement), "FixedUpdate", Type.EmptyTypes,
+                    Fixed, ref _origFixed, label: "PlayerMovement.FixedUpdate/0");
+            if (PlayerSoundSync.Disabled && !BenchOn) return;
             var audio = typeof(AudioManager);
             var named = new[] { typeof(string) };
             if (!_playDone && (_playDone = NativeHooks.Install(audio, "Play", named, Play, ref _origPlay, label: "AudioManager.Play/1")))
@@ -64,8 +69,6 @@ namespace IronBlightMP.Hooks
                 Footstep, ref _origStep, label: "PlayerFootstepPlayer.PlaySFX/0");
             if (!_verticalDone) _verticalDone = NativeHooks.Install(typeof(PlayerMovement), "SetVerticalSpeed", Type.EmptyTypes,
                 Vertical, ref _origVertical, label: "PlayerMovement.SetVerticalSpeed/0");
-            if (!_fixedDone) _fixedDone = NativeHooks.Install(typeof(PlayerMovement), "FixedUpdate", Type.EmptyTypes,
-                Fixed, ref _origFixed, label: "PlayerMovement.FixedUpdate/0");
             if (_playDone && _stopDone && _variedDone && _locationDone && _locationVolumeDone && _stepDone && _verticalDone
                 && _fixedDone && !_losDone) _losDone = ResolveLos();
         }
@@ -148,7 +151,10 @@ namespace IronBlightMP.Hooks
 
         private static void Footstep(IntPtr self, IntPtr mi) => RunScope(_origStep, self, mi, nameof(Footstep));
         private static void Vertical(IntPtr self, IntPtr mi) => RunScope(_origVertical, self, mi, nameof(Vertical));
-        private static void Fixed(IntPtr self, IntPtr mi) => RunScope(_origFixed, self, mi, nameof(Fixed));
+        private static void Fixed(IntPtr self, IntPtr mi)
+        {
+            if (!BikePassenger.Riding) RunScope(_origFixed, self, mi, nameof(Fixed));
+        }
 
         private static void RunScope(ScopeDel original, IntPtr self, IntPtr mi, string label)
         {

@@ -197,7 +197,7 @@ namespace IronBlightMP.Net
                     byte stance = reader.AvailableBytes >= 1 ? reader.GetByte() : (byte)0;
                     float pitch = reader.AvailableBytes >= 4 ? reader.GetFloat() : 0f;
                     Sync.BikePose? bike = null;
-                    if ((stance & Sync.PlayerSync.StanceBike) != 0 && reader.AvailableBytes >= 27)
+                    if ((stance & Sync.PlayerSync.StanceBike) != 0 && reader.AvailableBytes >= 31)
                     {
                         var b = new Sync.BikePose { Color = reader.GetByte() };
                         b.Euler = new UnityEngine.Vector3(reader.GetFloat(), reader.GetFloat(), reader.GetFloat());
@@ -208,7 +208,8 @@ namespace IronBlightMP.Net
                         b.Pedalling = (flags & 1) != 0;
                         b.Braking = (flags & 2) != 0;
                         b.Crash = reader.GetByte();
-                        if (float.IsFinite(b.Euler.x + b.Euler.y + b.Euler.z + b.Steer + b.Speed + b.Light)) bike = b;
+                        b.Time = reader.GetFloat();
+                        if (float.IsFinite(b.Euler.x + b.Euler.y + b.Euler.z + b.Steer + b.Speed + b.Light + b.Time)) bike = b;
                     }
                     Sync.PlayerSync.ApplyRemoteTransform(peerId, x, y, z, yaw, stance, pitch, bike);
                     break;
