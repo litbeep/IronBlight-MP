@@ -270,6 +270,7 @@ public class ModEntry : MelonMod
         Hooks.SaveDetours.TryInstall(); // native detours: SaveSystem.SaveGame/GetSlotPath/..., MainMenu.OnContinue (save sync)
         Hooks.MenuDetours.TryInstall(); // native detour: MainMenu.OnMainMenu (quit-to-menu -> lobby return)
         Hooks.CassetteDetours.TryInstall(); // native detour: Player.UseCassette (tape-recorder save -> host save)
+        Hooks.FullBagDetours.TryInstall();  // native detour: PlayerInventory.CanAddItem (full bag still takes an owned gun as ammo)
         Hooks.CureDetours.TryInstall();    // native detour: share live cure ownership with the ending
         Hooks.EndingDetours.TryInstall();  // native detour: MultipleEndingObjectManager.ActivateObjects (one playtime for the ending)
         Hooks.PressureDetours.TryInstall(); // native detour: PressurePuzzleLock.ResetPuzzle (the host decides)

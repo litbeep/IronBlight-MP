@@ -504,6 +504,17 @@ Consolidated 2026-12-18 from older per-subsystem notes.
   recorder -> 0/0; recorder with 0 tapes -> no save; 3 tapes -> client recorder save (stamped 2) -> reload -> 2/2 on
   both -> host recorder -> 1/1 (stamped 1); 0 errors, vanilla folder untouched.
 
+### Extra guns and a full bag (`Hooks/FullBagDetours.cs`; no wire change, kill-switch `IBMP_NO_FULLBAG_GUNS=1`, picker's side)
+- Game (v1.08), `PlayerInventory.TryAddItem`: a gun whose `itemName` is already in the bag is used up and gives `baseAmmoCount` rounds (TOZ-34 2, TT-33 9, OTs-48K 5, RMB-93 7, MP5 26, PP-91 Kedr 21, SR-3M 21,
+  OTs-20 Gnom 5), whatever was loaded in it. A gun of another name is a new gun, also with the same ammo. Bench-verified for all 8, dropped and placed.
+- But `InteractObject` asks `CanAddItem(null, 0)` first, which only counts slots: a full bag refused the extra gun. A player who drops the own gun to make room
+  gets the other one as a gun, which is probably what happened in the first Steam playtest.
+- The detour turns that no into a yes in co-op when the gun is owned, a box of its ammo is in the bag and all its rounds fit. Otherwise the no stands: `AddAmmoWithOverflow` drops what does not fit, and `AddAmmo` adds the
+  first box of a type without looking at the limit. Melee weapons are left alone.
+- Box sizes: pistol 16, shotgun 6, smg 30, rifle 8, revolver 8, assault rifle 30. Empty boxes go away, so there is never a whole box of room: an RMB-93 (7) never fits into a full bag, an MP5 only with 4 rounds or fewer in the last box.
+- A null ammo means `InteractObject`: the other two callers (`TryAddItem`, `ActionButton.PerformAction`) pass one. The item is `Interaction.interactGO`. `InteractObject` itself is not hooked, because it can throw and a
+  game exception must not cross a managed frame.
+
 ### Journal pages (`Sync/JournalSync.cs`)
 - Game (v1.08): a page is a `Readable` ScriptableObject; `InteractionObject.InteractObject` case 0xE calls
   `ReadableSwapper.AddReadable(Readable)` (no duplicate check, sets `readableIndex`, opens the journal), then tweens the
