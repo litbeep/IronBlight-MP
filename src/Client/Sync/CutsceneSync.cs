@@ -36,9 +36,9 @@ namespace IronBlightMP.Sync
 
         // Find the scene's CutsceneManager, INCLUDING inactive ones (FindObjectOfType skips those, and the
         // static .instance isn't reliably set). Skips prefab/asset instances that aren't in a loaded scene.
-        private static CutsceneManager FindManager(string name, bool wantPlaying, bool log)
+        private static CutsceneManager FindManager(string name, bool forStop, bool log)
         {
-            CutsceneManager byName = null, playing = null, active = null, inactive = null;
+            CutsceneManager byName = null, active = null, inactive = null;
             int n = 0;
             var all = UnityEngine.Resources.FindObjectsOfTypeAll<CutsceneManager>();
             if (all != null)
@@ -51,17 +51,15 @@ namespace IronBlightMP.Sync
                     if (log) MelonLogger.Msg($"[cut]   mgr '{go.name}' activeInHierarchy={go.activeInHierarchy} " +
                         $"enabled={m.enabled} playing={m.IsCutscenePlaying} idx={m.cutsceneIDX} cutscenes={m.cutscenes?.Count ?? -1}");
                     if (!string.IsNullOrEmpty(name) && go.name == name) { if (byName == null) byName = m; }
-                    if (m.IsCutscenePlaying) { if (playing == null) playing = m; }
                     if (go.activeInHierarchy && m.enabled) { if (active == null) active = m; }
                     else if (inactive == null) inactive = m;
                 }
             if (log) MelonLogger.Msg($"[cut]   {n} manager(s) in loaded scenes; instance set={(CutsceneManager.instance != null)}; " +
                 $"match '{name}'={(byName != null)}");
             if (byName != null) return byName;
-            // Name not found (old peer / renamed object): for a STOP the playing one is unambiguous; for a
-            // PLAY only fall back when the scene has a single manager — guessing replays the wrong cutscene.
-            if (wantPlaying) return playing;
-            return n == 1 ? (active ?? inactive) : null;
+            // Name not found: a STOP must not end some other cutscene that happens to play here. For a PLAY only fall
+            // back when the scene has a single manager — guessing replays the wrong cutscene.
+            return !forStop && n == 1 ? (active ?? inactive) : null;
         }
 
         // The manager we just activated to replay a teammate's cutscene: its own OnEnable/Start may call
@@ -94,7 +92,7 @@ namespace IronBlightMP.Sync
             }
             _gatherActive = false;
             _host.Remove(name);
-            var mgr = FindManager(name, wantPlaying: true, log: true);
+            var mgr = FindManager(name, forStop: true, log: true);
             if (mgr == null) { _ended[name] = UnityEngine.Time.realtimeSinceStartup; MelonLogger.Msg($"[cut]   no matching CutsceneManager '{name}' here: remembered as already ended (our copy will be skipped)"); return; }
             Suppress = true;
             try
@@ -136,7 +134,7 @@ namespace IronBlightMP.Sync
 
         private static void DoPlay(string name, int idx)
         {
-            var mgr = FindManager(name, wantPlaying: false, log: true);
+            var mgr = FindManager(name, forStop: false, log: true);
             // None at all = an interaction-spawned cutscene the peer never triggered (e.g. the car).
             // Those don't replay - known limitation.
             if (mgr == null) { MelonLogger.Msg($"[cut]   ignored: no matching CutsceneManager '{name}' in this scene"); return; }
@@ -149,6 +147,12 @@ namespace IronBlightMP.Sync
                 var go = mgr.gameObject;
                 if (!go.activeInHierarchy || !mgr.enabled)
                 {
+                    if (!MakeRoom(mgr))
+                    {
+                        MelonLogger.Msg($"[cut]   not started: '{OtherActive(mgr)?.gameObject.name}' is running here");
+                        if (_host.TryGetValue(name, out var rec)) { rec.Missed = true; rec.Handled = false; rec.SeenMgrAt = -1f; }   // client: TickCatchup starts it when there is room
+                        return;
+                    }
                     // A coroutine can't start on an inactive object: activate it, then play next frames.
                     mgr.enabled = true;
                     LogOwnerTrigger(go);
@@ -163,6 +167,112 @@ namespace IronBlightMP.Sync
             catch (System.Exception e) { MelonLogger.Warning("[cut] apply threw: " + e); }
             finally { Suppress = false; }
         }
+
+        // ---- one manager at a time ----
+        // CutsceneManager.OnEnable destroys its own object, for good, while another manager is active. The game switches
+        // the running one off first, and so must we.
+
+        private static CutsceneManager OtherActive(CutsceneManager mgr)
+        {
+            foreach (var m in UnityEngine.Resources.FindObjectsOfTypeAll<CutsceneManager>())
+            {
+                if (m == null || m.Pointer == mgr.Pointer) continue;
+                var go = m.gameObject;
+                if (go != null && go.scene.IsValid() && go.scene.isLoaded && go.activeInHierarchy) return m;
+            }
+            return null;
+        }
+
+        /// <summary>The buttons of a choice screen (the endings). Each does two things, in this order: the manager that runs
+        /// behind the screen off, the option's own one on.</summary>
+        private static List<(UnityEngine.UI.Button button, CutsceneManager behind, CutsceneManager option)> ChoiceButtons()
+        {
+            var list = new List<(UnityEngine.UI.Button, CutsceneManager, CutsceneManager)>();
+            foreach (var b in UnityEngine.Resources.FindObjectsOfTypeAll<UnityEngine.UI.Button>())
+            {
+                if (b == null || !b.gameObject.scene.IsValid() || !b.gameObject.scene.isLoaded) continue;
+                var click = b.onClick;
+                CutsceneManager behind = null, option = null;
+                for (int i = 0, n = click.GetPersistentEventCount(); i < n; i++)
+                {
+                    var target = click.GetPersistentTarget(i);
+                    var go = target != null ? target.TryCast<GameObject>() : null;
+                    var m = go != null ? go.GetComponent<CutsceneManager>() : null;
+                    if (m == null) continue;
+                    if (behind == null) behind = m; else option = m;
+                }
+                if (option != null) list.Add((b, behind, option));
+            }
+            return list;
+        }
+
+        private static CutsceneManager ChoiceBehind(CutsceneManager option)
+        {
+            foreach (var c in ChoiceButtons()) if (c.option.Pointer == option.Pointer) return c.behind;
+            return null;
+        }
+
+        private static bool HasRoom(CutsceneManager mgr, out CutsceneManager running, out bool rivalPick)
+        {
+            rivalPick = false;
+            running = OtherActive(mgr);
+            if (running == null) return true;
+            var choice = ChoiceBehind(mgr);
+            if (choice == null) return false;
+            if (choice.Pointer == running.Pointer) return true;
+            // Both players picked at almost the same time: the host's pick counts.
+            rivalPick = CoopNet.IsClient && ChoiceBehind(running)?.Pointer == choice.Pointer;
+            return rivalPick;
+        }
+
+        /// <summary>Switch off what runs here if the teammate's cutscene replaces it. False = something else runs, leave it alone.</summary>
+        private static bool MakeRoom(CutsceneManager mgr)
+        {
+            if (!HasRoom(mgr, out var running, out bool rivalPick)) return false;
+            if (running == null) return true;
+            MelonLogger.Msg($"[cut]   '{running.gameObject.name}' switched off for the teammate's pick '{mgr.gameObject.name}'" + (rivalPick ? " (both picked, the host's counts)" : ""));
+            // The screen fades for a moment. A click on it now would leave the game without a current manager while the ending
+            // plays (the newcomer destroys itself, and its OnDisable clears CutsceneManager.instance).
+            foreach (var c in ChoiceButtons()) c.button.onClick = new UnityEngine.UI.Button.ButtonClickedEvent();
+            if (rivalPick) Abandon(running, mgr);
+            running.gameObject.SetActive(false);
+            return true;
+        }
+
+        // End a cutscene without what its end does (StopCurrentCutscene would load the main menu after an ending), and take
+        // back what its first moments changed: the network delay is all the time it had.
+        private static void Abandon(CutsceneManager m, CutsceneManager next)
+        {
+            float elapsed = _curMgr == m.Pointer && _curIter != System.IntPtr.Zero && Marshal.ReadInt32(_curIter, 16) == 3 ? ReadF(_curIter, 80) : -1f;
+            var routine = m.currentRoutine;   // runs on the Player, so it outlives the manager's object
+            if (routine != null && Player.instance != null) Player.instance.StopCoroutine(routine);
+            m.currentRoutine = null;
+            m._IsCutscenePlaying_k__BackingField = false;
+            var c = CutOf(m);
+            if (c == null) return;
+            if (c.cutsceneObject != null) c.cutsceneObject.SetActive(false);
+            if (!string.IsNullOrEmpty(c.sfxName)) AudioManager.instance?.Stop(c.sfxName);
+
+            var same = new HashSet<System.IntPtr>();   // what the next one switches the same way at its start stays as it is
+            var ne = CutOf(next)?.objectEvents;
+            for (int i = 0; ne != null && i < ne.Count; i++)
+                if (ne[i].targetObject != null && ne[i].startTime <= 0f && ne[i].setActive == ne[i].targetObject.activeSelf) same.Add(ne[i].targetObject.Pointer);
+            for (int i = 0; c.objectEvents != null && i < c.objectEvents.Count; i++)
+            {
+                var e = c.objectEvents[i];
+                if (e.startTime <= elapsed && e.targetObject != null && !same.Contains(e.targetObject.Pointer)) e.targetObject.SetActive(!e.setActive);
+            }
+            bool spoke = false;
+            for (int i = 0; c.playerTalkEvents != null && i < c.playerTalkEvents.Count; i++) spoke |= c.playerTalkEvents[i].startTime <= elapsed;
+            var talk = PlayerTalk.instance;
+            if (!spoke || talk == null) return;
+            talk.StopAllCoroutines();
+            if (talk.typewriterEffect != null) talk.typewriterEffect.StopAllCoroutines();
+            if (talk.talkGUI != null) talk.talkGUI.alpha = 0f;
+        }
+
+        private static CutsceneManager.Cutscene CutOf(CutsceneManager m) =>
+            m.cutscenes != null && m.cutsceneIDX >= 0 && m.cutsceneIDX < m.cutscenes.Count ? m.cutscenes[m.cutsceneIDX] : null;
 
         // ---- gather: a story cutscene is a shared beat, so we join the player who triggered it ----
         private const float GatherMinDist = 5f;
@@ -220,6 +330,10 @@ namespace IronBlightMP.Sync
 
         public static void OnLoadStarted() { _host.Clear(); _ended.Clear(); _held.Clear(); _gatherActive = false; _pendingMgr = null; _fallbackAt = 0f; }
 
+        /// <summary>A level change starts here. "The host already finished it" is about the level we leave: the next one can have a
+        /// cutscene of the same name ("Cutscene - Intro"), and a second visit has the same ones.</summary>
+        internal static void OnLevelChange() => _ended.Clear();
+
         public static void OnLoadEnded(bool isHost)
         {
             if (_held.Count == 0) return;
@@ -260,6 +374,7 @@ namespace IronBlightMP.Sync
         private static readonly Dictionary<string, float> _ended = new Dictionary<string, float>();   // name -> when the host's STOP arrived with nothing to stop
         private const float EndedTtl = 120f;
 
+        internal static int BeatsSent;   // bench
         private static System.IntPtr _curIter, _curMgr; private static string _curName; private static int _curIdx;
         private static float _lastSeek = -99f, _lastHb = -99f, _lastAheadLog = -99f;
 
@@ -294,6 +409,8 @@ namespace IronBlightMP.Sync
             if (CatchupDisabled || CutsceneDetours.Disabled) return false;
             int state = Marshal.ReadInt32(self, 16);
             float now = UnityEngine.Time.realtimeSinceStartup;
+            // A choice screen's routine runs on behind the picked ending (in the game too): only the current manager's counts.
+            if (self != _curIter && state != 0 && CutsceneManager.instance?.Pointer != Marshal.ReadIntPtr(self, 32)) return false;
             if (self != _curIter || state == 0)   // new iterator (state 0 = first MoveNext; also covers address reuse)
             {
                 _curIter = self; _lastSeek = -99f; _lastHb = -99f;
@@ -323,7 +440,7 @@ namespace IronBlightMP.Sync
                 if (now - _lastHb >= 1f)
                 {
                     _lastHb = now;
-                    CoopNet.SendCutsceneTime(_curName, _curIdx, ReadF(self, 80), UnityEngine.Time.timeScale);
+                    BeatsSent++; CoopNet.SendCutsceneTime(_curName, _curIdx, ReadF(self, 80), UnityEngine.Time.timeScale);
                 }
                 return false;
             }
@@ -424,8 +541,9 @@ namespace IronBlightMP.Sync
                 if (SaveSync.Loading || SaveSync.LoadInFlight) continue;
                 if (!HasManagerNamed(r.Name)) continue;
                 if (r.SeenMgrAt < 0f) r.SeenMgrAt = now;
-                var mgr = FindManager(r.Name, wantPlaying: false, log: false);
+                var mgr = FindManager(r.Name, forStop: false, log: false);
                 if (mgr != null && mgr.IsCutscenePlaying) { r.Handled = true; continue; }   // own auto-start: the seek takes over
+                if (mgr != null && !HasRoom(mgr, out _, out _)) { r.SeenMgrAt = -1f; continue; }   // another cutscene runs here: after it
                 if (now - r.SeenMgrAt < 1.5f) continue;                                      // give the level's own start a chance
                 r.Handled = true;
                 MelonLogger.Msg($"[cut] replaying missed host cutscene '{r.Name}' (host is at t~{r.Elapsed + (now - r.RecvAt) * r.Rate:F1}s)");
@@ -481,7 +599,7 @@ namespace IronBlightMP.Sync
         // finish a deferred PLAY on a just-activated manager
         private static void TickPending()
         {
-            if (_pendingMgr == null) return;
+            if (_pendingMgr is null) return;   // not "== null": Unity says that of a destroyed manager too, which is reported below
             var mgr = _pendingMgr;
             try
             {

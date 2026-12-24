@@ -232,6 +232,8 @@ namespace IronBlightMP.Debugging
             ("unlocks", "unlocks  (owned attachments and cures, world copies, pending and counters)", a => CmdUnlocks()),
             ("unlockwake", "unlockwake id=<guid> on=0|1  (switch the parent of that attachment or cure off or on, as streaming does)", CmdUnlockWake),
             ("endingcures", "endingcures  (the cures the ending would read now, what the save file alone holds, and the ending objects that are on)", CmdEndingCures),
+            ("cutscenes", "cutscenes [send=<manager>] [events=1]  (send: only tell the teammate that it plays; every cutscene manager of the level, the game's current one, cameras, cursor)", CmdCutscenes),
+            ("endingui", "endingui [press=<button>]  (buttons whose click list switches a cutscene, as the ending choice does; press clicks one)", CmdEndingUi),
             ("unlockgive", "unlockgive kind=1|2 value=<int or enum name>  (grant an attachment or cure locally)", CmdUnlockGive),
             ("playtime", "playtime [v=N]  (set this player's own playtime, then the agreed ending time and the last ending pick)", CmdPlaytime),
             ("changelog", "changelog  (host: logged changes since the last save; client: last replay result)", a => IronBlightMP.Sync.ChangeLog.Bench()),

@@ -134,6 +134,7 @@ namespace IronBlightMP.Sync
             if (IsGameplayScene(scene)) PlaytimeSync.OnLevelLoadStart(scene);   // before the announcement below
             if (!IsGameplayScene(scene)) return;
             if (SaveSync.Loading) return;            // a coordinated save-load has its own protocol (LoadBegin)
+            CutsceneSync.OnLevelChange();
             if (_following) return;                  // we're the follower: don't echo the leader's load back
             float now = UnityEngine.Time.realtimeSinceStartup;
             if (scene == _lastAnnounced && now - _lastAnnouncedAt < 3f) return; // OnLoadLevel → LoadSceneAsync dedupe

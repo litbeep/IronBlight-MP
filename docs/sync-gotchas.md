@@ -534,7 +534,7 @@ Consolidated 2026-12-18 from older per-subsystem notes.
 - The live playtime is sent every 5 s and corrects the client (also read by the end-of-game achievement check, 7200 s), but only while its saves go to the co-op folder.
 - The host's own pick stays the original game's, except that the ~1 s it spends loading does not count. That includes its bug on a fresh Continue in the Epilogue (`game-bugs.md`, 3). Both players then see the same ending.
 - Bench: `playtime [v=N]`, `endingcures`. Verified 2026-12-22 on two local instances: host-led and client-led change on both sides of a cut-off, rejoin with a restarted client, reload in the Epilogue (also across a cut-off), 3 s of delay, switch off (endings differ).
-  Not tested: Steam, 3+ players, the ending played through.
+  Not tested: Steam, 3+ players. The choice and the end of an ending: "Scenes & cutscenes", "One manager at a time".
 
 ### Random loot zones (`Sync/LootZoneSync.cs`, `LootZoneRoll` = 68, `LootZoneState` = 69; key /35, kill-switch `IBMP_NO_LOOTZONE_SYNC=1`, set it on both sides)
 - Decision (2026-12-22): each `ItemSpawnTrigger` fires once per campaign for both players together, remembered through saves, reloads and level changes. Both see the same items; whoever grabs one takes it.
@@ -785,6 +785,20 @@ at their doll. Kill-switch `IBMP_NO_INVENTORY_SYNC=1`.
   `TriggerObjectActivator` (`objectsToActivate`; flags `triggerOnce`, `destroyOnExit`, `isDestroyObjectsTrigger`) whose
   own logic removes it when the player is not in/near its volume. `DoPlay` logs the owner trigger's flags before
   activating (`[cut]   diag:`) and the deferred-play tick logs when the manager was destroyed. Read those on a repro.
+- **One manager at a time.** `CutsceneManager.Awake`/`OnEnable` DESTROY their own object, for good, while another manager is `instance`; `OnDisable` clears `instance`, also when a destroyed newcomer leaves.
+  The game always switches the running one off first. `DoPlay` did not: after an ending choice the teammate's ending destroyed itself, the click on the same option then switched the picture off and had nothing to start (frozen game,
+  first Steam playtest). `MakeRoom` now decides before an inactive manager is activated; probably also the real reason for the vanished "Enter Car 1" above (not checked).
+  - Ending choice: the buttons' own click lists name both managers, in this order: the one behind the screen ('Cutscene - Dazed Wife Loop') off, the option on. `ChoiceButtons` reads them, so no names are in the code.
+  - The first pick counts for both. Two picks within the latency: the host's. The client's own ending is taken back (`Abandon`), never stopped: `StopCurrentCutscene` would load the main menu.
+    What its first frame did is undone too (one curtain, a spoken line). Afterwards the buttons are dead: a click during the fade would clear `instance` under the running ending.
+  - Something else runs: the teammate's cutscene is not started. A client gets it from `TickCatchup` when there is room and the host is still in it; a host skips it.
+  - A STOP ends only the manager it names. It used to fall back to whatever was playing.
+  - The loop's routine runs on `Player` and goes on behind the ending, in the game too. `OnMoveNext` ignores routines whose manager is not `instance`; else two routines alternate and the 1 Hz heartbeat goes out every frame.
+  - "The host already finished it" (`_ended`) is dropped at a level change: a STOP that came just after our own natural end made the next level's cutscene of the same name be skipped for 120 s.
+  - An ending loads the level "MainMenu" on both; they stay linked in the lobby.
+  - Sign of a cleared `instance` in Unity's log: `BeltUI.HandleWallPushback` throws every frame (it only pauses while `instance` plays, and there is no main camera in a cutscene).
+  - Bench: `cutscenes [events=1] [send=<manager>]`, `endingui [press=<button>]`. The choice needs a player really standing in the room: `tp at=187.86,24.88,-208.29`. Verified 2026-12-24 on two local instances: either side first,
+    both at once with different picks and 150 ms delay, a late click, a late PLAY of the loop, an ending to its end. Not tested: Steam, 3+ players (a client's PLAY is not passed on to other clients).
 - **Level-intro deferral:** during a coordinated load (`SaveSync.LoadInFlight`) `PlayDetour` holds `PlayCutscene` back
   (skips the original, no broadcast; log `[cut] deferred '<name>' until load release`). At release the HOST plays held
   cutscenes through the hooked entry (-> broadcast); the CLIENT drops its held copy when the host's PLAY arrives (normal
