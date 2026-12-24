@@ -20,7 +20,7 @@ namespace IronBlightMP.Sync
             int on = 0;
             foreach (var zone in zones)
                 if (zone != null && zone.gameObject.activeSelf) on++;
-            if (on > 0 && afterLoad && SaveSystem.IsThereSave())
+            if (on > 0 && afterLoad)
                 MelonLogger.Warning($"[lootzone] the game left {on} zone(s) on after loading a save: its bug may be fixed, see docs/game-bugs.md");
 
             int repaired = 0;

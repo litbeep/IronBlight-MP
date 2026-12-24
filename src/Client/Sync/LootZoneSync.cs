@@ -62,7 +62,7 @@ namespace IronBlightMP.Sync
         private static readonly Dictionary<string, Fired> _fired = new Dictionary<string, Fired>();
         private static readonly Dictionary<string, ItemSpawnTrigger> _zones = new Dictionary<string, ItemSpawnTrigger>();
         private static readonly HashSet<string> _taken = new HashSet<string>();
-        private static bool _restored, _ready, _firstRefresh;
+        private static bool _restored, _ready, _firstRefresh, _fromSave;
         private static float _sceneAt;
         private static Player _benchPlayer;
         private static float _realHealth;
@@ -98,7 +98,9 @@ namespace IronBlightMP.Sync
 
         internal static void OnWorldRestored()
         {
-            if (!IsDisabled && CoopNet.IsRunning) _restored = true;
+            if (IsDisabled || !CoopNet.IsRunning) return;
+            _restored = true;
+            _fromSave = SaveSystem.IsThereSave();   // none in a New Campaign; the round's own save comes later
         }
 
         internal static void Tick()
@@ -135,7 +137,7 @@ namespace IronBlightMP.Sync
 
         private static void Refresh()
         {
-            int repaired = LootZoneRepair.Run(new List<ItemSpawnTrigger>(_zones.Values), z => _used.Contains(KeyOf(z)), _firstRefresh);   // see docs/game-bugs.md
+            int repaired = LootZoneRepair.Run(new List<ItemSpawnTrigger>(_zones.Values), z => _used.Contains(KeyOf(z)), _firstRefresh && _fromSave);   // see docs/game-bugs.md
             _firstRefresh = false;
             int used = 0;
             foreach (var kv in _zones)

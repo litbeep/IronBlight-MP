@@ -5,7 +5,7 @@ namespace IronBlightMP.Net
     {
         /// <summary>Connection key — clients must present this to be accepted (also a coarse
         /// version gate: bump it on breaking protocol changes so mismatched builds bounce).</summary>
-        public const string Key = "ironblight-mp/49";
+        public const string Key = "ironblight-mp/50";
 
         /// <summary>Default listen/connect port for direct LiteNetLib connections.</summary>
         public const int DefaultPort = 47600;
@@ -46,7 +46,7 @@ namespace IronBlightMP.Net
         FlashlightState = 25,   // either → other: flashlight on/off + beam intensity (flicker) (on, intensity, sourceKey)
         SaveBlobBegin = 26,     // host → client: start of a chunked host-save transfer (id, packed bytes, sha256, scene, unpacked bytes)
         SaveBlobChunk = 27,     // host → client: one chunk of the packed (Deflate) save (id, index, bytes)
-        LoadBegin = 28,         // host → client: coordinated load starting (loadId, sha256, scene, catchUp, worldId)
+        LoadBegin = 28,         // host → client: coordinated load starting (loadId, sha256, scene, catchUp, worldId, newCampaign: its id, "" = load the save)
         LoadRequest = 29,       // client → host: "load / pull me in" (reason 0 = catch-up, 1 = reload)
         LoadReady = 30,         // client → host: scene initialised after a coordinated load (loadId)
         LoadRelease = 31,       // host → client: both ready, unfreeze (loadId)

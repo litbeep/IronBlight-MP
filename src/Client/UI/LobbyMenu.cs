@@ -208,8 +208,6 @@ namespace IronBlightMP.UI
             HookVanillaExit(MenuClone.Find(ModifiersPath)?.Find("Exit"));
             HookDifficultyButtons(ng);
             _pickedMode = -1;
-            if (CoopNet.HasPeer)
-                SaveSync.HostPullPeerWhenInGame();
         }
 
         private static void ClickContinueLatest()

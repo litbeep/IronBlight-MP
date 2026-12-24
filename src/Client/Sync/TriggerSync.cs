@@ -139,6 +139,7 @@ namespace IronBlightMP.Sync
             if (AvatarUtil.IsRemoteAvatarPart(other.transform)) return false;
             var player = Player.instance;
             if (player == null || !other.transform.IsChildOf(player.transform)) return true;
+            if (SaveSync.HoldsLevelStart) { HoldEnter(t, other); return false; }
             // During a coordinated load the save restore still puts the world back, which would undo it here but not there.
             if (!InLocalScene(t) || SceneSync.LoadingLocally || SaveSync.LoadInFlight || !other.CompareTag("Player")) return true;
 
@@ -164,6 +165,34 @@ namespace IronBlightMP.Sync
             for (int i = 0; i < shared.Length; i++)
                 if (events[i] != null && !Withheld(t, events[i])) t.StartCoroutine(t.HandleEvent(events[i]));
             return false;
+        }
+
+        // ---- the start of a New Campaign ----
+
+        // The trigger a level starts in (Chapter 1: the radio talk that ends in the intro cutscene) runs on real time. While this machine
+        // still loads or waits for the teammate, entering it is only remembered.
+        private static readonly List<(NPCEventTrigger Trigger, Collider Other)> _held = new List<(NPCEventTrigger, Collider)>();
+
+        private static void HoldEnter(NPCEventTrigger t, Collider other)
+        {
+            foreach (var h in _held)
+                if (h.Trigger == t && h.Other == other) return;
+            _held.Add((t, other));
+            MelonLogger.Msg($"[trigger] {t.name}: entered during the start of the campaign, runs when both players are in");
+        }
+
+        internal static void ForgetHeld() => _held.Clear();
+
+        internal static void FireHeld()
+        {
+            if (_held.Count == 0) return;
+            var held = _held.ToArray();
+            _held.Clear();
+            foreach (var h in held)
+            {
+                try { if (h.Trigger != null && h.Other != null && h.Trigger.isActiveAndEnabled) h.Trigger.OnTriggerEnter(h.Other); }
+                catch (Exception e) { MelonLogger.Warning("[trigger] held enter threw: " + e.Message); }
+            }
         }
 
         // Both walked in together and the teammate's packet came first: our talk lines, look and input stop still belong to us.

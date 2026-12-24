@@ -21,6 +21,7 @@ using IronBlightMP.Net;
 //   * coordinated load       - LoadBegin / LoadReady / LoadRelease barrier with a shared fade + input freeze
 //   * join                   - on connect the host pushes its save and pulls the client into its world
 //   * both-down              - HOST decides: reload (coordinated) or GameOver in Iron Man
+//   * new campaign           - a load round without a save: both machines run the game's own New Game at the same time
 //   * campaign identity      - each New Campaign gets an id stamped into the host's saves; a client only reuses its own
 //                              player profiles from the SAME campaign, and live sync pauses while the peers differ
 // Every step logs with a [save-sync] prefix. Kill-switch: IBMP_NO_SAVE_SYNC=1.
@@ -58,6 +59,7 @@ namespace IronBlightMP.Sync
         private const int ChunkSize = 32 * 1024;
         private const float LoadTimeout = 45f;     // overall per-round safety net
         private const float SceneTimeout = 180f;   // client: limit for its own scene load (the host stops waiting earlier)
+        private const float NewGameTimeout = 120f; // round of a New Campaign: often the first level load of the run, 45-65 s on a slow PC
         private const float SettleSeconds = 1f;    // after scene init, before saying Ready
         private const float RestoreSeconds = 1f;   // game time from the save restore to the objects it switches on (SaveSystem.DelayedSetActive)
         private const float RestoreWait = 10f;     // game time after scene init: no restore seen, go on without it
@@ -69,6 +71,7 @@ namespace IronBlightMP.Sync
 
         // ================= the game's own restore =================
         private static int _restoredPlayer; private static float _restoredAt, _sceneUpAt;   // game time, like the game's own waits
+        private static float _sceneInitAt;   // the same moment as _sceneUpAt, in real time
 
         /// <summary>End of SaveSystem.LoadGame (InventoryRestoreHook).</summary>
         internal static void OnWorldRestored(Player player)
@@ -118,6 +121,9 @@ namespace IronBlightMP.Sync
 
         /// <summary>A client profile capture (SaveGame + copy) is in flight.</summary>
         public static bool CaptureBusy => _capStage != 0;
+
+        /// <summary>This machine starts a New Campaign and is still loading or waits for the teammate.</summary>
+        internal static bool HoldsLevelStart => _localLoading && (CoopNet.IsHost ? _hActive && _hNewGame : _cStage != CStage.Idle && _cNewCampaign != null);
 
         /// <summary>A coordinated load is between LoadBegin and release on THIS machine (scene may still be loading
         /// or waiting for the teammate). The cutscene detour holds level intros back meanwhile.</summary>
@@ -526,7 +532,7 @@ namespace IronBlightMP.Sync
             ForgetWorldIfMidLoad("net stopped", false);   // before _cStage / _cContinued are reset
             try { StampPendingSave(); }   // stopped or quit right after a save, before HostTick stamped it
             catch (Exception e) { Warn("stamping the last save threw: " + e.Message); }
-            _hActive = false; _joinPending = false; _pullAfterNewGame = false; _mirrorPending = false;
+            _hActive = false; _joinPending = false; _mirrorPending = false;
             _cStage = CStage.Idle; _capStage = 0; _capWantSha = null; _swallowed = false; _deferred = false;
             _cNext = null; _cLate = false; _hLate = false;
             if (CoopNet.IsHost) _hWorldId = null;
@@ -635,6 +641,7 @@ namespace IronBlightMP.Sync
             Log($"new campaign {CShort(_hostCampaign)} ({_hostCampaign}): old mirror state dropped, the next save carries the id");
             SendCampaign();
             WatchMatch();
+            if (CoopNet.HasPeer && _remoteCampaign != "*") HostBeginNewGame();   // "*": the teammate runs without save sync and would never answer
         }
 
         /// <summary>New Campaign: the old map fog goes. The game deletes it in the real save folder, not in ours.</summary>
@@ -807,7 +814,7 @@ namespace IronBlightMP.Sync
             else if (src == "autosave")
             {
                 _trimAt = LastSaveAt;   // changes before that SaveGame are in the blob
-                if (!_hLate && !(_hActive && _hCatchUp && !_hClientReady)) TrimLog();
+                if (!_hLate && !(_hActive && (_hCatchUp || _hNewGame) && !_hClientReady)) TrimLog();
             }
             string h = Sha(data);
             if (h == _hostHash) return false;
@@ -870,7 +877,7 @@ namespace IronBlightMP.Sync
         private static bool _hCatchUp;   // the open round is a catch-up (rejoin): replay the change log after LoadReady
         private static bool _hLate;      // released on timeout while the client was still loading: its LoadReady is still due
         private static string _hRoundScene;   // the level the host stood in (catch-up) or loaded (reload) for this round; null once it loaded another
-        private static bool _pullAfterNewGame;   // lobby New Campaign: JoinTick must not drop the pull while still at the menu
+        private static bool _hNewGame;   // the open round is a New Campaign: nobody loads a save
         private static bool _joinPending, _joinSavedOnce; private static float _joinSince, _pulledAt = -999f;
 
         /// <summary>MainMenu.OnContinue detour. Returns false to swallow the call (client in co-op).</summary>
@@ -917,7 +924,7 @@ namespace IronBlightMP.Sync
             SendCampaign();
             WatchMatch();
             bool peer = CoopNet.HasPeer;
-            _hId++; _hSince = Now; _hActive = true; _hLocalLoading = true; _hAwaitScene = true; _hSceneAt = 0f; _hCatchUp = false;
+            _hId++; _hSince = Now; _hActive = true; _hLocalLoading = true; _hAwaitScene = true; _hSceneAt = 0f; _hCatchUp = false; _hNewGame = false;
             _hReloadId = _hId;
             _hLate = false; _hRoundScene = _hostScene;
             _hHostReady = false; _hExpectClient = peer; _hClientReady = !peer;
@@ -934,13 +941,33 @@ namespace IronBlightMP.Sync
             _frozen = true;
         }
 
+        /// <summary>New Campaign with a teammate: a load round without a save. Both machines run the game's New Game now, so the level is
+        /// fresh on both, as after a level change, and the round holds both until the slower one is there.</summary>
+        private static void HostBeginNewGame()
+        {
+            var menu = MainMenu.instance;
+            if (menu == null) return;
+            string scene = menu.isStartFromCH1 ? "Dormitory" : menu.isPlaytestCity ? "Prasnova" : "Tutorial";   // as OnNewGame picks it
+            _hId++; _hSince = Now; _hActive = true; _hLocalLoading = true; _hAwaitScene = true; _hSceneAt = 0f; _hCatchUp = false; _hNewGame = true;
+            _hReloadId = _hId;
+            _hLate = false; _hRoundScene = scene;
+            _hHostReady = false; _hExpectClient = true; _hClientReady = false;
+            _joinPending = false; _pulledAt = Now;
+            CutsceneSync.OnLoadStarted();
+            BeginLocalLoading();
+            try { KeyItemSync.OnLoadStarted(catchUp: false); } catch (Exception e) { Warn("keypool load start threw: " + e.Message); }
+            Log($"host LoadBegin #{_hId}: new campaign {CShort(_hostCampaign)} in '{scene}'");
+            SendLoadBegin(_hId, "", scene, false, _hostCampaign);
+            _frozen = true;
+        }
+
         private static void HostStartCatchUp()
         {
             if (_hostBlob == null) return;
             TrimLog();
             _pulledAt = Now;
             _hWorldId ??= Guid.NewGuid().ToString("N");
-            _hId++; _hSince = Now; _hActive = true; _hLocalLoading = false; _hAwaitScene = false; _hCatchUp = true;
+            _hId++; _hSince = Now; _hActive = true; _hLocalLoading = false; _hAwaitScene = false; _hCatchUp = true; _hNewGame = false;
             UnlockSync.OnLoadStarted(reloadsWorld: false);
             _hHostReady = true; _hExpectClient = true; _hClientReady = false;
             _hLate = false; _hRoundScene = SceneSync.LocalScene;
@@ -959,13 +986,6 @@ namespace IronBlightMP.Sync
             Log("client joined - will push the host save once the host is in a game");
         }
 
-        /// <summary>Host started a New Campaign from the lobby with a peer connected: save once in game and pull peer.</summary>
-        public static void HostPullPeerWhenInGame()
-        {
-            _joinPending = true; _joinSince = Now; _joinSavedOnce = false; _pullAfterNewGame = true;
-            Log("host starting new campaign with peer — will pull peer once in game");
-        }
-
         private static void JoinTick()
         {
             if (!CoopNet.HasPeer) return;
@@ -975,8 +995,6 @@ namespace IronBlightMP.Sync
             if (string.IsNullOrEmpty(ls)) { if (Now - _joinSince > 90f) _joinPending = false; return; }
             if (ls == "MainMenu")
             {
-                if (_pullAfterNewGame && Now - _joinSince < 300f) return;   // New Campaign from the lobby: wait for gameplay
-                _pullAfterNewGame = false;
                 Log("host is at the main menu - the client will be pulled in when the host loads a game");
                 _joinPending = false; return;
             }
@@ -984,13 +1002,14 @@ namespace IronBlightMP.Sync
             if (_mirrorPending) return;
             if ((_hostBlob == null || _hostScene != ls) && !_joinSavedOnce)
             {
+                if (!WorldUp(_sceneInitAt)) return;   // the game restores the newest save 0.5 s after the scene: one made before that is loaded over the half-built level
                 _joinSavedOnce = true;
                 Log($"host world is '{ls}' but last save is '{_hostScene}' - taking a fresh SaveGame(false) first");
                 if (SaveDetours.CallSaveGame(false)) return;
             }
             if (_hostBlob == null) { Log("no host save available - client keeps its own world"); _joinPending = false; return; }
             if (_hostScene != ls) Warn($"scene mismatch (host '{ls}', save '{_hostScene}') - pushing the save anyway");
-            _joinPending = false; _joinSavedOnce = false; _pullAfterNewGame = false;
+            _joinPending = false; _joinSavedOnce = false;
             HostStartCatchUp();
         }
 
@@ -1136,16 +1155,18 @@ namespace IronBlightMP.Sync
         private static int _cId, _cOldId; private static string _cHash, _cScene; private static float _cBlobSince, _cSceneAt;
         private static float _cWaited;   // time of this stage that really ticked
         private static bool _cLate;      // the host stopped waiting for this round
-        private static (int Id, string Hash, string Scene, bool CatchUp, string World, bool Late)? _cNext;   // arrived during a scene load
+        private static (int Id, string Hash, string Scene, bool CatchUp, string World, string NewCampaign, bool Late)? _cNext;   // arrived during a scene load
         private static string _cWorld; private static bool _cCatchUp;   // the host's world id / kind of this round
+        private static string _cNewCampaign;   // this round starts that campaign with the game's New Game; null = it loads a save
         private static bool _cCapStarted, _cAwaitScene; private static float _cCapWaitSince;
         private static bool _swallowed; private static float _swallowAt;
         private static bool _deferred; private static float _deferAt;
 
-        public static void OnLoadBegin(int id, string hash, string scene, bool catchUp, string world)
+        /// <param name="newCampaign">Not empty: no save to load, start this campaign.</param>
+        public static void OnLoadBegin(int id, string hash, string scene, bool catchUp, string world, string newCampaign)
         {
             if (Disabled || !CoopNet.IsClient) return;
-            Log($"LoadBegin #{id}: scene='{scene}' sha={hash.Substring(0, Math.Min(12, hash.Length))} catchUp={catchUp}");
+            Log($"LoadBegin #{id}: scene='{scene}' sha={hash.Substring(0, Math.Min(12, hash.Length))} catchUp={catchUp}{(newCampaign.Length > 0 ? " new campaign " + CShort(newCampaign) : "")}");
             _swallowed = false;
             if (!_handshaken || !_redirectOk)
             {
@@ -1155,7 +1176,7 @@ namespace IronBlightMP.Sync
             }
             if (_cStage == CStage.WaitScene)
             {   // the running load must commit first: its scene would otherwise be taken for this round's
-                _cNext = (id, hash, scene, catchUp, world, false);
+                _cNext = (id, hash, scene, catchUp, world, newCampaign, false);
                 Log($"round #{id} waits until the scene load of #{_cId} is done");
                 return;
             }
@@ -1164,10 +1185,11 @@ namespace IronBlightMP.Sync
             DropSync.DropStaged();
             _cOldId = WorldRound;
             _cWorld = world; _cCatchUp = catchUp;
-            _cId = id; _cHash = hash; _cScene = scene; _cStage = CStage.Capture; _cCapStarted = false;
+            _cNewCampaign = newCampaign.Length > 0 ? newCampaign : null;
+            _cId = id; _cHash = _cNewCampaign == null ? hash : null; _cScene = scene; _cStage = CStage.Capture; _cCapStarted = false;
             _cAwaitScene = false; _cSceneAt = 0f; _cCapWaitSince = 0f; _cContinued = false;
-            _cCampaign = _blobCamp.TryGetValue(hash, out var lc) ? lc : null;
-            Log($"round #{id}: blob campaign {CShort(_cCampaign)}, we stand in {CShort(_clientCampaign)}");
+            _cCampaign = _cNewCampaign ?? (_blobCamp.TryGetValue(hash, out var lc) ? lc : null);
+            Log($"round #{id}: campaign {CShort(_cCampaign)}, we stand in {CShort(_clientCampaign)}");
             CutsceneSync.OnLoadStarted();
             ChangeLog.DropPendingReplay();
             BeginLocalLoading();
@@ -1180,7 +1202,7 @@ namespace IronBlightMP.Sync
             if (_cNext is not { } next) return;
             _cNext = null;
             _cStage = CStage.WaitRelease;   // that load is over: do not hold this one back again
-            OnLoadBegin(next.Id, next.Hash, next.Scene, next.CatchUp, next.World);
+            OnLoadBegin(next.Id, next.Hash, next.Scene, next.CatchUp, next.World, next.NewCampaign);
             if (_cId != next.Id) { _cStage = CStage.Idle; EndLoading("next round not started"); return; }
             _cLate = next.Late;
         }
@@ -1260,7 +1282,7 @@ namespace IronBlightMP.Sync
             }
             if (_cStage == CStage.Idle) return;
             _cWaited += Mathf.Min(Time.unscaledDeltaTime, 1f);   // a stalled main thread does not use up the limit
-            if (_cWaited > (_cStage == CStage.WaitScene ? SceneTimeout : LoadTimeout)) { Warn("client load timed out"); ClientAbort("timeout", true); return; }
+            if (_cWaited > (_cStage == CStage.WaitScene ? SceneTimeout : _cNewCampaign != null ? NewGameTimeout : LoadTimeout)) { Warn("client load timed out"); ClientAbort("timeout", true); return; }
 
             switch (_cStage)
             {
@@ -1268,6 +1290,7 @@ namespace IronBlightMP.Sync
                     // Profile tied to THIS host save. Never re-capture "now" when an earlier one exists: the client
                     // has walked/cutscened since the host saved, and that spot is NOT what the save restores.
                     if (_capStage != 0) return;                       // a blob-time capture is in flight: let it finish
+                    if (_cNewCampaign != null) { ClientStartNewGame(); break; }
                     if (_cCampaign == null && _blobCamp.TryGetValue(_cHash, out var cc)) _cCampaign = cc;
                     if (HasProfile(_cHash)) { _cStage = CStage.WaitBlob; _cBlobSince = Now; break; }
                     if (_capWantSha == _cHash && _blobs.ContainsKey(_cHash) && CaptureCampaignOk(_cHash))
@@ -1319,6 +1342,27 @@ namespace IronBlightMP.Sync
             }
         }
 
+        /// <summary>The host started a New Campaign: the same start here. OnNewGame deletes the save staged for the old campaign.</summary>
+        private static void ClientStartNewGame()
+        {
+            bool fail = DebugFailStage; DebugFailStage = false;
+            var menu = MainMenu.instance;
+            if (fail || menu == null) { ClientAbort("could not start the new campaign", true); return; }
+            try
+            {
+                SwapCampaignFog(_cNewCampaign);
+                DifficultySync.EnsureFiles();
+                SaveSystem.totalPlayTimeSeconds = 0f;   // as OnNewGame does on the host
+                menu.isStartFromCH1 = _cScene == "Dormitory";
+                menu.isPlaytestCity = _cScene == "Prasnova";
+                _cStage = CStage.WaitScene; _cAwaitScene = true; _cSceneAt = 0f; _cWaited = 0f;
+                _frozen = true; _cContinued = true;
+                Log($"starting campaign {CShort(_cNewCampaign)} in '{_cScene}'");
+                menu.OnNewGame();
+            }
+            catch (Exception e) { Warn("New Game threw: " + e); ClientAbort("New Game failed", true); }
+        }
+
         /// <summary>A load abandoned after OnContinue ran but before the scene was committed (WaitScene): the world may be
         /// half-loaded, so which campaign we are in is unknown until the next good load. Past that (WaitRelease) the committed identity stays.</summary>
         private static void ForgetWorldIfMidLoad(string why, bool notify = true)
@@ -1350,7 +1394,7 @@ namespace IronBlightMP.Sync
         public static void OnSceneInitialized(string scene)
         {
             if (Disabled) return;
-            _sceneUpAt = Time.time;
+            _sceneUpAt = Time.time; _sceneInitAt = Now;
             // Level restores read the inventory from MainMenu.slotToLoad; -1 = the latest save (OnContinue(true) sets it
             // too). Left at 0 every level change would restore the stale slot 0.
             try { if (CoopNet.IsRunning && MainMenu.instance != null) MainMenu.instance.slotToLoad = -1; }
@@ -1783,12 +1827,12 @@ namespace IronBlightMP.Sync
         }
 
         // ================= packets out =================
-        private static void SendLoadBegin(int id, string hash, string scene, bool catchUp)
+        private static void SendLoadBegin(int id, string hash, string scene, bool catchUp, string newCampaign = "")
         {
             DifficultySync.HostSend();
             if (!catchUp) PlaytimeSync.ForgetEnding(); // the host's own load start, right after this, sets and sends the new one
             PlaytimeSync.HostSend();
-            var w = new NetDataWriter(); w.Put((byte)PacketType.LoadBegin); w.Put(id); w.Put(hash); w.Put(scene); w.Put(catchUp); w.Put(_hWorldId ?? "");
+            var w = new NetDataWriter(); w.Put((byte)PacketType.LoadBegin); w.Put(id); w.Put(hash); w.Put(scene); w.Put(catchUp); w.Put(_hWorldId ?? ""); w.Put(newCampaign);
             CoopNet.SendReliable(w);
         }
         private static void SendLoadRequest(byte reason)
@@ -1814,6 +1858,7 @@ namespace IronBlightMP.Sync
         {
             _localLoading = true;
             _overlay = 1f;
+            TriggerSync.ForgetHeld();
             UnlockSync.OnLoadStarted(reloadsWorld: true);
         }
 
@@ -1821,6 +1866,7 @@ namespace IronBlightMP.Sync
         {
             bool was = _localLoading;
             _localLoading = false; _frozen = false;
+            HoldTime();
             Unfreeze();
             if (!was) return;
             Log($"load finished ({why}) - unfrozen, fading in");
@@ -1828,8 +1874,23 @@ namespace IronBlightMP.Sync
             SceneSync.Recheck();
             if (CoopNet.IsClient && _clientCampaign != null && !HasCampaignProfile(_clientCampaign)) _capAt = Now + 3f;   // only to create this campaign's first profile
             CutsceneSync.OnLoadEnded(CoopNet.IsHost);   // play the level intro(s) held back during the load
+            TriggerSync.FireHeld();
             if (CoopNet.IsHost) KeyItemSync.OnHostLoadEnded();
         }
+
+        /// <summary>Our own part of the open round is done, the teammate's is not.</summary>
+        private static bool SelfReady => CoopNet.IsHost ? _hHostReady : _cStage == CStage.WaitRelease;
+
+        /// <summary>A New Campaign, this machine ready, the teammate still loading: game time stands still. The level's first moments
+        /// (the prologue types its location text, enemies walk) would otherwise run behind the black screen. What runs on real time: TriggerSync.HoldEnter.</summary>
+        private static void HoldTime()
+        {
+            bool hold = HoldsLevelStart && SelfReady;
+            if (hold) { if (Time.timeScale != 0f) Time.timeScale = 0f; }
+            else if (_timeHeld) Time.timeScale = 1f;
+            _timeHeld = hold;
+        }
+        private static bool _timeHeld;
 
         private static void ApplyFreeze()
         {
@@ -1866,7 +1927,7 @@ namespace IronBlightMP.Sync
                 {
                     var st = new GUIStyle { alignment = TextAnchor.LowerCenter, fontSize = 14 };
                     st.normal.textColor = new Color(0.65f, 0.65f, 0.65f, 1f);
-                    GUI.Label(new UnityEngine.Rect(0, Screen.height - 60, Screen.width, 40), "Waiting for your teammate...", st);
+                    GUI.Label(new UnityEngine.Rect(0, Screen.height - 60, Screen.width, 40), SelfReady ? "Waiting for your teammate..." : "Loading...", st);
                 }
             }
             if (_gameOverText != null)
@@ -1944,6 +2005,7 @@ namespace IronBlightMP.Sync
 
             if (CoopNet.IsHost) HostTick();
             else if (CoopNet.IsClient) ClientTick();
+            HoldTime();
         }
 
         private static bool IsFreshSave(string path) =>
@@ -2009,13 +2071,20 @@ namespace IronBlightMP.Sync
             SelfTestTick();
             if (_hActive)
             {
-                if (_hAwaitScene && WorldUp(_hSceneAt))
+                if (_hExpectClient && !_hClientReady && !CoopNet.HasPeer)
+                {
+                    _hExpectClient = false;
+                    Log($"the client of round #{_hId} is gone - not waiting for it");
+                    HostTryRelease();
+                }
+                if (_hActive && _hAwaitScene && WorldUp(_hSceneAt))
                 {
                     _hAwaitScene = false; _hHostReady = true;
                     Log($"host ready for round #{_hId}");
+                    if (_hNewGame) SaveDetours.CallSaveGame(false);   // the first reload or rejoin needs one, and nobody has moved yet
                     HostTryRelease();
                 }
-                if (_hActive && now - _hSince > LoadTimeout) HostRelease("timeout");
+                if (_hActive && now - _hSince > (_hNewGame ? NewGameTimeout : LoadTimeout)) HostRelease("timeout");
             }
         }
 

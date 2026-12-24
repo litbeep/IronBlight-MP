@@ -988,8 +988,18 @@ at their doll. Kill-switch `IBMP_NO_INVENTORY_SYNC=1`.
   - **Bench 2026-12-21.** Legacy save -> New Campaign: the client started clean, and a journal page it owned was not
     pushed. A restart + Continue read the id back. A same-campaign reload with no profile for its sha fell back to that
     campaign's profile even with a newer legacy profile on disk.
-  - **Observation.** The first host save taken right after a New Campaign (Tutorial) disappeared from the slot folder
-    shortly after (the prologue seems to delete it); later saves persist.
+  - **The prologue has no saves of its own.** `SaveSystem.LoadGame` starts with `DeleteSave()` when the scene is "Tutorial", so every load of it starts from the beginning. Saves made later in it persist until the next load.
+
+- **A New Campaign is a load round without a save (key /50).** The `MainMenu.OnNewGame` prefix opens the round and sends `LoadBegin` with the new campaign id instead of a save hash. The client sets `isStartFromCH1` /
+  `isPlaytestCity` from the scene name and runs the game's own `OnNewGame()`, so both load the fresh level at the same time, as after a level change. Tests: `python .review/nc-test.py <case...>`.
+  - It used to be a catch-up: the host loaded, saved and played on, and the client left the lobby only then. It missed the start of the prologue (live 2026-12-23: 45-60 s).
+  - **Never save right after a scene comes up.** `SaveSystem.LoadGame` runs 0.5 s later on EVERY level start. Without a save it only calls `NPCManager.SpawnNPCS`; with one it restores it. The old early save was loaded
+    over the half-built level: in Chapter 1 the host lost 11 of 21 living enemies, the client had them all. Wait for `WorldUp` (the round's own save, `JoinTick`).
+  - **The opening must not run behind the black screen**, neither while the teammate loads nor during the own first load, where installing the hooks stalls for 15-45 s after `Player.Start`. Three holds until the release:
+    level cutscenes (`CutsceneSync.TryHold`); game time once this machine is ready (`HoldTime`, `Time.timeScale` 0: the prologue's typed location text, enemies); and entering an `NPCEventTrigger`
+    (`TriggerSync.HoldEnter`), because its entries wait on REAL time. Chapter 1 starts inside "First Talk": 28 s of radio talk, then it switches the intro cutscene on.
+  - The round lasts up to 120 s instead of 45 s: it is often the first level load of the run. Any round ends at once when the client is gone.
+  - The host saves when its world is up, before the release: the first reload or rejoin has a save, and the client captures its first profile from it.
 
 - **A client that loads longer than the round (no wire change).** The host stops waiting after 45 s (`LoadTimeout`) and plays on: a hung client
   must never hold it. That `LoadRelease` does NOT end the client's load. It used to, and then nobody committed the scene once it was up:

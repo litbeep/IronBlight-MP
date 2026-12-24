@@ -121,6 +121,8 @@ This is the highest-leverage seam and the game already has a persistence model f
   `OnContinue`. After scene init + 1 s each side sends `LoadReady`; the host sends `LoadRelease` when both are
   ready (45 s timeout releases anyway). A client-side `OnContinue` is swallowed and becomes a `LoadRequest`
   (reason 0 catch-up, 1 reload). `SceneSync` does not follow during a round.
+- **New Campaign.** The same round without a save: `LoadBegin` carries the new campaign id, the client runs the game's own `OnNewGame` at the
+  same time as the host, and whoever is ready first waits with the level's opening held back (120 s limit).
 - **Join.** On handshake the host pushes its latest save (taking a fresh `SaveGame(false)` first if its world scene
   differs from the last save) and a catch-up `LoadBegin`; the host itself does not reload.
 - **Both down.** Only the host decides: normal = coordinated reload; Iron Man = `GameOver` packet, no reload (the

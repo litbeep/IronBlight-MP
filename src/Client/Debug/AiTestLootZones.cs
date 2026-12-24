@@ -122,7 +122,6 @@ namespace IronBlightMP.Debugging
         private static Dictionary<string, object> CmdNewCampaign(Args args)
         {
             var menu = MainMenu.instance ?? throw new InvalidOperationException("no MainMenu");
-            SaveSync.HostPullPeerWhenInGame();
             menu.OnNewGame();
             return new Dictionary<string, object> { ["called"] = true };
         }

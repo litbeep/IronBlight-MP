@@ -594,8 +594,8 @@ namespace IronBlightMP.Net
                 }
                 case PacketType.LoadBegin:
                 {
-                    int id = reader.GetInt(); string hash = reader.GetString(); string scene = reader.GetString(); bool catchUp = reader.GetBool(); string world = reader.GetString();
-                    if (!isHost) Sync.SaveSync.OnLoadBegin(id, hash, scene, catchUp, world);
+                    int id = reader.GetInt(); string hash = reader.GetString(); string scene = reader.GetString(); bool catchUp = reader.GetBool(); string world = reader.GetString(); string newCampaign = reader.GetString();
+                    if (!isHost) Sync.SaveSync.OnLoadBegin(id, hash, scene, catchUp, world, newCampaign);
                     break;
                 }
                 case PacketType.LoadRequest:
