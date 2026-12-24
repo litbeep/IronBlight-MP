@@ -288,6 +288,7 @@ public class ModEntry : MelonMod
         Sync.BreakableSync.Tick();
         Sync.ElevatorSync.Tick();         // elevator moves, state sync, exit rule
         Sync.JournalSync.Tick();          // journal pages -> shared + notice
+        Sync.MapSync.Tick();              // explored map -> shared
         Sync.UnlockSync.Tick();           // shared weapon attachments and cures
         Sync.LootZoneSync.Tick();
         Sync.DropSync.Tick();

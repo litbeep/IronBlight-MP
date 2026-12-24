@@ -838,6 +838,13 @@ namespace IronBlightMP.Net
             else _host?.SendTo(peerId, w, DeliveryMethod.ReliableOrdered);
         }
 
+        /// <summary>Explored map: to one client (peerId >= 0, host only), else to the other side, skipping exceptPeerId on a relay.</summary>
+        internal static void SendMap(NetDataWriter w, int peerId, int exceptPeerId = -1)
+        {
+            if (!_running) return;
+            if (peerId >= 0) SendToPeer(peerId, w); else Deliver(w, true, exceptPeerId);
+        }
+
         /// <summary>Host: broadcast a pre-built KeyPoolState packet to all clients.</summary>
         public static void SendKeyPoolState(NetDataWriter w)
         {

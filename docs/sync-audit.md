@@ -50,7 +50,7 @@ Same evidence labels as above.
 12. **FIXED in /46** (sync-gotchas "The teammate's sounds"). **The teammate is silent apart from gunshots, bullet impacts and the bicycle** - code. No footsteps, landing, reload, melee swing, kick, healing, coughing or hurt sounds.
 13. **FIXED in /46** (same section). **Kicks and healing are not shown on the teammate** - code. The body model has a Kick layer, but no packet carries the kick. Damage and stagger of a kick do reach the host.
 
-Decide: the explored map (`FogOfWarManager`) is each player's own. Checked in /45: the stand-in does rustle the bushes (`MultiTagSFXTrigger`) on the other machine, with sound.
+**Shared since /48** (sync-gotchas "Explored map"): the explored map (`FogOfWarManager`) was each player's own. Checked in /45: the stand-in does rustle the bushes (`MultiTagSFXTrigger`) on the other machine, with sound.
 
 ## Decide, then maybe sync
 - **FIXED in /40** (sync-gotchas "Playtime and the ending"). **Endings** - bench. The cures are shared since /33, but the playtime that also picks the ending was each player's own: different endings near a cut-off, and always

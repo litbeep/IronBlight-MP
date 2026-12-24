@@ -478,6 +478,17 @@ Consolidated 2026-12-18 from older per-subsystem notes.
   pickup caught up on reconnect, duplicate copy skipped. Not tested: real E press, opening the journal on the receiver,
   Steam, 3+ peers.
 
+### Explored map (`Sync/MapSync.cs`, `Hooks/MapFogHook.cs`, `MapReveal` = 81; key /48, kill-switch `IBMP_NO_MAP_SYNC=1`, set it on both sides)
+- Game (v1.08): `FogOfWarManager` (one per level) holds `FogArea`s, one per floor or zone (17 in Prasnova, 2 in Dormitory, none in Tutorial). `FogArea.pixels` is 512x512 bytes, only 0 or 255, and the game only adds.
+  `Update` reveals around the player in the areas whose `visibilityTarget` is on. `areaId` is the same on every machine.
+- We send newly explored CELLS (runs, every 0.5 s), not positions: the mask is per floor, so revealing around the stand-in would hit the wrong one. `RevealAt` and `SetRevealRadius` take value types: never call them.
+- `FogOfWarManager.Load` runs in the frame of the save restore and OVERWRITES the cells from `FOW<scene>`. Its prefix marks the moment; nothing is sent or accepted before the next frame.
+- After every load, link-up or campaign change each side sends HELLO ("send me yours") and all it has. The result is the union of both. A receiver that is loading or in another level drops the packets; its own HELLO brings everything later. No queues.
+- `LoadExploredData(area.pixels)` copies the array onto itself and uploads the texture: that is how received cells get into the picture.
+- The game saves the union in each player's own `FOW<scene>`, so it stays after the session. Objective and item icons are not part of the fog and are not sent.
+- Bench: `mapfog`; the map opens with `key name=M`. `newcampaign` from inside a level keeps the old map of that level (the game saves once more after the delete); from the menu, the only way for a player, it is fresh.
+  Tests: `python .review/map-test.py join live save reload rejoin level new logs`, `menunew` on a fresh pair, control `off` with `bench-up-nomap.ps1`. Not tested: Steam, 3+ players.
+
 ### Attachments and cures (`Sync/UnlockSync.cs`, `UnlockPickup` = 66, `UnlockSet` = 67; key /33, kill-switch `IBMP_NO_UNLOCK_SYNC=1`)
 - Decision (2026-12-22): one pickup gives it to BOTH players and the world copy goes for both. Active attachments stay each player's own choice. Backpack upgrades stay one each.
 - Game: `Player.attachments` is filled inline in `InteractObject` (nothing to hook), `obtainedCures` by `ObtainCureItem` (value param: never call it; add to the list + `ActivateCureItems()`). Neither shrinks in play. A load

@@ -39,7 +39,8 @@ namespace IronBlightMP.Net
             || t == PacketType.ElevatorRequest || t == PacketType.ElevatorState
             || t == PacketType.LootZoneRoll || t == PacketType.LootZoneState
             || t == PacketType.KillZone || t == PacketType.ItemDrop
-            || t == PacketType.BikeRequest || t == PacketType.BikeState;
+            || t == PacketType.BikeRequest || t == PacketType.BikeState
+            || t == PacketType.MapReveal;
 
         private static void Dispatch(PacketType type, int peerId, bool isHost, NetDataReader reader,
                                      Action<NetDataWriter, bool> reply, Action<string> log)
@@ -633,6 +634,7 @@ namespace IronBlightMP.Net
                 case PacketType.EnemyGroups: Sync.EnemyGroupSync.OnPacket(reader, peerId, isHost); break;
                 case PacketType.Noise: if (isHost) Sync.NoiseSync.OnPacket(reader); break;
                 case PacketType.PlayerSound: Sync.PlayerSoundSync.OnPacket(reader, peerId, isHost); break;
+                case PacketType.MapReveal: Sync.MapSync.OnPacket(reader, peerId, isHost); break;
                 case PacketType.LoadDeny:
                 {
                     string why = reader.GetString();

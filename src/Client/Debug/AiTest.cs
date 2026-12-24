@@ -201,6 +201,7 @@ namespace IronBlightMP.Debugging
             ("keystate", "keystate  (PuzzleKeyHandler: currentLock, currentKeyType, isPreventUse, key usage table)", CmdKeyState),
             ("usekey", "usekey type=<KeyType int>  (sets currentKeyType, calls PuzzleKeyHandler.TryUnlockForward)", CmdUseKey),
             ("journal", "journal  (owned journal pages, index, open state, pending)", a => IronBlightMP.Sync.JournalSync.BenchJournal()),
+            ("mapfog", "mapfog  (MapSync counters and the explored map areas)", a => IronBlightMP.Sync.MapSync.Bench()),
             ("doors", "doors [name=<part>]  (every door, sleeping ones too: awake, started, open, locked, yaw)", CmdDoors),
             ("doorlocks", "doorlocks  (every PuzzleLock, sleeping ones too: unlocked, its door, what onUnlock calls)", CmdDoorLocks),
             ("areawake", "areawake key=<key from doors or doorlocks> on=0|1  (switch the area around it off or on, as streaming does)", CmdAreaWake),
