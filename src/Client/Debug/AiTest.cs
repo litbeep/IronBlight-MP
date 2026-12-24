@@ -246,7 +246,8 @@ namespace IronBlightMP.Debugging
             ("lockcheck", "lockcheck [id=<guid>]  (the 'X has the Y' notice the aimed object, or that guid, would show; nothing is pushed)", CmdLockCheck),
             ("bag", "bag [max=N]  (backpack items and slot limit; max= changes the limit, a full bag refuses pickups)", CmdBag),
             ("track", "track id=<guid> [seconds=2] | get=1  (sample that object every frame: active, pos, scale, renderer centre, camera)", CmdTrack),
-            ("take", "take id=<guid>  (InteractionObject.InteractObject natively on that object: the game's own pickup/use path)", CmdTake),
+            ("take", "take id=<guid, or the name of an object without one>  (InteractionObject.InteractObject natively on that object: the game's own pickup/use path)", CmdTake),
+            ("dormgate", "dormgate open=0|1  (this player's own flag that the Dormitory gate switch was used; the car asks for it, see state.dormGate)", a => { Player.instance.isDormGateOpen = a.Float("open", 1) != 0; return new Dictionary<string, object> { ["open"] = Player.instance.isDormGateOpen }; }),
             ("keypool", "keypool [give=kind:value] [remove=kind:value]  (kind 1 door key | 2 tool | 3 cassette; changes the local owned set as if the game did it, then lists it)", CmdKeyPool),
             ("interact", "interact [id=<guid>]  (Interaction.Interact(); reports what it was aiming at, id= aims at that object first. Real input: demo step=t@use)", CmdInteract),
             ("crouch", "crouch on=0|1", CmdCrouch),
@@ -780,7 +781,7 @@ namespace IronBlightMP.Debugging
                 ["pitch"] = camT != null ? F(SignedPitch(camT)) : null, ["camPos"] = camT != null ? V(camT.position) : null,
                 ["health"] = p != null ? F(p.health) : null, ["isCrouch"] = pm != null && pm.isCrouch,
                 ["isDead"] = p != null && p.IsDead, ["isDowned"] = DownedState.IsDowned,
-                ["remoteDowned"] = ReviveSystem.RemoteDowned, ["god"] = DebugMenu.GodMode,
+                ["remoteDowned"] = ReviveSystem.RemoteDowned, ["god"] = DebugMenu.GodMode, ["dormGate"] = p != null && p.isDormGateOpen,
                 ["canMove"] = pm != null && pm.canMove,
                 ["sickness"] = p != null ? F(p.currentSicknessPercent) : null, ["sicknessMode"] = p != null && p.isSicknessMode,
                 ["bitRoutine"] = p != null && p.getDamagedRoutine != null,
@@ -1256,6 +1257,8 @@ namespace IronBlightMP.Debugging
                     ["target"] = io.targetObject != null ? io.targetObject.name : null, ["targetPos"] = io.targetObject != null ? V(io.targetObject.position) : null,
                     ["unlocks"] = io.doorToUnlock != null ? io.doorToUnlock.name : null,
                     ["pressed"] = io.isButtonActivated,
+                    ["turnsOff"] = io.deactivateObject != null ? $"{io.deactivateObject.name}={io.deactivateObject.activeSelf}" : null,
+                    ["turnsOn"] = io.activateObject != null ? $"{io.activateObject.name}={io.activateObject.activeSelf}" : null,
                 }));
             }
             rows.Sort((a, c) => a.d.CompareTo(c.d));
@@ -1268,7 +1271,7 @@ namespace IronBlightMP.Debugging
         {
             var all = UnityEngine.Object.FindObjectsOfType<InteractionObject>(true);
             for (int i = 0; i < all.Length; i++)
-                if (all[i] != null && Sync.LootSync.GuidOf(all[i].gameObject) == guid) return all[i];
+                if (all[i] != null && (Sync.LootSync.GuidOf(all[i].gameObject) ?? all[i].name) == guid) return all[i];
             throw new ArgumentException($"no InteractionObject with guid '{guid}'");
         }
 

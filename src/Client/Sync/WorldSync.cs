@@ -751,8 +751,8 @@ namespace IronBlightMP.Sync
                                             break;
                     case Kind.Pump:         io.ActivatePump(); break;
                     case Kind.Seal:         io.SetTargetAsTransform(); break;
-                    case Kind.Button:       io.PressButton(true); break;
-                    case Kind.ButtonSet:    SetUsedButton(io, state); break;
+                    case Kind.Button:       ShareButtonUse(io); io.PressButton(true); break;
+                    case Kind.ButtonSet:    ShareButtonUse(io); SetUsedButton(io, state); break;
                 }
                 MelonLogger.Msg($"[world] applied remote {kind} on {guid} (state={state})");
             }
@@ -761,6 +761,21 @@ namespace IronBlightMP.Sync
                 MelonLogger.Warning($"[world] apply {kind} on {guid} threw: {e.Message}");
             }
             finally { Suppress = wasSuppressedBeforeApply; }
+        }
+
+        // PressButton only moves the button and its gate. The rest of a press is done by InteractObject, for the player who
+        // pressed: one object off (the map objective "Open The Gate"), one on, and the flag Player.CheckLevelLeave asks for
+        // before the Dormitory car leaves. The game finds that switch by its name, too.
+        private static void ShareButtonUse(InteractionObject io)
+        {
+            var off = io.deactivateObject;
+            if (off != null) off.SetActive(false);
+            var on = io.activateObject;
+            if (on != null) on.SetActive(true);
+            if (io.name != "Dorm Gate Switch") return;
+            var player = Player.instance;
+            if (player != null) player.isDormGateOpen = true;
+            else MelonLogger.Warning("[world] gate switch: no player to remember the open gate");
         }
 
         private static void SetUsedButton(InteractionObject io, int state)

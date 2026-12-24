@@ -272,6 +272,13 @@ Consolidated 2026-12-18 from older per-subsystem notes.
   is moving) but not that flag, so a rejoined client could move the gate a second time on its side only. `HandlePressButton` remembers where each used button's gate ends (`_gateEnds`); the replay sends it as
   `Kind.ButtonSet` (float bits: end point measured along the move direction), and the client stops a running gate tween, sets the flag and the position. Replay only: refused live in `PacketRouter`.
   Only one such button exists: Dormitory 10f2cdfa. The host loading a save loses the flag too, on both players alike, as in the vanilla game.
+- **`PressButton` is not the whole press.** `InteractObject` does the rest before it, for the presser only: `deactivateObject` off, `activateObject` on, and for the object named "Dorm Gate Switch"
+  `Player.isDormGateOpen = true`. `ShareButtonUse` does all of it on the other side, for a live press and in the `ButtonSet` replay. The flag is in the save (a world key), so the host needs it after a client's press too.
+  - `Player.CheckLevelLeave` (the car out of the Dormitory) wants the flag AND the Car Battery from the player who uses the car. The battery has one owner, so before this fix nobody could leave when one player
+    pressed the switch and the other one held the battery (first Steam playtest). Now the holder of the battery can always leave; the other one still hears that a battery is missing, as with every single-owner item.
+  - **37 other objects use the same two fields and are still handled for the picker only** (`gatecar-test.py census` lists them). Dormitory: both Car Batteries (map objective "Find A Battery" off), the Double-Barrel pair.
+    Prasnova: 5 pickups switch an ambush on (both Circuit Boards, Crowbar, Blowtorch, Workshop Alley Key), 7 "One Way Unlock" swap a plank, and pairs of attachments and of the Workshop Alley Key Clue, where taking one removes its twin.
+  - Bench: `objs` shows `turnsOff` / `turnsOn`, `state` shows `dormGate`, `dormgate open=0` clears it, `take id=Reno.013` uses the car.
 - **Identity**: gates, barricades, elevator doors have no `ObjectStateSave`, and many buttons share a PARENT's guid.
   `KeyOf(io)` uses the guid only if that `ObjectStateSave` maps back to this object, else a path key
   `p:scene|name#k/...` (k = ordinal among same-name siblings, inactive included). `FindIo` resolves either form.
