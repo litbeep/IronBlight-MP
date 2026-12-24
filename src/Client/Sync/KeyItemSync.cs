@@ -593,10 +593,16 @@ namespace IronBlightMP.Sync
             return true;
         }
 
-        private static void RefreshTools(PuzzleKeyHandler handler)
+        /// <summary>The owned tools changed. The tool page fills itself when it opens, so only an open one is redrawn. Never
+        /// PuzzleKeyHandler.SetKeyStates: that is "take the selected tool in hand" and toggles the inventory.</summary>
+        private static void RefreshTools()
         {
-            try { handler.SetKeyStates(); }
-            catch (Exception e) { MelonLogger.Warning("[keypool] SetKeyStates threw: " + e.Message); }
+            try
+            {
+                var ui = InventoryUI.instance;
+                if (ui != null && ui.isBackpackToggled && ui.isPuzzleMode) ui.ResetSlots();
+            }
+            catch (Exception e) { MelonLogger.Warning("[keypool] tool page refresh threw: " + e.Message); }
         }
 
         private static void RefreshCassettes(Player player)
@@ -694,7 +700,7 @@ namespace IronBlightMP.Sync
             }
             if (changed)
             {
-                if (toolsChanged) RefreshTools(handler);
+                if (toolsChanged) RefreshTools();
                 if (cassettesChanged) RefreshCassettes(player);
                 _owned = Snapshot(player, handler);   // don't echo what the clients just told us
             }
@@ -801,7 +807,7 @@ namespace IronBlightMP.Sync
                 MelonLogger.Msg($"[keypool] reconcile {(add ? "+" : "-")}{n} {HumanizeKey(key.Item1, key.Item2)}");
                 if (add) added.Add(key);
             }
-            if (toolsChanged) RefreshTools(handler);
+            if (toolsChanged) RefreshTools();
             if (cassettesChanged) RefreshCassettes(player);
             _owned = Snapshot(player, handler);   // baseline now includes pool changes: no echo
             if (added.Count > 0) NoticeShared(added);
@@ -1015,7 +1021,7 @@ namespace IronBlightMP.Sync
                 if (hostChanged)
                 {
                     if (keysChanged) RefreshKeys(player);
-                    if (toolsChanged) RefreshTools(handler);
+                    if (toolsChanged) RefreshTools();
                     _owned = Snapshot(player, handler);
                 }
                 _holdersDirty = true;
@@ -1179,7 +1185,7 @@ namespace IronBlightMP.Sync
             }
             _drops.Clear();
             if (keysChanged) RefreshKeys(player);
-            if (toolsChanged) RefreshTools(handler);
+            if (toolsChanged) RefreshTools();
             _owned = Snapshot(player, handler);
             _holdingsDirty = true;
         }
@@ -1308,7 +1314,7 @@ namespace IronBlightMP.Sync
                     throw new ArgumentException("expected kind:value (kind 1 door key | 2 tool, value a defined enum value | 3 cassette tape, value 0): " + spec);
                 if (ApplyOne(player, handler, kind, value, add))
                 {
-                    if (kind == 2) RefreshTools(handler);
+                    if (kind == 2) RefreshTools();
                     else if (kind == KindCassette) RefreshCassettes(player);
                 }
             }

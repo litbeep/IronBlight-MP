@@ -84,6 +84,8 @@ namespace IronBlightMP.Net
         public static void StartHost()
         {
             EnsureCallbackRegistered();
+            RaiseSendBuffer();
+            _backlog.Clear();
             _isHost = true;
             _connectedClients.Clear();
             _activeConn = default; _activeHandle = 0; _activeSteamId = 0; _kickConn = 0; _kickPending = false; _statusEvents.Clear();
@@ -99,6 +101,8 @@ namespace IronBlightMP.Net
         public static void Connect(ulong hostSteamId)
         {
             EnsureCallbackRegistered();
+            RaiseSendBuffer();
+            _backlog.Clear();
             _isHost = false;
             ClientLost = false;
 
@@ -154,6 +158,7 @@ namespace IronBlightMP.Net
                         MelonLogger.Msg($"[steam] connection {cid} dropped — pruning");
                         try { SteamNetworkingSockets.Internal.CloseConnection(c, 0, "dropped", false); } catch { }
                         _connectedClients.RemoveAt(i);
+                        _backlog.Remove(cid);
                         if (cid == _activeHandle) { _activeHandle = 0; _activeConn = default; _activeSteamId = 0; DropPeerZeroState("prune"); }
                     }
                 }
@@ -167,9 +172,12 @@ namespace IronBlightMP.Net
                     ClientConnectionLost();
                 }
             }
+            if (!_running) return;
+            if (_isHost) foreach (var c in _connectedClients) FlushBacklog(c);
+            else FlushBacklog(_clientConn);
         }
 
-        private static void RemoveConn(uint handle) => _connectedClients.RemoveAll(x => (uint)x == handle);
+        private static void RemoveConn(uint handle) { _connectedClients.RemoveAll(x => (uint)x == handle); _backlog.Remove(handle); }
 
         private static void DropPeerZeroState(string reason)
         {
@@ -379,7 +387,35 @@ namespace IronBlightMP.Net
             }
         }
 
+        // Steam refuses a message (LimitExceeded) while more than its send buffer, 512 KB by default, waits to go out.
+        // A long campaign's save is bigger than that. Refused reliable messages wait here and go out first, in order.
+        private const int SendBufferBytes = 4 * 1024 * 1024;
+        private static readonly Dictionary<uint, Queue<byte[]>> _backlog = new Dictionary<uint, Queue<byte[]>>();
+        private static readonly HashSet<Result> _sendErrors = new HashSet<Result>();
+
+        private static void RaiseSendBuffer()
+        {
+            try
+            {
+                bool ok = SteamNetworkingUtils.Internal.SetGlobalConfigValueInt32(NetConfig.SendBufferSize, SendBufferBytes);
+                MelonLogger.Msg($"[steam] send buffer {SendBufferBytes / 1024} KB (ok={ok})");
+            }
+            catch (Exception e) { MelonLogger.Warning("[steam] send buffer: " + e.Message); }
+        }
+
         private static void Send(Connection connection, byte[] data, bool reliable)
+        {
+            if (!reliable) { TrySend(connection, data, false); return; }
+            uint id = connection;
+            if (_backlog.TryGetValue(id, out var waiting) && waiting.Count > 0) { waiting.Enqueue(data); return; }
+            if (TrySend(connection, data, true)) return;
+            if (waiting == null) _backlog[id] = waiting = new Queue<byte[]>();
+            waiting.Enqueue(data);
+            MelonLogger.Msg($"[steam] send buffer full (conn={id}): reliable messages wait");
+        }
+
+        /// <summary>False only when Steam's buffer is full: the message was not taken and has to be sent again.</summary>
+        private static bool TrySend(Connection connection, byte[] data, bool reliable)
         {
             try
             {
@@ -387,12 +423,29 @@ namespace IronBlightMP.Net
                 // This creates a single Il2Cpp object allocation per send instead of requiring 
                 // manual P/Invoke pinning (SendMessageToConnection). Fine for our packet frequency.
                 var arr = new Il2CppStructArray<byte>(data);
-                connection.SendMessage(arr, reliable ? SendType.Reliable : SendType.Unreliable, 0);
+                Result result = connection.SendMessage(arr, reliable ? SendType.Reliable : SendType.Unreliable, 0);
+                if (result == Result.LimitExceeded) return false;
+                if (reliable && result != Result.OK && _sendErrors.Add(result))
+                    MelonLogger.Warning($"[steam] a reliable message was not sent: {result}");
             }
             catch (Exception e)
             {
                 MelonLogger.Warning("[steam] send: " + e.Message);
             }
+            return true;
+        }
+
+        private static void FlushBacklog(Connection connection)
+        {
+            uint id = connection;
+            if (!_backlog.TryGetValue(id, out var waiting) || waiting.Count == 0) return;
+            while (waiting.Count > 0)
+            {
+                if (!TrySend(connection, waiting.Peek(), true)) return;
+                waiting.Dequeue();
+            }
+            _backlog.Remove(id);
+            MelonLogger.Msg($"[steam] send buffer drained (conn={id})");
         }
 
         /// <summary>Client: the host connection ended (or never came up) since the last Connect().</summary>

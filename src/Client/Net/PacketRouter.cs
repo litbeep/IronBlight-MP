@@ -582,8 +582,8 @@ namespace IronBlightMP.Net
                 }
                 case PacketType.SaveBlobBegin:
                 {
-                    int id = reader.GetInt(); int total = reader.GetInt(); string hash = reader.GetString(); string scene = reader.GetString();
-                    if (!isHost) Sync.SaveSync.OnBlobBegin(id, total, hash, scene);
+                    int id = reader.GetInt(); int total = reader.GetInt(); string hash = reader.GetString(); string scene = reader.GetString(); int size = reader.GetInt();
+                    if (!isHost) Sync.SaveSync.OnBlobBegin(id, total, hash, scene, size);
                     break;
                 }
                 case PacketType.SaveBlobChunk:

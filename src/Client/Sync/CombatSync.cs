@@ -29,16 +29,17 @@ namespace IronBlightMP.Sync
         // Detecting "a shot actually discharged" used to be a Postfix reading shotCount after
         // TryShoot. Postfix trampolines AV on Iron Blight 1.01, so instead we POLL shotCount from
         // ModEntry.OnUpdate: when it advances, a round fired. (Rapid fire in a single frame collapses
-        // to one broadcast — acceptable.)
-        private static int _lastShotCount = -1;
+        // to one broadcast — acceptable.) Every gun has its own GunHandler with its own count, so a weapon
+        // swap changes the number without a shot: the count is only compared within the same gun.
+        private static int _lastShotCount = -1, _lastShotGun;
 
         public static void LocalShotTick()
         {
             var gun = GunHandler.instance;
             if (gun == null) { _lastShotCount = -1; return; }
 
-            int sc = gun.shotCount;
-            if (_lastShotCount < 0) { _lastShotCount = sc; return; } // first observation — no shot yet
+            int sc = gun.shotCount, id = gun.GetInstanceID();
+            if (_lastShotCount < 0 || id != _lastShotGun) { _lastShotCount = sc; _lastShotGun = id; return; } // first look at this gun — no shot yet
             if (sc == _lastShotCount) return;                        // no new shot this frame
             _lastShotCount = sc;
 

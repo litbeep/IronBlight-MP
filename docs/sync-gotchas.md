@@ -88,6 +88,8 @@ Consolidated 2026-12-18 from older per-subsystem notes.
     prune or replace (negative-receive prune is the fallback) and the first client is still admitted (fail open).
     Undecoded events log a `NOT decoded (raw: …)` warning: if that shows on a live run, the offsets are wrong.
     Layout is unverified until a two-account test (ConnectP2P to your own SteamID returns handle 0, no callback).
+- **Steam's send buffer is 512 KB by default and its send rate about 250 KB/s.** A message that does not fit is refused with `LimitExceeded` and is gone unless it is sent again: `SteamTransport.Send` raises the buffer to 4 MB
+  and keeps refused reliable messages in a queue, in order. Never ignore the result of `SendMessage`.
 - **>2 players:** avatars/names are keyed by transport `peerId`, not a global id; `PlayerTransform` isn't
   relayed to third parties. Promote the handshake's `myId` to a host-assigned global id once, shared.
   `EjectionSync`'s `sourceKey` is already forward-compatible.
@@ -402,7 +404,8 @@ Consolidated 2026-12-18 from older per-subsystem notes.
     through to the door check. Local player lacks it and a teammate holds it -> "<name> has the <item>" (only for the
     player at the lock, 4 s throttle per object).
   - Door keys only show in the backpack after `Player.SetKeys()` (`keyList*Backpack` objects; inventory open also calls it);
-    call it after any door-key change we apply. Tools: `SetKeyStates()`.
+    call it after any door-key change we apply. Tools: nothing while the inventory is closed (the tool page fills itself when it opens); an open tool page needs
+    `InventoryUI.ResetSlots()`. **Never `PuzzleKeyHandler.SetKeyStates()`**: the game uses it only for "take this tool in hand", and it ends in `ToggleInventory`, so it opened the teammate's inventory (or closed an open one).
   - Bench: `keyholders`, `lockcheck id=<InteractionObject or PuzzleLock guid>`, `keyvis [refresh=1]`, `keypool give=k:v`.
 - Reusable tools (kind 2) and tapes (kind 3) keep the shared pool: the HOST's own counts are the pool (persist in its save). Client changes go
   client -> host as `KeyPoolDelta(token, seq, kind, value, delta)`; the host applies them and broadcasts `KeyPoolState`
@@ -812,6 +815,8 @@ at their doll. Kill-switch `IBMP_NO_INVENTORY_SYNC=1`.
 ## Combat, decals & ejection — `Sync/CombatSync.cs`, `Sync/DecalSync.cs`, `Sync/EjectionSync.cs`
 
 - Only sync a shot when a round actually discharges.
+- **`GunHandler.shotCount` belongs to one gun.** Every gun has its own `GunHandler`, and `GunHandler.instance` moves to the drawn one, so polling the count across a swap looked like a shot (flash, sound and
+  a friendly-fire ray). Compare it only for the same instance id.
 - Friendly fire: `DamageableObject.TakeDamage` on a doll (native-pointer registry) → blood FX locally,
   `PlayerDamage` to the victim, suppress vanilla NPC destruction.
 - `GunHandler.SpawnWallBloodDecal` is **never called on NPC hits** — broadcast blood from CombatSync's shot
@@ -930,6 +935,8 @@ at their doll. Kill-switch `IBMP_NO_INVENTORY_SYNC=1`.
   join pushes; `GetLatestValidSavePath()` is empty after the first load until the next `SaveGame`.
 - `SaveGame(false)` works with Cassette + Iron Man on (trigger saves are the skipped ones); the file appears ~0.3 s later and
   `isSaving` is false by then. The latest slot rotates (`saveindex.json` nextSlotIndex), so always ask the game for the path.
+- **The save goes over the wire packed (Deflate, key /49).** It grows to 4-5 MB late in a campaign, and all reliable messages share one ordered stream, so an unpacked one held up doors, pickups and spawns for up to 18 s
+  (measured live). Packed it is about a twelfth. The hash is still that of the unpacked file.
 - Save JSON is pretty-printed; re-serialising with `System.Text.Json` (`JsonNode`) drops the indentation (109 KB -> 53 KB) and the game
   still loads it. .NET 6 has no `JsonNode.DeepClone`: re-parse `ToJsonString()`. Write the merged save as the ONLY slot
   (`savegame_0.json` + `{"nextSlotIndex":1}`) so any "latest slot" rule finds it.

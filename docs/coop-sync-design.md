@@ -113,7 +113,7 @@ This is the highest-leverage seam and the game already has a persistence model f
   `IBMP_Coop\<hostKey>\` (`steam_<id>` / `lan_<addr>_<port>`), via native detours on `GetSlotPath`/`ResolveSavePath`/
   `get_saveIndexPath`. The client never writes the player's real slots; modifiers/gameMode/tutorial files stay shared.
 - **Host mirroring.** Detour on `SaveGame(bool)` -> once the file is written, read it and send
-  `SaveBlobBegin{id,total,sha256,scene}` + 32 KB `SaveBlobChunk`s (reliable; same path on LiteNetLib and Steam).
+  `SaveBlobBegin{id,packed size,sha256,scene,size}` + 32 KB `SaveBlobChunk`s of the Deflate-packed file (reliable; same path on LiteNetLib and Steam).
   The client reassembles and verifies the hash.
 - **Coordinated load.** Detour on `MainMenu.OnContinue`: the host sends `LoadBegin{id,sha,scene,catchUp}` (blob first
   if it changed), fades + freezes, runs the original. The client builds the merged save (host JSON + own player keys;

@@ -5,7 +5,7 @@ namespace IronBlightMP.Net
     {
         /// <summary>Connection key — clients must present this to be accepted (also a coarse
         /// version gate: bump it on breaking protocol changes so mismatched builds bounce).</summary>
-        public const string Key = "ironblight-mp/48";
+        public const string Key = "ironblight-mp/49";
 
         /// <summary>Default listen/connect port for direct LiteNetLib connections.</summary>
         public const int DefaultPort = 47600;
@@ -44,8 +44,8 @@ namespace IronBlightMP.Net
         CasingEjection = 23,    // either → other: weapon casing ejected (casingType, pos, rot, vel, angVel)
         MagazineEjection = 24,  // either → other: weapon magazine dropped (isExtended, pos, rot, vel)
         FlashlightState = 25,   // either → other: flashlight on/off + beam intensity (flicker) (on, intensity, sourceKey)
-        SaveBlobBegin = 26,     // host → client: start of a chunked host-save transfer (id, totalBytes, sha256, scene)
-        SaveBlobChunk = 27,     // host → client: one chunk of the save (id, index, bytes)
+        SaveBlobBegin = 26,     // host → client: start of a chunked host-save transfer (id, packed bytes, sha256, scene, unpacked bytes)
+        SaveBlobChunk = 27,     // host → client: one chunk of the packed (Deflate) save (id, index, bytes)
         LoadBegin = 28,         // host → client: coordinated load starting (loadId, sha256, scene, catchUp, worldId)
         LoadRequest = 29,       // client → host: "load / pull me in" (reason 0 = catch-up, 1 = reload)
         LoadReady = 30,         // client → host: scene initialised after a coordinated load (loadId)

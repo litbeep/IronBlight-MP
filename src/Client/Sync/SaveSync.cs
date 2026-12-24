@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text.Json.Nodes;
@@ -661,7 +662,7 @@ namespace IronBlightMP.Sync
         /// <summary>The mirrored save is no longer the world we will play.</summary>
         private static void ForgetMirror()
         {
-            _hostBlob = null; _hostHash = null; _hostScene = null; _lastSentHash = null; _mirrorPending = false;
+            _hostBlob = null; _hostHash = null; _hostScene = null; _lastSentHash = null; _packed = null; _packedHash = null; _mirrorPending = false;
         }
 
         /// <summary>Host: a SaveGame just ran (detour) - mirror the finished file once the game is done writing.</summary>
@@ -821,19 +822,45 @@ namespace IronBlightMP.Sync
             if (!force && _lastSentHash == _hostHash) return;
             _lastSentHash = _hostHash;
             int id = ++_xferId;
-            int total = _hostBlob.Length;
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            if (_packedHash != _hostHash) { _packed = Pack(_hostBlob); _packedHash = _hostHash; }
+            int total = _packed.Length;
             int chunks = (total + ChunkSize - 1) / ChunkSize;
             var w = new NetDataWriter();
-            w.Put((byte)PacketType.SaveBlobBegin); w.Put(id); w.Put(total); w.Put(_hostHash); w.Put(_hostScene ?? "");
+            w.Put((byte)PacketType.SaveBlobBegin); w.Put(id); w.Put(total); w.Put(_hostHash); w.Put(_hostScene ?? ""); w.Put(_hostBlob.Length);
             CoopNet.SendReliable(w);
             for (int i = 0; i < chunks; i++)
             {
                 int off = i * ChunkSize, len = Math.Min(ChunkSize, total - off);
                 var c = new NetDataWriter();
-                c.Put((byte)PacketType.SaveBlobChunk); c.Put(id); c.Put(i); var slice = new byte[len]; Buffer.BlockCopy(_hostBlob, off, slice, 0, len); c.PutBytesWithLength(slice);
+                c.Put((byte)PacketType.SaveBlobChunk); c.Put(id); c.Put(i); var slice = new byte[len]; Buffer.BlockCopy(_packed, off, slice, 0, len); c.PutBytesWithLength(slice);
                 CoopNet.SendReliable(c);
             }
-            Log($"sent save blob #{id}: {total} B in {chunks} chunk(s), sha={_hostHash.Substring(0, 12)}");
+            Log($"sent save blob #{id}: {_hostBlob.Length} B packed to {total} B in {chunks} chunk(s), {sw.ElapsedMilliseconds} ms, sha={_hostHash.Substring(0, 12)}");
+        }
+
+        // A late save is several MB of JSON, and Steam sends about 250 KB/s: unpacked it held up every other reliable message for up to 20 s.
+        private static byte[] _packed; private static string _packedHash;
+
+        private static byte[] Pack(byte[] data)
+        {
+            using var ms = new MemoryStream();
+            using (var z = new DeflateStream(ms, System.IO.Compression.CompressionLevel.Optimal)) z.Write(data, 0, data.Length);
+            return ms.ToArray();
+        }
+
+        /// <summary>Exactly <paramref name="size"/> bytes, null when the data is damaged or shorter.</summary>
+        private static byte[] Unpack(byte[] packed, int size)
+        {
+            try
+            {
+                var data = new byte[size];
+                using var z = new DeflateStream(new MemoryStream(packed), CompressionMode.Decompress);
+                for (int got = 0, n; got < size; got += n)
+                    if ((n = z.Read(data, got, size - got)) <= 0) return null;
+                return data;
+            }
+            catch (Exception e) { Warn("unpack save threw: " + e.Message); return null; }
         }
 
         // ================= host: coordinated load rounds =================
@@ -927,6 +954,7 @@ namespace IronBlightMP.Sync
         {
             if (Disabled || !CoopNet.IsHost) return;
             _remoteCampaign = null;   // the client sends its id right after its Ack
+            _lastSentHash = null;     // a restarted game has none of the saves we sent before
             _joinPending = true; _joinSince = Now; _joinSavedOnce = false; _hLate = false;
             Log("client joined - will push the host save once the host is in a game");
         }
@@ -1049,17 +1077,17 @@ namespace IronBlightMP.Sync
         }
 
         // ================= client: receive blob =================
-        private class Rx { public int Id, Total, Got; public string Hash, Scene; public byte[] Buf; public HashSet<int> Seen = new HashSet<int>(); }
+        private class Rx { public int Id, Total, Got, Size; public string Hash, Scene; public byte[] Buf; public HashSet<int> Seen = new HashSet<int>(); }
         private static Rx _rx;
         private static readonly Dictionary<string, byte[]> _blobs = new Dictionary<string, byte[]>();
         private static readonly List<string> _blobOrder = new List<string>();
         private static string _clientHash; private static int _clientBlobLen; private static float _clientBlobAt;
 
-        public static void OnBlobBegin(int id, int total, string hash, string scene)
+        public static void OnBlobBegin(int id, int total, string hash, string scene, int size)
         {
             if (Disabled) return;
-            _rx = new Rx { Id = id, Total = total, Hash = hash, Scene = scene, Buf = new byte[total] };
-            Log($"receiving save blob #{id}: {total} B sha={hash.Substring(0, Math.Min(12, hash.Length))} scene='{scene}'");
+            _rx = new Rx { Id = id, Total = total, Hash = hash, Scene = scene, Size = size, Buf = new byte[total] };
+            Log($"receiving save blob #{id}: {total} B ({size} B unpacked) sha={hash.Substring(0, Math.Min(12, hash.Length))} scene='{scene}'");
         }
 
         public static void OnBlobChunk(int id, int index, byte[] data)
@@ -1072,6 +1100,8 @@ namespace IronBlightMP.Sync
             if (_rx.Got < _rx.Total) return;
 
             var rx = _rx; _rx = null;
+            rx.Buf = Unpack(rx.Buf, rx.Size);
+            if (rx.Buf == null) { Warn($"blob #{rx.Id} could not be unpacked - discarded"); return; }
             string h = Sha(rx.Buf);
             if (h != rx.Hash) { Warn($"blob #{rx.Id} hash MISMATCH (got {h.Substring(0, 12)}, want {rx.Hash.Substring(0, 12)}) - discarded"); return; }
             _blobs[h] = rx.Buf; _blobOrder.Remove(h); _blobOrder.Add(h);
@@ -1079,8 +1109,8 @@ namespace IronBlightMP.Sync
             // A stalled client gets several host saves at once: keep those of the running and the waiting round.
             var old = _blobOrder.Where(b => !(_cStage != CStage.Idle && b == _cHash) && b != _cNext?.Hash).ToList();
             for (int i = 0; i < old.Count - 3; i++) { _blobs.Remove(old[i]); _blobCamp.Remove(old[i]); _blobOrder.Remove(old[i]); }
-            _clientHash = h; _clientBlobLen = rx.Total; _clientBlobAt = Now;
-            Log($"blob #{rx.Id} complete + sha256 verified ({rx.Total} B, scene '{rx.Scene}')");
+            _clientHash = h; _clientBlobLen = rx.Size; _clientBlobAt = Now;
+            Log($"blob #{rx.Id} complete + sha256 verified ({rx.Size} B, scene '{rx.Scene}')");
             try
             {
                 if (RedirectActive) { Directory.CreateDirectory(RedirectDir); File.WriteAllBytes(Path.Combine(RedirectDir, "host.json"), rx.Buf); }
